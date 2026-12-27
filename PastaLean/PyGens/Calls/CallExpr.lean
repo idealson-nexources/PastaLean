@@ -279,6 +279,12 @@ def mutatingMethodDoElem (recvJson : Json)
     -- read `dictionary[idx]`) can't sit inside `modifyRefM`'s `fun l => …` — the await cannot lift
     -- over the lambda binder. Read-then-write instead, so the awaits stay in the enclosing `do`.
     if syntaxHasLift newVal then
+      if syntaxHasLift refCode then
+        -- Evaluate an indexed receiver once, before evaluating the arguments.
+        return ← `(doElem| do
+          let target := $refCode
+          let $lVar ← PastaLean.readRefM target
+          PastaLean.writeRefM target $newVal)
       return ← `(doElem| do
         let $lVar ← PastaLean.readRefM $refCode
         PastaLean.writeRefM $refCode $newVal)

@@ -190,7 +190,12 @@ class Session:
         opts.update(overrides)
         return opts
 
-    def translate(self, source_code: str, *, filepath: str | Path | None = None, **overrides) -> TranslationResult:
+    def strict_candidate(self, source: bytes, requested: str = "auto"):
+        """Select a candidate with explicit proof obligations, without certifying it."""
+        from .strict import candidate
+        return candidate(self, source, requested)
+
+    def translate(self, source_code: str, *, filepath: str | Path | None = None, trace: dict | None = None, cyclic: bool = False, **overrides) -> TranslationResult:
         """Translate Python source text to Lean.
 
         Pass `filepath` when the source came from a file: the type-annotation pre-pass re-reads it
@@ -210,7 +215,7 @@ class Session:
                 heap=opts["heap"],
                 generic_element=opts["generic_element"],
                 library_namespace=opts["library_namespace"],
-                client=self.client,
+                client=self.client, trace=trace, cyclic=cyclic,
             )
             # Set by the front end during the call above; read under the same lock.
             unsupported = list(driver._LAST_UNSUPPORTED)

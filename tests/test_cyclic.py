@@ -1,0 +1,38 @@
+"""Opt-in checked IR and executable cyclic list regressions."""
+from pathlib import Path
+from pastalean.api import Session
+from pastalean.backend.lean import run_program
+
+source = Path(__file__).with_name("cyclic_example.py").read_text()
+with Session(mode="run", heap=True, best_effort=False) as session:
+    def translate(text):
+        trace = {}
+        result = session.translate(text, cyclic=True, trace=trace)
+        assert result.ok and not result.degraded, result.error
+        assert trace["cyclic"]["schema"] == 1
+        return result.lean_code
+
+    for opts in ({"heap": False}, {"best_effort": True}, {"mode": "both"}):
+        assert not session.translate(source, cyclic=True, **opts).ok
+    for invalid in ["x = dict()", "a = []\nfor i in a:\n    a.append(i)",
+                    "def f(x):\n    x = []\n    return x", "a = []\nb = a[:]",
+                    "a = []\na.extend([])", "a = []\na.insert(0, a)", "a = []\nprint(a)",
+                    "a = []\nwhile a:\n    a.clear()", "x = [u for u in []]"]:
+        failure = session.translate(invalid, cyclic=True)
+        assert not failure.ok and failure.error.startswith("cyclic:"), invalid
+
+    code = translate(source + """
+a = [11]
+b = [a, a]
+b[-1].append(33)
+print(json.dumps([b, b[0] is b[-1]]))
+a.clear()
+print(json.dumps(b))
+""")
+    res = run_program(code)
+    assert res.ok and res.stdout == "3\n[[[11, 33], [11, 33]], true]\n[[], []]\n", res
+    for bad, err in [("a.append(a)\nprint(json.dumps(a))", "Circular reference detected"),
+                     ("a[-1].append(a)", "list index out of range")]:
+        res = run_program(translate("import json\na = []\n" + bad))
+        assert not res.ok and err in res.stderr + res.stdout, res
+print("cyclic list backend passed")

@@ -125,6 +125,25 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 
 ## Translator
 
+- **Cyclic lists.** The opt-in `--cyclic --heap --strict` run backend lowers dynamic list
+  graphs, identity and iteration over fresh lists. It buffers JSON output until success.
+  Live iteration over an existing mutable object, arbitrary print, dynamic dispatch,
+  caught exceptions, mixed element comparisons and proof/run twins remain outside this mode.
+  Extend the checked IR before widening admission. No automatic selection in value mode.
+
+- **Heap references in list updates.** A local array temporary can reach `modifyRefM` without
+  allocation or a Storable instance. Typed nested list indexing now follows checked edges.
+  Cover slices, rebinding in control flow, list comprehensions and effectful arguments that
+  also mutate the receiver before widening the supported fragment.
+
+- **Strict candidates.** `Session.strict_candidate` only classifies isolated integer squares,
+  flat and nested (indices 0 then 1) append followed by length, and literal ValueError paths. Extend the effect analysis to
+  callers, aliases and escaping locals before admitting larger regions. The manifest records
+  obligations, not evidence that annotations or builtin dispatch hold at runtime.
+- **Heap exceptions.** An explicit None function ending in raise has a Unit codomain on the
+  effectful lambda path. Default binders, nested functions and other unresolved throw-only
+  codomains still need coverage.
+
 - **A boxed (`PyAny`) receiver with a concrete needle fails for `PyContains` only.** `2 in xs` where
   `xs` is boxed reports "failed to synthesize `PyContains PyAny ℤ`": the needle keeps its ascribed
   type, so no coercion fires, and `PyContains`'s `β` is an `outParam` (deliberately, to pin an

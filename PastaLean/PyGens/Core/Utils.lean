@@ -387,6 +387,10 @@ def heapContainerRef? (json : Json) : PygenM (Option (TSyntax `term)) := do
       let some cls := cls? | return none
       unless ← isContainerField cls attr do return none
       return some (← `((← $(mkIdent recvId.toName):term ~> $(mkIdent attr.toName))))
+  | some "Subscript" =>
+      if (json.getObjValAs? Bool "_heap_list_ref").toOption.getD false then
+        return some (← getCode json `term)
+      else return none
   | some "Call" =>
       -- A call whose callee returns a mutable container hands back the object-ref (`Ref (List …)`);
       -- treat it as a container-ref so inline consumption (`len(f())`, `f()[0]`, `for _ in f()`)

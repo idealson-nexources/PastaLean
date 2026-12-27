@@ -2568,6 +2568,64 @@ def _is_container_annotation(ann):
     return isinstance(val, dict) and val.get("node_type") == "Name" and val.get("id") in _CONTAINER_ANN_HEADS
 
 
+def _list_depth(ann):
+    depth = 0
+    while _is_container_annotation(ann) and ann["value"]["id"] in {"list", "List"}:
+        depth += 1
+        ann = ann.get("slice")
+    return depth
+
+
+def annotate_list_edges(module):
+    """Mark scalar subscripts returning list identities in typed heap scopes.
+
+    Inference stamps binders, not their uses. Keep annotation subscripts and
+    slices out of this pass. Never infer sharing from equal list contents.
+    """
+    def visit(node, depths):
+        if isinstance(node, list):
+            for item in node:
+                visit(item, depths)
+            return 0
+        if not isinstance(node, dict):
+            return 0
+        kind = node.get("node_type")
+        if kind == "FunctionDef":
+            args = node["args"]
+            params = [a for k in ("posonlyargs", "args", "kwonlyargs") for a in args.get(k, [])]
+            return visit(node["body"], {a["arg"]: _list_depth(a.get("annotation") or a.get("_ty"))
+                                        for a in params})
+        if kind in {"ClassDef", "Lambda", "ListComp", "SetComp", "DictComp", "GeneratorExp"}:
+            return visit(node.get("body"), {})
+        if kind == "Name":
+            return depths.get(node["id"], 0)
+        if kind == "List":
+            # The main guard has no inferred binder stamps. A homogeneous
+            # literal such as [a, a] carries the depth of its elements.
+            children = {visit(item, depths) for item in node["elts"]}
+            return 1 + children.pop() if len(children) == 1 else 1
+        if kind == "Subscript":
+            depth = visit(node["value"], depths)
+            index = node["slice"]
+            visit(index, depths)
+            if depth >= 2 and index.get("node_type") not in {"Slice", "Tuple"}:
+                node["_heap_list_ref"] = True
+                return depth - 1
+            return 0
+        if kind in {"Assign", "AnnAssign"} and (node.get("target") or {}).get("node_type") == "Name":
+            target = node["target"]
+            depth = visit(node.get("value"), depths)
+            ann = node.get("annotation") or target.get("_ty")
+            depths[target["id"]] = _list_depth(ann) if ann else depth
+            return 0
+        for field, value in node.items():
+            if not field.startswith("_") and field not in {"annotation", "returns"}:
+                visit(value, depths.copy() if field in {"body", "orelse", "finalbody"} else depths)
+        return 0
+
+    visit(module, {})
+
+
 def _collect_container_annotations(node, acc=None, seen=None):
     """Every distinct mutable-container annotation node reachable in the (type-stamped) AST — from
     inferred `_ty` binder stamps, explicit `annotation`s, and inferred `_ret_ty`. Used by `--heap` to
@@ -2577,11 +2635,15 @@ def _collect_container_annotations(node, acc=None, seen=None):
     if isinstance(node, dict):
         for key in ("_ty", "annotation", "_ret_ty"):
             ann = node.get(key)
-            if _is_container_annotation(ann):
+            while _is_container_annotation(ann):
                 marker = json.dumps(ann, sort_keys=True)
                 if marker not in seen:
                     seen.add(marker)
                     acc.append(ann)
+                # Each inner list needs its own projected heap cell.
+                if _list_depth(ann) < 2:
+                    break
+                ann = ann["slice"]
         for value in node.values():
             _collect_container_annotations(value, acc, seen)
     elif isinstance(node, list):
@@ -2670,7 +2732,7 @@ def inject_class_libraries(module_json, client):
     return sorted(used)
 
 
-def translate_to_lean(source_code, target="term", filepath = None, imports_add = True, best_effort=False, mode="both", prove_asserts=False, heap=False, client=None, generic_element=None, library_namespace=None):
+def translate_to_lean(source_code, target="term", filepath = None, imports_add = True, best_effort=False, mode="both", prove_asserts=False, heap=False, client=None, generic_element=None, library_namespace=None, trace=None, cyclic=False):
     """Translate Python source to Lean via JSON IR and the Lean backend executable.
 
     `mode` selects the numeric semantics: "prove" (exact ℚ/ℝ, provable), "run" (Float, runnable), or
@@ -2687,10 +2749,25 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
     _LIBRARY_NAMESPACE = library_namespace
     _RUN_SUFFIX, _USER_NAMES = "", []
     client = client or _LEAN_BACKEND
+    if cyclic:
+        from .cyclic import lower
+        _LAST_UNSUPPORTED.clear()
+        if (target != "command" or mode != "run" or not heap or best_effort or not imports_add
+                or generic_element or library_namespace or prove_asserts):
+            return {"result": False, "error": "cyclic requires strict heap command mode run"}
+        try:
+            ir = lower(source_code)
+        except (ValueError, SyntaxError) as exc:
+            return {"result": False, "error": str(exc)}
+        if trace is not None:
+            trace["cyclic"] = ir
+        return client.cyclic_program(ir) or {"result": False, "error": "cyclic backend unavailable"}
     # Library facts (raising / IO members) drive the effect passes inside `translate_to_json`.
     refresh_library_info(client)
     json_ir = translate_to_json(source_code, filepath, best_effort=best_effort)
     ast_json = json.loads(json_ir)
+    if trace is not None:
+        trace["frontend"] = json.loads(json_ir)
     # Reference (`--heap`) semantics are opt-in only. `_module_needs_heap` is kept as a discovery tool
     # (a caller/harness can pass `heap=True` for the trie/linked-list problems it flags), but it never
     # flips the mode on its own: auto-enabling surprised value-semantics programs.
@@ -2715,6 +2792,7 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
             # Post-inference (so inferred `_ret_ty` is available): stamp calls whose callee returns a
             # mutable container, so the caller dereferences the returned object-ref.
             annotate_container_returning_calls(ast_json)
+            annotate_list_edges(ast_json)
 
     if ast_json.get("node_type") == "Module":
         body = ast_json.get("body", [])
@@ -2740,6 +2818,8 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
                          "container_types": container_types,
                          "emit_twin": mode == "both"}] + body
                 ast_json["body"] = body
+        if trace is not None:
+            trace["annotated"] = json.loads(json.dumps(ast_json))
         user_names = sorted(set(_collect_user_names(body)) | {
             f"{s['name']}!lib" for s in body if isinstance(s, dict) and s.get("_library")})
         code_key = f"lean_{target}"

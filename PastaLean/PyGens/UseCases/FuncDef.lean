@@ -744,10 +744,18 @@ def functionArrowTypeSyntax? (argInfos : Array (TSyntax `ident × Option (TSynta
   return some result
 
 /-- The codomain to ascribe to an effectful lambda body (`fun x ↦ (… : M R)`), in place of a `_`.
-Only where pinning it is safe: NOT in heap mode (a returned container is a `Ref τ` there), and not
+In heap mode only pin explicit None for a terminal raise (containers return references). Avoid
 for a numeric `R` — `return 0` in a float-returning body must still widen. -/
 def effectReturnAscription? (json : Json) : PygenM (Option (TSyntax `term)) := do
-  if ← getHeapMode then return none
+  if ← getHeapMode then
+    -- A terminal throw is polymorphic in its result. None has no reference representation.
+    if let some ann := jsonFieldOption json "returns" then
+      if !ann.isNull && isNoneReturn (some ann) then
+        let body ← functionBodyElems json
+        if let some last := body.back? then
+          if last.getObjValAs? String "node_type" == .ok "Raise" && !body.any bodyHasValueReturn then
+            return some (← `(Unit))
+    return none
   let retJson? : Option Json :=
     match jsonFieldOption json "returns" with
     | some a => if a.isNull then jsonFieldOption json "_ret_ty" else some a
@@ -1442,7 +1450,7 @@ def funcDefSyntax : (kind : SyntaxNodeKind) → Json →
                 (optMutParams := optMutParamsOf json)
                 (heapCellParams := ← functionHeapCellParams json) (heapRefParams := heapRefParams)
                 (retAscription := ← optionalReturnAscription? json)
-                -- Not in heap mode: there a returned container is a `Ref τ`, not τ.
+                -- In heap mode the ascription must respect reference results.
                 (effRetTy? := effRetTy?)
               -- take care of recursion function Type
               if isRecursive then
