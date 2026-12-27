@@ -1,5 +1,7 @@
 import Lean
 import PastaLean
+import PastaLean.PyGens.Cyclic
+import PastaLean.PyAPI.Heap.Cyclic
 import TypeInfer
 open Lean Meta Elab Term Qq Std
 open PastaLean
@@ -176,6 +178,10 @@ def handleTaskJson (jsonTask : Json) (ctx : Core.Context) (env : Environment) : 
     | return errorResponse "Invalid JSON: missing 'task' field or it is not a string"
   match task with
   | "translate" => runTranslateTask jsonTask ctx env
+  | "cyclicProgram" =>
+    match jsonTask.getObjVal? "ast" >>= CyclicGen.generate with
+    | .ok code => pure <| Json.mkObj [("result", .bool true), ("lean_command", .str code)]
+    | .error msg => pure <| errorResponse msg
   | "inferTypes" => runInferTypesTask jsonTask
   | "proveFile" => runProveFileTask jsonTask env
   | "refute" => runRefuteTask jsonTask env

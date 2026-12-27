@@ -323,7 +323,7 @@ def _split_library_specs(lean_code: str, namespace: str, args, banner: str) -> t
 def cmd_translate(args) -> int:
     source = prepasses.apply(args.file, args)
     with _session_from(args) as session:
-        result = session.translate_file(source)
+        result = session.translate_file(source, cyclic=args.cyclic)
     if not result.ok:
         return _fail(result)
     _warn_if_degraded(result)
@@ -363,7 +363,7 @@ def cmd_run(args) -> int:
     mode = "run"
     source = prepasses.apply(args.file, args)
     with _session_from(args) as session:
-        result = session.translate_file(source, mode=mode)
+        result = session.translate_file(source, mode=mode, cyclic=args.cyclic)
     if not result.ok:
         return _fail(result)
     _warn_if_degraded(result)
@@ -671,6 +671,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Compile the generated Lean. Default: on. --no-check skips it (much faster).",
     )
     p_translate.add_argument("--timeout", type=float, default=600.0, help="Compile timeout in seconds.")
+    p_translate.add_argument("--cyclic", action="store_true",
+                         help="Use the strict cyclic list backend (requires --heap --strict and run mode).")
     _add_translation_flags(p_translate)
     prepasses.add_llm_flags(p_translate)
     p_translate.set_defaults(func=cmd_translate)
@@ -679,6 +681,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("file", help="Python source file.")
     p_run.add_argument("-o", "--output", help="Also write the generated Lean here.")
     p_run.add_argument("--timeout", type=float, default=600.0, help="Execution timeout in seconds.")
+    p_run.add_argument("--cyclic", action="store_true",
+                         help="Use the strict cyclic list backend (requires --heap --strict and run mode).")
     _add_translation_flags(p_run)
     prepasses.add_llm_flags(p_run)
     p_run.set_defaults(func=cmd_run)

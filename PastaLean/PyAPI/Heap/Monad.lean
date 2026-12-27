@@ -103,6 +103,20 @@ instance : IsHeapMonad (PyHeapProofM V) V := ⟨⟩
 def readRefM {m : Type → Type} [IsHeapMonad m V] [Storable V α] [MonadLiftT (HeapM V) m]
     (r : Ref α) : m α := liftM (readRef (V := V) r)
 
+/-- Follow one edge. A missing element must never become a default reference to cell zero. -/
+def listRefAt [Storable V (List (Ref α))] (rows : Ref (List (Ref α))) (i : Int) :
+    HeapM V (Ref α) := do
+  let xs ← readRef rows
+  let k := if i < 0 then i + (xs.length : Int) else i
+  if k < 0 then throw (PyException.Raise "IndexError" "list index out of range")
+  match xs[k.toNat]? with
+  | some r => pure r
+  | none => throw (PyException.Raise "IndexError" "list index out of range")
+
+def listRefAtM {m : Type → Type} [IsHeapMonad m V] [Storable V (List (Ref α))]
+    [MonadLiftT (HeapM V) m] (rows : Ref (List (Ref α))) (i : Int) : m (Ref α) :=
+  liftM (listRefAt (V := V) rows i)
+
 /-- `writeRef` usable in any heap monad `m`. -/
 def writeRefM {m : Type → Type} [IsHeapMonad m V] [Storable V α] [MonadLiftT (HeapM V) m]
     (r : Ref α) (v : α) : m Unit := liftM (writeRef (V := V) r v)

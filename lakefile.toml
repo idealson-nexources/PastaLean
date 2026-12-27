@@ -16,12 +16,13 @@ rev = "master"
 [[require]]
 name = "verso-slides"
 scope = "leanprover"
-rev = "v4.37.0-rc2"
+# The documentation tool publishes a 4.37.0 tag for the 4.37 series.
+rev = "v4.37.0"
 
 [[require]]
 name = "mathlib"
 scope = "leanprover-community"
-rev = "v4.37.0-rc2"
+rev = "v4.37.1"
 
 [[lean_lib]]
 name = "PastaLean"

@@ -351,6 +351,9 @@ class LeanBackendClient:
             logger.debug("%s returned invalid JSON: %s", payload.get("task"), err)
             return None
 
+    def cyclic_program(self, ir):
+        return self._long_task({"task": "cyclicProgram", "ast": ir}, self.request_timeout)
+
     def infer_types(self, ast_json, timeout=None):
         """Run whole-module type inference in the warm backend and return the AST stamped with
         `_ty` on its binders. Returns the original `ast_json` unchanged on any failure, so this is a
