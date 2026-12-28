@@ -393,6 +393,11 @@ class LeanBackendClient:
                    "witnesses": witnesses or [], "config": config or {}, "evals": evals or []}
         return self._long_task(payload, timeout)
 
+    def certify(self, ir, certificate, code, timeout=DEFAULT_PROVE_TIMEOUT):
+        """Check a certificate of the strict fragment, and prove what the emitted `code` defines
+        (`PastaLean/PyVerify/Strict/Task.lean`). `None` when the backend gave no answer."""
+        return self._long_task({"task": "certify", "ast": ir, "certificate": certificate, "code": code}, timeout)
+
     def _long_task(self, payload, timeout):
         """One whole-file request with a long budget; `None` (and a restarted backend) on no answer."""
         self.start()

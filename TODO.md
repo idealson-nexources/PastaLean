@@ -139,18 +139,14 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   heap is refused, because its target would be evaluated twice: evaluate it once, and admit it.
   Cover slices, rebinding in control flow and list comprehensions before widening the fragment.
 
-- **Interpreted backend.** `PASTALEAN_BACKEND=interpreted` runs `py2lean_light.lean` under `lean`
-  and needs only `lake build PastaLean Libraries PastaLean.Server` (`tests/test_light_server.py`).
-  It has not been compared with the native backend on all of `example_scripts/`.
-
 - **Cyclic lists: what is refused at run time.** `==` between lists and `is` between integers
   answer `Unsupported`, which is no exception of Python. Structural equality needs a check of
   the depth that CPython reaches (`RecursionError` on a cycle).
 
-- **Strict candidates.** `Session.strict_candidate` only classifies isolated integer squares,
-  flat and nested (indices 0 then 1) append followed by length, and literal ValueError paths. Extend the effect analysis to
-  callers, aliases and escaping locals before admitting larger regions. The manifest records
-  obligations, not evidence that annotations or builtin dispatch hold at runtime.
+- **Strict candidates** ([docs/strict-rules.md](docs/strict-rules.md)). The rules cover one straight
+  function: exact integers with `+ - *`, `len`, `append` at a parameter or at a constant element of it,
+  `ValueError` with a literal. Missing: branches, locals, `//` and `%`, calls between functions (their
+  aliases and escapes), and a check of the facts where the function is called.
 - **Heap exceptions.** An explicit None function ending in raise has a Unit codomain on the
   effectful lambda path. Default binders, nested functions and other unresolved throw-only
   codomains still need coverage.

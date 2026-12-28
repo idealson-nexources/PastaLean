@@ -1,6 +1,8 @@
-"""Opt-in, fail-closed candidate selection for single-function modules.
+"""Opt-in, fail-closed candidate selection for single-function modules, by rules.
 
-The caller must discharge the listed facts and check the generated declaration.
+A function is admitted when the backend accepts its certificate and proves that the emitted definition is
+the function read in the IR (`PastaLean/PyVerify/Strict`). No list of functions or digests is consulted:
+the digests are given for traceability. The caller must discharge the listed facts.
 Annotations alone do not establish the types of values at a call site.
 """
 import ast
@@ -15,44 +17,118 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def classify(fn):
-    """Recognize complete statement sequences, allowing parameter renaming."""
-    args = fn.args.args
-    names = [a.arg for a in args]
-    if len(set(names)) != len(names) or set([fn.name, *names]) & {"len", "int", "list", "ValueError"}:
-        return None
-    if fn.decorator_list or fn.type_params or fn.args.defaults or fn.args.kwonlyargs or (
-        fn.args.vararg or fn.args.kwarg or fn.args.posonlyargs
-    ):
-        return None
-    types = [ast.unparse(a.annotation) if a.annotation else "" for a in args]
-    ret = ast.unparse(fn.returns) if fn.returns else ""
-    body = [ast.unparse(stmt) for stmt in fn.body]
-    if types == ["int"] and ret == "int" and body == [f"return {names[0]} * {names[0]}"]:
-        return "int-square", "value", ["exact-int"]
-    if types == ["list[int]", "list[int]", "int"] and ret == "int":
-        a, b, x = names
-        if body == [f"{a}.append({x})", f"return len({b})"]:
-            return "append-length", "heap", ["exact-int", "live-int-lists", "builtin-len", "append-succeeds"]
-    if types == ["list[list[int]]", "int"] and ret == "int":
-        rows, x = names
-        if body == [f"{rows}[0].append({x})", f"return len({rows}[1])"]:
-            return "nested-append-length", "heap", [
-                "exact-int", "live-list-of-int-lists", "at-least-two-edges", "builtin-len", "append-succeeds"]
-    if types == ["list[int]", "int"] and ret == "None" and len(body) in (1, 2):
-        a, x = names
-        last = fn.body[-1]
-        if isinstance(last, ast.Raise) and last.cause is None and isinstance(last.exc, ast.Call):
-            call = last.exc
-            if (isinstance(call.func, ast.Name) and call.func.id == "ValueError" and not call.keywords
-                    and len(call.args) == 1 and isinstance(call.args[0], ast.Constant)
-                    and type(call.args[0].value) is str):
-                facts = ["exact-int", "live-int-lists", "builtin-ValueError"]
-                if len(body) == 1:
-                    return "raise", "heap", facts
-                if body[0] == f"{a}.append({x})":
-                    return "append-raise", "heap", facts + ["append-succeeds"]
-    return None
+FIXED = {"len", "int", "list", "ValueError"}  # their meaning is part of the fragment
+TYPES = {"int": "int", "list[int]": "ints", "list[list[int]]": "rows"}
+#: The shapes of the first witnesses, now only names: they decide nothing.
+SHAPES = {
+    (("int",), "return (v0 * v0)"): "int-square",
+    (("ints", "ints", "int"), "v0.append(v2); return len(v1)"): "append-length",
+    (("rows", "int"), "v0[0].append(v1); return len(v0[1])"): "nested-append-length",
+    (("ints", "int"), "raise"): "raise",
+    (("ints", "int"), "v0.append(v1); raise"): "append-raise",
+}
+
+
+class Outside(Exception):
+    """The function is not in the fragment."""
+
+
+def propose(fn):
+    """The certificate of one function: mode, facts, places read and written, and the body with the
+    parameters numbered, in program order.
+
+    Only a proposal. The backend reads the function again, from the IR, and refuses any difference
+    (`PastaLean/PyVerify/Strict`)."""
+    a = fn.args
+    if fn.decorator_list or fn.type_params or a.defaults or a.kwonlyargs or a.vararg or a.kwarg or a.posonlyargs:
+        raise Outside("signature")
+    names = [x.arg for x in a.args]
+    if len({fn.name, *names}) != len(names) + 1 or {fn.name, *names} & FIXED:
+        raise Outside("name-capture")
+    types = [TYPES.get(ast.unparse(x.annotation)) if x.annotation else None for x in a.args]
+    if None in types:
+        raise Outside("type")
+    reads, writes, said = [], [], []
+
+    def param(node, *allowed):
+        if not isinstance(node, ast.Name) or node.id not in names or types[names.index(node.id)] not in allowed:
+            raise Outside("name-or-type")
+        return names.index(node.id)
+
+    def place(node):
+        match node:
+            case ast.Subscript(rows, ast.Constant(value=k)) if type(k) is int:
+                return [param(rows, "rows"), k]
+            case _:
+                return [param(node, "ints")]
+
+    def show(p):
+        return f"v{p[0]}" + "".join(f"[{k}]" for k in p[1:])
+
+    def expr(node):
+        match node:
+            case ast.Constant(value=n) if type(n) is int:
+                return str(n)
+            case ast.Name():
+                return show([param(node, "int")])
+            case ast.UnaryOp(ast.USub(), x):
+                return f"(-{expr(x)})"
+            case ast.BinOp(x, ast.Add() | ast.Sub() | ast.Mult() as op, y):
+                sign = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}[type(op)]
+                return f"({expr(x)} {sign} {expr(y)})"
+            case ast.Call(ast.Name("len"), [ast.Name(x) as arg], []) if x in names and types[names.index(x)] == "rows":
+                reads.append([param(arg, "rows")])
+            case ast.Call(ast.Name("len"), [arg], []):
+                reads.append(place(arg))
+            case _:
+                raise Outside(type(node).__name__)
+        return f"len({show(reads[-1])})"
+
+    pure, raises, result = True, False, ast.unparse(fn.returns) if fn.returns else None
+    for i, node in enumerate(fn.body):
+        last = i == len(fn.body) - 1
+        match node:
+            case ast.Expr(ast.Call(ast.Attribute(at, "append"), [x], [])) if not last or result == "None":
+                pure = False
+                writes.append(place(at))
+                said.append(f"{show(writes[-1])}.append({expr(x)})")
+            case ast.Return(x) if last and x is not None and result == "int":
+                said.append(f"return {expr(x)}")
+            case ast.Raise(ast.Call(ast.Name("ValueError"), [ast.Constant(value=str() as text)], []), None) \
+                    if last and result == "None":
+                try:
+                    text.encode()
+                except UnicodeEncodeError:
+                    raise Outside("message") from None
+                pure, raises = False, True
+                said.append(f"raise ValueError {text}")
+            case _:
+                raise Outside(type(node).__name__)
+    facts = []
+    for x, t in enumerate(types):
+        facts.append([{"int": "exact-int", "ints": "live-int-list", "rows": "live-list-of-int-lists"}[t], x])
+        edges = max((p[1] + 1 for p in reads + writes if len(p) == 2 and p[0] == x), default=0)
+        if edges:
+            facts.append(["at-least-edges", x, edges])
+    facts += [["builtin-len"]] * bool(reads) + [["builtin-ValueError"]] * raises + [["append-succeeds"]] * bool(writes)
+    certificate = dict(mode="value" if pure else "heap", facts=facts, reads=reads, writes=writes,
+                       body="; ".join(said))
+    shape = "; ".join(said[:-1] + ["raise"]) if raises else certificate["body"]
+    return certificate, SHAPES.get((tuple(types), shape), "structural")
+
+
+def labels(facts):
+    """The facts without the parameters, in the words of the first witnesses."""
+    order = ["exact-int", "live-int-list", "live-list-of-int-lists", "at-least-edges", "builtin-len",
+             "builtin-ValueError", "append-succeeds"]
+    result = []
+    for fact in sorted(facts, key=lambda f: order.index(f[0])):
+        name = {"live-int-list": "live-int-lists"}.get(fact[0], fact[0])
+        if name == "at-least-edges":
+            name = "at-least-two-edges" if fact[2] == 2 else f"at-least-{fact[2]}-edges"
+        if name not in result:
+            result.append(name)
+    return result
 
 
 def candidate(session, source: bytes, requested="auto"):
@@ -75,11 +151,13 @@ def candidate(session, source: bytes, requested="auto"):
     info.update(name=fn.name, span=span(fn), nodes=[
         [type(n).__name__, span(n)] for n in ast.walk(fn) if hasattr(n, "lineno")
     ])
-    choice = classify(fn)
-    if choice is None:
+    try:
+        certificate, rule = propose(fn)
+    except Outside as why:
+        info["detail"] = str(why)
         return reject("unsupported-effects-or-types")
-    rule, mode, facts = choice
-    info.update(rule=rule, mode=mode, facts=facts)
+    mode = certificate["mode"]
+    info.update(rule=rule, mode=mode, facts=labels(certificate["facts"]), certificate=certificate)
     if requested not in ("auto", mode):
         return reject("observable-state-requires-heap" if mode == "heap" else "mode-outside-rule")
     trace = {}
@@ -89,5 +167,10 @@ def candidate(session, source: bytes, requested="auto"):
     if not result.ok or result.degraded or result.counterexamples:
         info["error"] = result.error
         return reject("failed-or-degraded")
-    info.update(status="candidate", emitted=digest(result.lean_code.encode()), trace=trace)
+    verdict = session.certify(trace["frontend"], certificate, result.lean_code)
+    if not verdict.get("accepted"):
+        info["error"] = {k: verdict.get(k) for k in ("stage", "why", "error") if verdict.get(k)}
+        return reject("certificate-refused")
+    info.update(status="candidate", emitted=digest(result.lean_code.encode()), trace=trace,
+                proved={k: verdict[k] for k in ("function", "theorem", "axioms")})
     return info, result

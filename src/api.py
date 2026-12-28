@@ -191,6 +191,11 @@ class Session:
         opts.update(overrides)
         return opts
 
+    def certify(self, ir: dict, certificate: dict, code: str) -> dict:
+        """The backend's verdict on a certificate of the strict fragment (`strict.propose`)."""
+        with self._lock:
+            return self.client.certify(ir, certificate, code) or dict(result=False, error="no answer from the backend")
+
     def strict_candidate(self, source: bytes, requested: str = "auto"):
         """Select a candidate with explicit proof obligations, without certifying it."""
         from .strict import candidate

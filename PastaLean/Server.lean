@@ -2,6 +2,7 @@ import Lean
 import PastaLean
 import PastaLean.PyGens.Cyclic
 import PastaLean.PyAPI.Heap.Cyclic
+import PastaLean.PyVerify.Strict.Task
 import TypeInfer
 
 /-!
@@ -144,6 +145,17 @@ def runRefuteTask (jsonTask : Json) (env : Environment) : IO Json := do
       ("generatedInstances", toJson cmds), ("instanceErrors", toJson instanceErrors)]))
   catch e => pure (errorResponse s!"refute: {e}")
 
+/-- Checks a certificate of the strict fragment against the IR and the emitted program (`Strict/Task.lean`). -/
+def runCertifyTask (jsonTask : Json) (env : Environment) : IO Json := do
+  let .ok code := jsonTask.getObjValAs? String "code"
+    | return errorResponse "certify: missing 'code' field or it is not a string"
+  PastaLean.Strict.certify jsonTask code fun code => do
+    let st ← Lean.Elab.IO.processCommands (Parser.mkInputContext (stripImports code) "<certify>") {}
+      (Command.mkState env {} {})
+    for m in st.commandState.messages.toList do
+      if m.severity == .error then return (st.commandState.env, some (← m.toString))
+    return (st.commandState.env, none)
+
 /-- Whole-module type inference: stamp `_ty` on binders using interprocedural (return-type) flow,
 so a later per-statement `translate` sees types a single statement couldn't reveal. Returns the
 stamped AST for the driver to send back one node at a time. -/
@@ -175,6 +187,7 @@ def handleTaskJson (jsonTask : Json) (ctx : Core.Context) (env : Environment) : 
   | "inferTypes" => runInferTypesTask jsonTask
   | "proveFile" => runProveFileTask jsonTask env
   | "refute" => runRefuteTask jsonTask env
+  | "certify" => runCertifyTask jsonTask env
   -- Library facts the Python driver needs but that must not be duplicated there.
   | "libraryInfo" =>
       pure <| Json.mkObj [
