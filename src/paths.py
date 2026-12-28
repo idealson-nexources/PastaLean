@@ -19,6 +19,9 @@ REPO_ROOT = PACKAGE_DIR.parent
 LIBRARIES_DIR = REPO_ROOT / "Libraries"
 LAKE_BIN_DIR = REPO_ROOT / ".lake" / "build" / "bin"
 BACKEND_BINARY = LAKE_BIN_DIR / "py2lean"
+#: What the interpreted backend loads first, from the root of the checkout.
+INTERPRETED_ARTIFACTS = tuple(f".lake/build/lib/lean/{name}.olean"
+                              for name in ("PastaLean", "Libraries", "PastaLean/Server"))
 
 
 def lake_executable() -> str:

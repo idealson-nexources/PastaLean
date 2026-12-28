@@ -133,8 +133,19 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 
 - **Heap references in list updates.** A local array temporary can reach `modifyRefM` without
   allocation or a Storable instance. Typed nested list indexing now follows checked edges.
-  Cover slices, rebinding in control flow, list comprehensions and effectful arguments that
-  also mutate the receiver before widening the supported fragment.
+  An argument may write to the receiver, replace the edge that led to it, or raise: the receiver
+  is kept as a reference, then the arguments run, then the list is written from what it holds
+  (`tests/test_heap_order.py`). An augmented assignment whose target and value both act on the
+  heap is refused, because its target would be evaluated twice: evaluate it once, and admit it.
+  Cover slices, rebinding in control flow and list comprehensions before widening the fragment.
+
+- **Interpreted backend.** `PASTALEAN_BACKEND=interpreted` runs `py2lean_light.lean` under `lean`
+  and needs only `lake build PastaLean Libraries PastaLean.Server` (`tests/test_light_server.py`).
+  It has not been compared with the native backend on all of `example_scripts/`.
+
+- **Cyclic lists: what is refused at run time.** `==` between lists and `is` between integers
+  answer `Unsupported`, which is no exception of Python. Structural equality needs a check of
+  the depth that CPython reaches (`RecursionError` on a cycle).
 
 - **Strict candidates.** `Session.strict_candidate` only classifies isolated integer squares,
   flat and nested (indices 0 then 1) append followed by length, and literal ValueError paths. Extend the effect analysis to

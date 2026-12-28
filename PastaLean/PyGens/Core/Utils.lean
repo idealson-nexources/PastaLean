@@ -400,6 +400,64 @@ def heapContainerRef? (json : Json) : PygenM (Option (TSyntax `term)) := do
       else return none
   | _ => return none
 
+/-- Does `json` hold a call that the heap monad runs (a user function, a method, a constructor)? -/
+partial def jsonHasMonadicCall (json : Json) : Bool :=
+  (json.getObjValAs? String "_class_ctor").toOption.isSome
+    || (json.getObjValAs? String "_receiver_class").toOption.isSome
+    || (json.getObjValAs? Bool "_heap_call").toOption.getD false
+    || match json with
+    | .arr elems => elems.any jsonHasMonadicCall
+    | .obj fields => fields.toList.any fun (_, value) => jsonHasMonadicCall value
+    | _ => false
+
+/-- Take the outermost awaits `(← e)` out of `stx`, from left to right: each becomes a fresh name, and
+the statement `let name ← e` is added to `acc`. What stays is a pure term over values that are already
+there, so it may stand under a binder. Functions and nested `do` blocks keep their own awaits. -/
+partial def hoistLifts (stx : Syntax) (acc : Array (TSyntax `doElem)) :
+    PygenM (Syntax × Array (TSyntax `doElem)) := do
+  match stx with
+  | .node info kind args =>
+      if kind == ``Lean.Parser.Term.nestedAction then
+        let name := mkIdent (← freshName `__hc_v)
+        let action : TSyntax `term := ⟨args[1]!⟩
+        return (name.raw, acc.push (← `(doElem| let $name ← $action:term)))
+      if kind == ``Lean.Parser.Term.fun || kind == ``Lean.Parser.Term.do then return (stx, acc)
+      let mut acc := acc
+      let mut out := args
+      for h : i in [0:args.size] do
+        let (arg, more) ← hoistLifts args[i] acc
+        out := out.set! i arg
+        acc := more
+      return (.node info kind out, acc)
+  | _ => return (stx, acc)
+
+/-- One in-place update of the container that `refCode` designates, as Python orders it. The reference
+is taken once and kept; the awaits of `before` and `after` run before and after that moment; the pure
+function `mkNew` is then applied to the content that the cell has at the end, so that a write made by
+an argument (`xs.append(f(xs))`) is not lost, and a slot that an argument rebinds
+(`rows[0].append(g(rows))`) does not change which object receives the update. -/
+def heapUpdateDoElem (refCode : TSyntax `term) (before after : Array (TSyntax `term))
+    (mkNew : TSyntax `term → Array (TSyntax `term) → Array (TSyntax `term) → PygenM (TSyntax `term)) :
+    PygenM (TSyntax `doElem) := do
+  let hoist := fun (codes : Array (TSyntax `term)) => do
+    let mut stmts := #[]
+    let mut out : Array (TSyntax `term) := #[]
+    for code in codes do
+      let (pureCode, more) ← hoistLifts code.raw stmts
+      out := out.push ⟨pureCode⟩
+      stmts := more
+    return (out, stmts)
+  let (before, first) ← hoist before
+  let (after, last) ← hoist after
+  let content := mkIdent `__hc_l
+  let new ← mkNew content before after
+  if first.isEmpty && last.isEmpty then
+    return ← `(doElem| PastaLean.modifyRefM $refCode (fun $content => $new))
+  let target := mkIdent (← freshName `__hc_r)
+  let stmts := first ++ #[← `(doElem| let $target := $refCode)] ++ last
+    ++ #[← `(doElem| PastaLean.modifyRefM $target (fun $content => $new))]
+  `(doElem| do $[$stmts:doElem]*)
+
 /-- Under `--heap`, if `json` reads a mutable container held by reference, return the dereferenced
 container `(← readRef …)`, ready to be read (indexed / iterated / `len`-ed); `none` otherwise. The
 in-place mutation sites use `heapContainerRef?` directly, since they need the ref for `modifyRef`. -/

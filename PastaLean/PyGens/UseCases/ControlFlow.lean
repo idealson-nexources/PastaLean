@@ -113,6 +113,23 @@ def breakSyntax : (kind : SyntaxNodeKind) → Json →
         | none => `(doElem| break)
     | _, _ => throwError s!"Unsupported syntax category for Break node"
 
+/-- `a[i] += v` is lowered to a read of `a[i]` and a store that evaluates `a` and `i` a second time.
+Under `--heap` that is Python's meaning only if a second evaluation gives the same object and index
+without an effect of its own. Otherwise refuse, rather than update another object. -/
+def refuseRepeatedTarget (target value : Json) : PygenM Unit := do
+  let part := fun (field : String) => (target.getObjVal? field).toOption.getD Json.null
+  let (container, index) := (part "value", part "slice")
+  if jsonHasMonadicCall container || jsonHasMonadicCall index then
+    throwError "heap mode: an augmented assignment whose target calls a function with effects is not supported: {target.compress}"
+  if jsonHasMonadicCall value then
+    for json in [container, index] do
+      let stable ← match jsonNodeType? json with
+        | some "Constant" => pure true
+        | some "Name" => pure !(← isHeapCellVar ((json.getObjValAs? String "id").toOption.getD "").toName)
+        | _ => pure false
+      unless stable do
+        throwError "heap mode: an augmented assignment whose value calls a function that may change the target is not supported: {target.compress}"
+
 @[pygen "AugAssign"]
 def augAssignSyntax : (kind : SyntaxNodeKind) → Json →
     PygenM (TSyntax kind)
@@ -123,6 +140,8 @@ def augAssignSyntax : (kind : SyntaxNodeKind) → Json →
           s!"AugAssign node does not have an 'op' field or it is not a string: {json}"
         let .ok valueJson := json.getObjValAs? Json "value" | throwError
           s!"AugAssign node does not have a 'value' field or it is not a JSON value: {json}"
+        if (← getHeapMode) && jsonNodeType? targetJson == some "Subscript" then
+          refuseRepeatedTarget targetJson valueJson
         -- A RHS that both yields a value and mutates its receiver (`s += heappop(pq)`): use the
         -- value component here (it reads the original receiver) and apply the mutation afterwards.
         let mutating? ← mutatingCallRhsLowering? valueJson

@@ -35,4 +35,25 @@ print(json.dumps(b))
                      ("a[-1].append(a)", "list index out of range")]:
         res = run_program(translate("import json\na = []\n" + bad))
         assert not res.ok and err in res.stderr + res.stdout, res
+    # `*` takes the list on either side, and is a product between integers; a repetition shares its items.
+    times = """import json
+a = [1]
+b = 2 * [a]
+b[0].append(5)
+print(json.dumps([2 * [1], [1] * 2, [1][0] * 2, 2 * 3, 0 * [1], -1 * [1], [1] * 0, [1] * -3]))
+print(json.dumps([b, b[0] is b[1], b is a, a is 1, 3 * (a is a), [7, 8][a is a], [4] * (a is a)]))
+print(json.dumps([10 if (a is a) == 1 else 20, 10 if a == 1 else 20]))
+"""
+    import contextlib
+    import io
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        exec(times, {})
+    res = run_program(translate(times))
+    assert res.ok and res.stdout == out.getvalue(), (res, out.getvalue())
+    # what Python answers but this backend does not: refused as such, and not with an exception of Python
+    for bad, err in [("a = [[1]]\nb = [[1]] * [[1]]", "TypeError"),
+                     ("a = [1]\nb = 1 if a == a else 2", "Unsupported"), ("b = 1 is 1", "Unsupported")]:
+        res = run_program(translate(bad))
+        assert not res.ok and err in res.stderr + res.stdout, (bad, res)
 print("cyclic list backend passed")

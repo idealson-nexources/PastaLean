@@ -140,6 +140,7 @@ class Session:
         library_namespace: str | None = None,
         repo_root: Path = REPO_ROOT,
         client: LeanBackendClient | None = None,
+        backend: str | None = None,
     ):
         if target not in TARGETS:
             raise ValueError(f"target must be one of {TARGETS}, got {target!r}")
@@ -153,7 +154,7 @@ class Session:
         self.heap = heap
         self.generic_element = generic_element
         self.library_namespace = library_namespace
-        self.client = client or LeanBackendClient(repo_root)
+        self.client = client or LeanBackendClient(repo_root, backend=backend)
         self._lock = threading.Lock()
 
     def start(self) -> "Session":

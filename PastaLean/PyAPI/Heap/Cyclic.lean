@@ -37,28 +37,44 @@ def push (a x : Item) : M Unit := do
 def clearList (a : Item) : M Unit := do
   modifyRef (← asRef a) fun _ => []
 
+/-- The integer that an item is: a `bool` is one. -/
+def Item.int? : Item → Option Int
+  | .num n => some n
+  | .flag b => some (if b then 1 else 0)
+  | .link _ => none
+
 def index (a i : Item) : M Item := do
-  let .num k := i | throw (.Raise "TypeError" "expected integer index")
+  let some k := i.int? | throw (.Raise "TypeError" "expected integer index")
   let xs ← items a
   let n := if k < 0 then k + (xs.length : Int) else k
   if n < 0 then throw (.Raise "IndexError" "list index out of range")
   let some x := xs[n.toNat]? | throw (.Raise "IndexError" "list index out of range")
   pure x
 
-def times (a count : Item) : M Item := do
-  let .num n := count | throw (.Raise "TypeError" "expected integer count")
-  let xs ← items a
-  fresh (List.replicate n.toNat xs).flatten
+/-- `a * b`: a product, or a repetition with the list on either side. -/
+def times (a b : Item) : M Item := do
+  match a, b with
+  | .link _, .link _ => throw (.Raise "TypeError" "can't multiply sequence by non-int of type 'list'")
+  | .link p, n | n, .link p =>
+    let xs ← readRef (⟨p⟩ : Ref Cell)
+    fresh (List.replicate (n.int?.getD 0).toNat xs).flatten
+  | a, b => pure (.num (a.int?.getD 0 * b.int?.getD 0))
 
+/-- `a is b`. Which integers are one object is a choice of the implementation: not answered. -/
 def same (a b : Item) : M Item := do
-  let r ← asRef a
-  let s ← asRef b
-  pure (.flag (r.addr == s.addr))
+  match a, b with
+  | .link p, .link q => pure (.flag (p == q))
+  | .flag x, .flag y => pure (.flag (x == y))
+  | .num _, .num _ => throw (.Raise "Unsupported" "cyclic backend: identity of integers")
+  | _, _ => pure (.flag false)
 
+/-- `a == b`. The front end admits it only as the test of a conditional expression. Lists are not
+compared: `Unsupported` is no exception of Python, and nothing that Python would do is claimed. -/
 def equalNums (a b : Item) : M Bool := do
-  let .num i := a | throw (.Raise "TypeError" "expected integer comparison")
-  let .num j := b | throw (.Raise "TypeError" "expected integer comparison")
-  pure (i == j)
+  match a.int?, b.int? with
+  | some i, some j => pure (i == j)
+  | none, none => throw (.Raise "Unsupported" "cyclic backend: comparison of lists")
+  | _, _ => pure false
 
 /-- Follow the current ancestor chain, not a global visited set. Repeated
 siblings serialize twice. At most H.next distinct live cells can be ancestors. -/

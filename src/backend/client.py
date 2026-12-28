@@ -1,4 +1,4 @@
-"""Client for the Lean `py2lean` backend executable.
+"""Client for the Lean `py2lean` backend, native or interpreted (`MODES`).
 
 The backend runs as a persistent line-oriented server: one JSON task per line in, one JSON
 response per line out. Booting it imports PastaLean + Mathlib + Libraries, which is slow, so a
@@ -21,7 +21,7 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX
     fcntl = None
 
-from ..paths import REPO_ROOT, lake_executable
+from ..paths import INTERPRETED_ARTIFACTS, REPO_ROOT, lake_executable
 from ..refute.limits import backend_preexec, lean_env
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,23 @@ logger = logging.getLogger(__name__)
 DEFAULT_STARTUP_TIMEOUT = float(os.environ.get("PASTALEAN_STARTUP_TIMEOUT", "300"))
 DEFAULT_REQUEST_TIMEOUT = float(os.environ.get("PASTALEAN_REQUEST_TIMEOUT", "60"))
 DEFAULT_PROVE_TIMEOUT = float(os.environ.get("PASTALEAN_PROVE_TIMEOUT", "600"))
+
+
+#: How the backend runs. `native` is the executable `py2lean`. `interpreted` gives `py2lean_light.lean`
+#: to `lean`, which answers with the same code (`PastaLean/Server.lean`): it needs only the built libraries, not the executable (whose link takes long and much
+#: disk). The mode is explicit, and one never stands in for the other.
+MODES = ("native", "interpreted")
+MODE_VARIABLE = "PASTALEAN_BACKEND"
+LIBRARIES = ("PastaLean", "Libraries", "PastaLean.Server")
+LIGHT_SERVER = "py2lean_light.lean"
+
+
+def backend_mode(mode: str | None = None) -> str:
+    """`mode`, else the one of the environment, else `native`."""
+    chosen = mode or os.environ.get(MODE_VARIABLE) or "native"
+    if chosen not in MODES:
+        raise ValueError(f"the backend mode must be one of {MODES}, got {chosen!r}")
+    return chosen
 
 
 class BackendError(RuntimeError):
@@ -47,8 +64,11 @@ class LeanBackendClient:
         *,
         startup_timeout: float = DEFAULT_STARTUP_TIMEOUT,
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
+        backend: str | None = None,
     ):
-        self.cwd = cwd
+        self.cwd = Path(cwd)
+        self.mode = backend_mode(backend)
+        self._libraries_checked = False
         self.proc = None
         self.startup_timeout = startup_timeout
         self.request_timeout = request_timeout
@@ -141,20 +161,59 @@ class LeanBackendClient:
             finally:
                 fcntl.flock(lock_file, fcntl.LOCK_UN)
 
+    def _ensure_libraries(self):
+        """Interpreted mode: the libraries that the server imports must be there and up to date.
+        Nothing is built here: a build of Mathlib's dependents is not a detail of a translation."""
+        if self._libraries_checked:
+            return
+        command = [lake_executable(), "build", "--no-build", *LIBRARIES]
+        check = subprocess.run(command, cwd=self.cwd, text=True, capture_output=True)
+        if check.returncode != 0:
+            raise BackendError(
+                f"interpreted backend: the libraries of {self.cwd} are missing or older than their "
+                f"sources. Run `lake build {' '.join(LIBRARIES)}` there.\n"
+                + (check.stderr.strip() or check.stdout.strip())[-2000:]
+            )
+        self._libraries_checked = True
+
+    def _ensure_backend(self):
+        if self.mode == "native":
+            self._ensure_binary()
+        else:
+            self._ensure_libraries()
+
+    def _lean_executable(self):
+        """The `lean` of the toolchain itself: the launcher of elan would be the parent of the server."""
+        sysroot = self._lake_env().get("LEAN_SYSROOT")
+        lean = Path(sysroot) / "bin" / "lean" if sysroot else None
+        if lean is None or not lean.is_file():
+            raise BackendError(f"interpreted backend: no `lean` in the toolchain ({sysroot!r})")
+        return str(lean)
+
     def _command(self):
         # The binary itself, not `lake env <binary>`: a parent-death signal set before exec must land
         # on the server (lake would pass it no further), so `_lake_env` supplies lake's environment.
-        return [str(self.binary_path), "--server"]
+        if self.mode == "native":
+            return [str(self.binary_path), "--server"]
+        return [self._lean_executable(), str(self.cwd / LIGHT_SERVER)]
 
-    _lake_env_cache: dict[str, str] | None = None
+    def provenance_files(self):
+        """The files whose content says which backend answers (beside the libraries)."""
+        if self.mode == "native":
+            return [self.binary_path]
+        return [Path(self._lean_executable()), self.cwd / LIGHT_SERVER,
+                *(self.cwd / name for name in INTERPRETED_ARTIFACTS)]
+
+    _lake_env_cache: dict[Path, dict[str, str]] = {}
 
     def _lake_env(self) -> dict[str, str]:
-        """The environment `lake env` runs a command in (LEAN_PATH, LEAN_SYSROOT, …), read once."""
-        if LeanBackendClient._lake_env_cache is None:
+        """The environment `lake env` runs a command in (LEAN_PATH, LEAN_SYSROOT, …), read once for
+        each checkout."""
+        if self.cwd not in LeanBackendClient._lake_env_cache:
             out = subprocess.run([lake_executable(), "env", "env", "-0"], cwd=self.cwd, capture_output=True,
                                  text=True, check=True).stdout
-            LeanBackendClient._lake_env_cache = dict(kv.split("=", 1) for kv in out.split("\0") if "=" in kv)
-        return LeanBackendClient._lake_env_cache
+            LeanBackendClient._lake_env_cache[self.cwd] = dict(kv.split("=", 1) for kv in out.split("\0") if "=" in kv)
+        return LeanBackendClient._lake_env_cache[self.cwd]
 
     def _drain_stderr(self):
         assert self.proc is not None and self.proc.stderr is not None
@@ -191,9 +250,17 @@ class LeanBackendClient:
 
     def _one_shot_request(self, json_task, target):
         """Fallback backend path that avoids the persistent server when it misbehaves."""
-        cmd = [lake_executable(), "exe", "py2lean", json_task, target]
-        logger.debug("Falling back to one-shot Lean backend.")
-        proc = subprocess.run(cmd, cwd=self.cwd, text=True, capture_output=True)
+        # In the same mode as the server: `lake exe` would build and run the native binary, and an
+        # interpreted run that succeeds this way would prove nothing about the interpreted backend.
+        logger.debug("Falling back to one-shot Lean backend (%s).", self.mode)
+        if self.mode == "native":
+            cmd = [lake_executable(), "exe", "py2lean", json_task, target]
+            proc = subprocess.run(cmd, cwd=self.cwd, text=True, capture_output=True)
+        else:
+            self._ensure_backend()
+            proc = subprocess.run(self._command(), cwd=self.cwd, text=True, capture_output=True,
+                                  input=json_task + "\n", env=lean_env(self._lake_env()),
+                                  preexec_fn=backend_preexec)
         if proc.returncode != 0:
             return {
                 "result": False,
@@ -211,7 +278,7 @@ class LeanBackendClient:
     def start(self):
         if self.proc is not None and self.proc.poll() is None:
             return
-        self._ensure_binary()
+        self._ensure_backend()
         cmd = self._command()
         logger.debug("Starting persistent Lean backend: %s", cmd)
         self.proc = subprocess.Popen(

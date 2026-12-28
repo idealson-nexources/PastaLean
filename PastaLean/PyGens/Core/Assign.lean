@@ -332,15 +332,9 @@ partial def nestedSubscriptSetDoElem? (target : Json) (value : TSyntax `term) :
         if jsonNodeType? sliceJson != some "Slice" then
           if let some refCode ← heapContainerRef? containerJson then
             let indexTerm ← getCode sliceJson `term
-            let lVar := mkIdent `__hc_l
-            let newVal ← `($(mkIdent ``PastaLean.pySetItem) $lVar $indexTerm $value)
-            -- `a[i] = Node()` sets an awaited value (`pySetItem l i (← Node.new)`); the await can't sit
-            -- in `modifyRefM`'s `fun l => …` lambda, so read-then-write to keep it in the enclosing `do`.
-            if syntaxHasLift newVal then
-              return some (← `(doElem| do
-                let $lVar ← PastaLean.readRefM $refCode
-                PastaLean.writeRefM $refCode $newVal))
-            return some (← `(doElem| PastaLean.modifyRefM $refCode (fun $lVar => $newVal)))
+            -- Python evaluates the value, then the container and its index, and then stores.
+            return some (← heapUpdateDoElem refCode #[value] #[indexTerm] fun content values index =>
+              `($(mkIdent ``PastaLean.pySetItem) $content $(index[0]!) $(values[0]!)))
   let some (root, slices) := subscriptChain? target | return none
   -- `d[i, j] = v` on a dict is a single tuple-KEY write; otherwise each level is a plain index.
   -- A level into a boxed `PyAny` container (`_box_index`) boxes its index, and the last one the value.

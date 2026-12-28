@@ -22,7 +22,8 @@ import sys
 import threading
 from pathlib import Path
 
-from ..paths import BACKEND_BINARY
+from ..backend.client import backend_mode
+from ..paths import BACKEND_BINARY, INTERPRETED_ARTIFACTS, REPO_ROOT
 
 IDLE_S = 600
 #: Environment a request carries into the daemon (engine experiments).
@@ -32,12 +33,15 @@ PATH_ARGS = ("file", "against")
 
 
 def socket_path() -> Path | None:
+    # one daemon for each backend: its mode, and the build that it holds in memory
+    files = ([BACKEND_BINARY] if backend_mode() == "native" else
+             [REPO_ROOT / "py2lean_light.lean", *(REPO_ROOT / name for name in INTERPRETED_ARTIFACTS)])
     try:
-        stamp = int(BACKEND_BINARY.stat().st_mtime)
+        stamp = max(int(file.stat().st_mtime) for file in files)
     except OSError:
         return None
     # the binary's path too: checkouts with copied build trees share mtimes
-    where = hashlib.sha1(str(BACKEND_BINARY.resolve()).encode()).hexdigest()[:8]
+    where = hashlib.sha1(str(files[0].resolve()).encode()).hexdigest()[:8]
     d = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache") / "pastalean"
     d.mkdir(parents=True, exist_ok=True)
     return d / f"refute-{where}-{stamp}.sock"

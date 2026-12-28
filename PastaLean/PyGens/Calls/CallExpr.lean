@@ -273,22 +273,9 @@ def mutatingMethodDoElem (recvJson : Json)
   -- Under `--heap`, a mutable container held by reference is mutated in place through the ref:
   -- `xs.append(v)` → `modifyRef <xs-ref> (fun l => pyAppend l v)` (no rebuild-and-reassign).
   if let some refCode ← heapContainerRef? recvJson then
-    let lVar := mkIdent `__hc_l
-    let newVal ← mkNewValue lVar
-    -- A `newVal` with a `(← …)` await (`g[i].append(Node())` → `pyAppend l (← Node.new)`; a heap
-    -- read `dictionary[idx]`) can't sit inside `modifyRefM`'s `fun l => …` — the await cannot lift
-    -- over the lambda binder. Read-then-write instead, so the awaits stay in the enclosing `do`.
-    if syntaxHasLift newVal then
-      if syntaxHasLift refCode then
-        -- Evaluate an indexed receiver once, before evaluating the arguments.
-        return ← `(doElem| do
-          let target := $refCode
-          let $lVar ← PastaLean.readRefM target
-          PastaLean.writeRefM target $newVal)
-      return ← `(doElem| do
-        let $lVar ← PastaLean.readRefM $refCode
-        PastaLean.writeRefM $refCode $newVal)
-    return ← `(doElem| PastaLean.modifyRefM $refCode (fun $lVar => $newVal))
+    -- The arguments may write to this very container: they run after the receiver, and before its
+    -- content is read (`heapUpdateDoElem`).
+    return ← heapUpdateDoElem refCode #[] #[← mkNewValue (mkIdent `__hc_l)] fun _ _ new => pure new[0]!
   let recvTerm ← getCode recvJson `term
   assignBackToReceiver recvJson (← mkNewValue recvTerm)
 
