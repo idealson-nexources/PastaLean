@@ -129,7 +129,7 @@ inductive Fact
   | exactInt (x : Nat) | intList (x : Nat) | rowList (x : Nat)
   /-- The list has at least `n` elements. -/
   | edges (x n : Nat)
-  | builtinLen | builtinValueError | appendSucceeds
+  | builtinLen | builtinValueError | builtinRange | appendSucceeds
   deriving Repr, DecidableEq, Inhabited
 
 inductive Mode | value | heap

@@ -8,4 +8,4 @@ import PastaLean.PyAPI.Linters
 import PastaLean.PyAPI.PyAnyProof
 import PastaLean.PyVerify.AssertTactic
 import PastaLean.PyVerify.Twin
-import PastaLean.PyVerify.Strict.Rules
+import PastaLean.PyVerify.Strict.Flow
