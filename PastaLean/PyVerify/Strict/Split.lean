@@ -516,4 +516,11 @@ theorem pyGetItem_toList (xs : Array Int) (k : Int) : (pyGetItem xs k : Int) = p
   rw [Lists.pyGetItem_array, Lists.pyGetItem_nth]
 theorem pyIter_toList (xs : Array Int) : pyIter xs = pyIter xs.toList := rfl
 
+/-- `Prog.split` in the shape of the emitted `do`. -/
+macro "split_simp" : tactic => `(tactic| simp only [Prog.split, Prog.run, Block.run, Exp.run, Args.run,
+  Test.run, Atom.get,
+  Slots.set, List.map_cons, List.map_nil, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
+  Nat.reduceEqDiff, OfNat.ofNat_ne_zero, OfNat.zero_ne_ofNat, OfNat.ofNat_ne_one, OfNat.one_ne_ofNat, zero_ne_one,
+  one_ne_zero, ↓reduceIte, bind_assoc, pure_bind, Kind.ty])
+
 end PastaLean.Strict.Splits

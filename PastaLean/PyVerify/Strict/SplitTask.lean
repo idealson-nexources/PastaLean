@@ -308,12 +308,6 @@ def Prog.refusal (p : Prog) (name : String) (j : Json) : Option String :=
 
 /-! ## The theorems on the emitted definitions -/
 
-/-- `Prog.split` in the shape of the emitted `do`. -/
-macro "split_simp" : tactic => `(tactic| simp only [Prog.split, Prog.run, Block.run, Exp.run, Args.run, Test.run, Atom.get,
-  Slots.set, List.map_cons, List.map_nil, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
-  Nat.reduceEqDiff, OfNat.ofNat_ne_zero, OfNat.zero_ne_ofNat, OfNat.ofNat_ne_one, OfNat.one_ne_ofNat, zero_ne_one,
-  one_ne_zero, ↓reduceIte, bind_assoc, pure_bind, Kind.ty])
-
 private def onlyStandard (thm : Name) : MetaM (Array Name) := do
   let axioms ← collectAxioms thm
   for a in axioms do
