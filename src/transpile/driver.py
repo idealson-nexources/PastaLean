@@ -677,7 +677,7 @@ def _node_has_direct_heap_syntax(node):
     if isinstance(node, dict):
         if node.get("_class_ctor") is not None or node.get("_receiver_class") is not None:
             return True
-        if node.get("node_type") in ("List", "Dict", "Set"):
+        if node.get("node_type") in ("List", "Dict", "Set") or node.get("_may_fail"):
             return True
         nt = node.get("node_type")
         for key, value in node.items():
@@ -774,6 +774,75 @@ def _function_has_ref_param(fn, class_names):
                         and ann.get("id") in class_names):
                     return True
     return False
+
+
+def _number(node, constants):
+    """The value of a numeric expression made of literals and `constants`, or None."""
+    if not isinstance(node, dict):
+        return None
+    nt = node.get("node_type")
+    if nt == "Constant":
+        value = node.get("value")
+        return value if type(value) in (int, float) else None
+    if nt == "Name":
+        return constants.get(node.get("id"))
+    if nt == "UnaryOp" and node.get("op") == "neg":
+        value = _number(node.get("operand"), constants)
+        return None if value is None else -value
+    if nt == "BinOp" and node.get("op") in ("add", "sub", "mul", "pow"):
+        a, b = _number(node.get("left"), constants), _number(node.get("right"), constants)
+        if a is None or b is None:
+            return None
+        if node["op"] == "pow":
+            return a ** b if type(b) is int and 0 <= b <= 64 and abs(a) <= 64 else None
+        return a + b if node["op"] == "add" else a - b if node["op"] == "sub" else a * b
+    return None
+
+
+def annotate_failing_operations(module_json):
+    """Under `--heap`, stamp `_may_fail` on what raises in Python and has a default in the pure runtime:
+    a division by what is not known to be other than 0, `**` with an exponent that may be negative, `divmod`,
+    `range` with such a step, `assert`. Codegen then emits the operation of `PyAPI/Heap/Checked.lean`.
+    Returns whether there is one."""
+    nodes = [n for n in _walk_json_nodes(module_json) if isinstance(n, dict)]
+    stores = {}
+    for node in nodes:
+        for target in (node.get("target"), node.get("targets")):
+            for part in _walk_json_nodes(target):
+                if isinstance(part, dict) and part.get("node_type") == "Name":
+                    stores[part.get("id")] = stores.get(part.get("id"), 0) + 1
+        if node.get("node_type") == "FunctionDef":
+            for name in _function_arg_names(node):
+                stores[name] = stores.get(name, 0) + 1
+    constants = {}
+    for stmt in module_json.get("body", []):
+        target = stmt.get("target") if isinstance(stmt, dict) else None
+        if stmt.get("node_type") in ("Assign", "AnnAssign") and isinstance(target, dict) \
+                and target.get("node_type") == "Name" and stores.get(target.get("id")) == 1:
+            value = _number(stmt.get("value"), constants)
+            if value is not None:
+                constants[target["id"]] = value
+
+    def fails(op, right):
+        b = _number(right, constants)
+        if op == "pow":
+            return not (b is not None and b >= 0)
+        return op in ("mod", "floordiv", "div") and not b
+    found = False
+    for node in nodes:
+        nt = node.get("node_type")
+        if node.get("effect_mode") is not None:
+            continue
+        failing = (nt == "Assert"
+                   or nt == "BinOp" and fails(node.get("op"), node.get("right"))
+                   or nt == "AugAssign" and fails(node.get("op"), node.get("value"))
+                   or nt == "Range" and len(node.get("args") or []) == 3
+                   and not _number(node["args"][2], constants)
+                   or nt == "Call" and isinstance(node.get("func"), dict) and node["func"].get("id") == "divmod"
+                   and not (len(node.get("args") or []) == 2 and _number(node["args"][1], constants)))
+        if failing:
+            node["_may_fail"] = found = True
+    return found
 
 
 def annotate_heap_effects(module_json):
@@ -2800,6 +2869,7 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
             # AND after inference, so a param inferred (`_ty`) — not just annotated — to be a container/
             # object is seen, matching the Lean side's ref-typing. Stamps `_heap_call` on calls to
             # heap-effectful user functions so they are awaited.
+            may_fail = annotate_failing_operations(ast_json)
             annotate_heap_effects(ast_json)
             # Post-inference (so inferred `_ret_ty` is available): stamp calls whose callee returns a
             # mutable container, so the caller dereferences the returned object-ref.
@@ -2822,7 +2892,7 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
             promotes_cell = any(
                 _body_promotes_variable_cell(fn) for fn in _iter_function_defs(ast_json)
             )
-            if classes or container_types or promotes_cell:
+            if classes or container_types or promotes_cell or may_fail:
                 # In `both` mode the prelude renders the exact AND the runnable `'rn` twin of every
                 # struct / `Val` constructor / `Storable` into one `Val` (the prelude is not itself
                 # twinned by `node_passes`, so it must emit both halves in a single pass).

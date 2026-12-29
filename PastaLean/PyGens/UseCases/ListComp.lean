@@ -155,9 +155,9 @@ def comprehensionFilterOver (compJson : Json) (baseIter : TSyntax `term) : Pygen
   if ifTerms.isEmpty then
     pure iterCode
   else
-    let mut predicate := ifTerms[0]!
-    for ifTerm in ifTerms.toList.drop 1 do
-      predicate ← `($predicate && $ifTerm)
+    let predicate ← boolConnective "and" ifTerms
+    if ifTerms.any (syntaxHasLift ·.raw) then
+      return ← `((← ($iterCode).filterM $(← listCompTargetLambda targetJson (← `((do return $predicate))))))
     let predicateLambda ← listCompTargetLambda targetJson predicate
     `(List.filter $predicateLambda $iterCode)
 
@@ -210,6 +210,9 @@ def lowerComprehensionClauses (eltJson : Json) (generators : List Json) :
         -- `←`). Run it with `mapM` over `do return <elt>` and await the whole list, so the effect threads.
         let effectfulElt := memoComp || ((← getHeapMode) && jsonUsesHeapEffect eltJson)
         if effectfulElt then
+          -- Python tests an item, then uses it, then goes to the next one; here all are tested first.
+          if (compJson.getObjVal? "ifs").toOption.any jsonUsesHeapEffect then
+            throwError "heap mode: a comprehension whose test and element may both fail is not supported"
           let mapper ← listCompTargetLambda targetJson (← `((do return $eltCode)))
           let baseIter ←
             match ← heapContainerDeref? iterJson with
@@ -321,7 +324,9 @@ def rangeSyntax : (kind : SyntaxNodeKind) → Json →
         match resolved.size with
         | 1 => `($pyRangeIdent $(resolved[0]!))
         | 2 => `($pyRangeIdent $(resolved[1]!) $(resolved[0]!))
-        | 3 => `($pyRangeIdent $(resolved[1]!) $(resolved[0]!) $(resolved[2]!))
+        | 3 =>
+          if mayFail json then `((← PastaLean.pyRangeM $(resolved[1]!) $(resolved[0]!) $(resolved[2]!)))
+          else `($pyRangeIdent $(resolved[1]!) $(resolved[0]!) $(resolved[2]!))
         | _ => throwError "range expects between one and three positional arguments."
       -- `range(int(input()))` has an IO argument; lift the whole call into `IO (List Int)`
       -- by awaiting the argument, so the iterable can be bound with `←` instead of passing a

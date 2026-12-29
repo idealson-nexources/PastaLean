@@ -337,6 +337,16 @@ partial def jsonUsesIOEffect (json : Json) : Bool :=
     | .obj fields => fields.toList.any (fun (_, value) => jsonUsesIOEffect value)
     | _ => false
 
+/-- Is this node (not what is in it) an operation that raises in heap mode (`annotate_failing_operations`)? -/
+def mayFail (json : Json) : Bool :=
+  (json.getObjValAs? Bool "_may_fail").toOption.getD false
+
+partial def anyMayFail (json : Json) : Bool :=
+  mayFail json || match json with
+    | .arr elems => elems.any anyMayFail
+    | .obj fields => fields.toList.any (fun (_, value) => anyMayFail value)
+    | _ => false
+
 /-- Recursively check whether a JSON subtree uses the heap (`--heap`): a class instantiation
 (`_class_ctor`), an instance-method call (`_receiver_class`), a heap-effectful call (`_heap_call`),
 or a mutable-container literal (`List`/`Dict`/`Set`). Such code must run in `HeapM`. -/
@@ -344,6 +354,7 @@ partial def jsonUsesHeapEffect (json : Json) : Bool :=
   let direct := (json.getObjValAs? String "_class_ctor").toOption.isSome
              || (json.getObjValAs? String "_receiver_class").toOption.isSome
              || (json.getObjValAs? Bool "_heap_call").toOption.getD false
+             || mayFail json
              || (match json.getObjValAs? String "node_type" with
                  | .ok nt => nt == "List" || nt == "Dict" || nt == "Set"
                  | _ => false)

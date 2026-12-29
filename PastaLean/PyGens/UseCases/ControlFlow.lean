@@ -151,7 +151,7 @@ def augAssignSyntax : (kind : SyntaxNodeKind) → Json →
         -- The current value: for a Name target this is the variable; for a subscript target
         -- `s[i]` it is the element read, so `s[i] += v` works on both.
         let curTerm ← getCode targetJson `term
-        let updated ← match op with
+        let updated ← if mayFail json then binOpRaisingTerm op curTerm valueCode false else match op with
           | "add" => `($curTerm +ₚ $valueCode)
           | "sub" => `($curTerm -ₚ $valueCode)
           | "mul" => `($curTerm *ₚ $valueCode)

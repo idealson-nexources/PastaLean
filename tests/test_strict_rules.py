@@ -260,6 +260,22 @@ KEPT_OUT = [
     ("def f(n: int) -> int:\n    xs = [True]\n    return len(xs)\n", "unsupported-effects-or-types", ""),
 ]
 
+#: Operations that raise in Python and have a default in value mode: none is admitted, whoever proposes it.
+#: The last part is the body that a proposer who forgets the exception would write.
+FAILING = [
+    ("n: int, k: int", "return n % k", "return (v0 % v1); "),
+    ("n: int, k: int", "return n // k", "return (v0 // v1); "),
+    ("n: int, k: int", "return n ** k", "return (v0 ** v1); "),
+    ("n: int, k: int", "n %= k\n    return n", "v0 = (v0 % v1); return v0; "),
+    ("n: int, k: int", "q, r = divmod(n, k)\n    return q + r", "return ((v0 // v1) + (v0 % v1)); "),
+    ("n: int, k: int", "t = 0\n    for i in range(0, n, k):\n        t += i\n    return t",
+     "v2 = 0; for v3 in range(v0) [ v2 = (v2 + v3); ]; return v2; "),
+    ("n: int, k: int", "assert k > 0\n    return n + k", "return (v0 + v1); "),
+    ("n: int, k: int", "xs = [n, k]\n    return xs.pop()", "v2 = [v0, v1]; return v1; "),
+    ("n: int, k: int", "xs = [n]\n    xs.pop(k)\n    return len(xs)", "v2 = [v0]; return 0; "),
+    ("n: int, k: int", "xs = [n]\n    del xs[k]\n    return len(xs)", "v2 = [v0]; return 0; "),
+]
+
 #: Inside of the grammar, refused by the check on paths.
 PATHS = [
     "def f(n: int) -> int:\n    if n > 0:\n        c = 1\n    return c\n",
@@ -396,6 +412,16 @@ def lists(s):
         info, result = s.strict_candidate(source.encode())
         assert result is None and info["reason"] == reason, (source, info)
         assert part in info.get("detail", "") + str(info.get("error")), (source, info)
+    for params, body, forged in FAILING:
+        source = f"def f({params}) -> int:\n    {body}\n"
+        info, result = s.strict_candidate(source.encode())
+        assert result is None, (source, info)
+        made = s.translate(source)
+        facts = [["exact-int", 0], ["exact-int", 1]]
+        for more in ([], [["builtin-range"]], [["builtin-len"], ["allocation-unobserved"]]):
+            verdict = s.certify(s.to_json_ir(source), dict(
+                mode="value", facts=facts + more, reads=[], writes=[], body=forged), made.lean_code or "")
+            assert not verdict.get("accepted"), (source, verdict)
     # The proposer is not trusted: a list stored in another, a second name, a loop in heap mode.
     source = "def f(a: list[int], b: list[list[int]]) -> None:\n    b.append(a)\n"
     refused(s, s.to_json_ir(source), dict(
@@ -502,6 +528,7 @@ def main():
     print(f"strict rules passed: {checks} functions and their renamed variants; "
           f"{len(FLOW)} with branches or loops, {changed} wrong translations of them; "
           f"{len(LISTS)} with lists, {told} wrong translations of them, {len(KEPT_OUT)} refused; "
+          f"{len(FAILING)} operations that raise refused; "
           f"{len(PATHS)} paths and {len(OUTSIDE)} forms refused")
 
 

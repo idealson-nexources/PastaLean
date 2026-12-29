@@ -13,7 +13,14 @@ def assertSyntax : (kind : SyntaxNodeKind) → Json →
         -- runnable `'rn` / `--mode run` (approx) twin exists to execute, not to prove, so drop the
         -- `have` there and emit a no-op statement instead.
         if (← getNumericMode) == .approx then
-          return ← `(doElem| let _ := ())
+          unless mayFail json do return ← `(doElem| let _ := ())
+          let error (fields : List (String × Json)) := Json.mkObj <| [("func", Json.mkObj
+            [("node_type", .str "Name"), ("id", .str "AssertionError")]), ("keywords", Json.mkObj [])] ++ fields
+          let exc := error [("node_type", .str "Call"), ("args", .arr (jsonFieldOption json "msg").toArray)]
+          let test := (json.getObjVal? "test").toOption.getD .null
+          return ← getCode (Json.mkObj [("node_type", .str "If"),
+            ("test", Json.mkObj [("node_type", .str "UnaryOp"), ("op", .str "not"), ("operand", test)]),
+            ("body", .arr #[Json.mkObj [("node_type", .str "Raise"), ("exc", exc)]]), ("orelse", .arr #[])]) `doElem
         let .ok testJson := json.getObjValAs? Json "test" |
           throwError
           s!"Assert node does not have a 'test' field or it is not a JSON value: {json}"
@@ -27,6 +34,7 @@ def assertSyntax : (kind : SyntaxNodeKind) → Json →
         -- top-level `theorem` instead (prove version only — the run twin drops it). Proved by
         -- `taste?`, else left as `sorry`. Same `(test = true)` shape as the inline case.
         if (← getNumericMode) == .approx then
+          if mayFail json then throwError "heap mode: an `assert` outside of a function is not supported"
           return ⟨mkNullNode #[]⟩
         let .ok testJson := json.getObjValAs? Json "test" |
           throwError

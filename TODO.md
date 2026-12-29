@@ -150,12 +150,17 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   `and`/`or`/`not`, `//` and `%`, loops in heap mode, two names for one list outside of a dict, an index inside its
   list for a reason that needs an invariant, a loop over the keys of a dict, calls between functions (their aliases
   and escapes), and a check of the facts where the function is called.
-- **An operation that fails gives a default.** `--heap` raises for an index and a key (`getItemM`, `setItemM`,
-  `delItemM`, `popItemM`). What still goes on, in both modes. With the name of the exception printed: `remove`,
-  `min`/`max` of an empty list, `//` and `/` by 0, `int()`/`float()` of a text, `s[k]`, `str.index`, `chr`, `ord`, a
-  slice of step 0, an index in a comprehension or a lambda. Without a word: `%`, `divmod` and `0 ** -1` by 0,
-  `range` of step 0, `assert`. Value mode does it for indexes and keys too; there `pop` and `del` say nothing, and
-  `while a[i] != k` never ends when `k` is not in `a`. Raise in heap mode first: the monad is there.
+- **An operation that fails gives a default.** `--heap` raises for an index, a key, `%`, `//`, `/`, `**`,
+  `divmod`, a `range` of step 0 and `assert` (`Heap/Items.lean`, `Heap/Checked.lean`; the driver stamps
+  `_may_fail` unless the divisor is a constant other than 0). What still goes on in heap mode, with the name of
+  the exception printed: `remove`, `min`/`max` of an empty list, `int()`/`float()` of a text, `s[k]`,
+  `str.index`, `chr`, `ord`, a slice of step 0. Give them a stamp and an operation of the same kind.
+  Value mode goes on for all of these, and says nothing for `%`, `divmod`, `0 ** -1`, `range` of step 0,
+  `assert`, `pop` and `del`; `while a[i] != k` never ends there when `k` is not in `a`. The strict rules admit
+  none of them (`FAILING` in `tests/test_strict_rules.py`).
+- **Heap mode, refused around operations that may fail**: in a `lambda`, in a generator given to `any`, `all` or
+  `next` (Python stops at the first answer), in both the test and the element of a comprehension, at module level;
+  `2 ** -1`, a float in Python, ends with `Unsupported`. `**` of negative exponents needs a result type.
 - **A dict in value mode has no order.** It is a `Std.HashMap`: `for k in d`, `keys`, `values` and `items` come in
   another order than in Python, without a word. Heap mode uses `PyOrdDict`; see whether value mode can.
 - **Heap mode, not translated**: `items`/`keys`/`values`/`update`/`copy`/`print`/truth of a dict, `**` in a dict

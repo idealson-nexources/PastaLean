@@ -484,6 +484,13 @@ def callSyntaxTerm (json : Json) : PygenM (TSyntax `term) := do
     let argsArray ← match argsJson with
       | .arr arr => pure arr
       | _ => throwError s!"Call node 'args' field is not an array: {argsJson}"
+    if mayFail json then
+      let #[a, b] := argsArray | throwError "divmod takes two arguments"
+      return ← `((← PastaLean.pyDivmodM $(← getCode a `term) $(← getCode b `term)))
+    if ["any", "all", "next"].contains ((funcJson.getObjValAs? String "id").toOption.getD "") && (← getHeapMode) then
+      -- The items are made one at a time, and those after the answer never: here all are.
+      if argsArray.any fun a => jsonNodeType? a == some "GeneratorExp" && anyMayFail a then
+        throwError "heap mode: `any`, `all` or `next` on a generator that may fail is not supported"
     if let some nonFinite ← nonFiniteFloatTerm? funcJson argsArray then
       -- Ascribe the polymorphic sentinel to its inferred `_ty` when TypeInfer pinned one (e.g. a
       -- `float('inf')` element of a list appended to a `list[int]` slot → `(pyNonFinite "inf" : ℤ)`),

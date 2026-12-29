@@ -291,6 +291,7 @@ partial def inlineEffectfulTerm (json : Json) : PygenM (TSyntax `term) := do
       let .ok rightJson := json.getObjValAs? Json "right" | throwError s!"BinOp node missing 'right': {json}"
       let leftCode ← inlineEffectfulTerm leftJson
       let rightCode ← inlineEffectfulTerm rightJson
+      if mayFail json then return ← binOpRaisingTerm op leftCode rightCode ((← getNumericMode) == .approx)
       let t ← binOpApplyTerm op leftCode rightCode
       -- An operator dunder that raises (`effect_mode` stamped by TypeInfer) yields an action.
       if (json.getObjValAs? String "effect_mode").toOption.isSome then `((← $t:term)) else pure t
@@ -506,7 +507,10 @@ def buildIOPureApplicationFromArgs (argJsons : Array Json) (argCodes : Array (TS
   for idx in [0:argCodes.size] do
     let argJson := argJsons[idx]!
     let argCode := argCodes[idx]!
-    if jsonNestedMonadicEffect argJson then
+    if argJson.getObjValAs? Bool "_heap_call" == .ok true then
+      -- A call in heap mode awaits itself.
+      resolvedArgs := resolvedArgs.push argCode
+    else if jsonNestedMonadicEffect argJson then
       -- An effect inside the argument (`f(C(...))`, `[g(x)]`, `C(...).m()`): await it in place.
       resolvedArgs := resolvedArgs.push (← inlineEffectfulTerm argJson)
     else if basicJsonUsesIOEffect argJson then
@@ -546,7 +550,10 @@ def buildIOActionApplicationFromArgs (argJsons : Array Json) (argCodes : Array (
   for idx in [0:argCodes.size] do
     let argJson := argJsons[idx]!
     let argCode := argCodes[idx]!
-    if jsonNestedMonadicEffect argJson then
+    if argJson.getObjValAs? Bool "_heap_call" == .ok true then
+      -- A call in heap mode awaits itself.
+      resolvedArgs := resolvedArgs.push argCode
+    else if jsonNestedMonadicEffect argJson then
       -- An effect inside the argument (`f(C(...))`, `[g(x)]`, `C(...).m()`): await it in place.
       resolvedArgs := resolvedArgs.push (← inlineEffectfulTerm argJson)
     else if basicJsonUsesIOEffect argJson then

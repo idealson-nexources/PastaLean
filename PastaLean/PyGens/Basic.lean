@@ -490,6 +490,18 @@ def binOpApplyTerm (op : String) (leftCode rightCode : TSyntax `term) :
   | "rshift" => `($(mkIdent ``PastaLean.pyShiftRight) $leftCode $rightCode)
   | _ => throwError s!"Unsupported binary operator: {op}"
 
+/-- `binOpApplyTerm`, for an operation stamped `_may_fail`: the one that raises, awaited. -/
+def binOpRaisingTerm (op : String) (leftCode rightCode : TSyntax `term) (trueDiv : Bool) :
+    PygenM (TSyntax `term) := do
+  match op with
+  | "mod" => `((← PastaLean.pyModM $leftCode $rightCode))
+  | "floordiv" => `((← PastaLean.pyFloorDivM $leftCode $rightCode))
+  | "div" =>
+      if trueDiv then `((← PastaLean.pyTrueDivM $leftCode $rightCode))
+      else `((← PastaLean.pyDivM $leftCode $rightCode))
+  | "pow" => `((← PastaLean.pyPowM $leftCode $rightCode))
+  | _ => throwError s!"no raising operation for: {op}"
+
 /-- Apply a Python unary operator to an already-lowered operand term. -/
 def unaryOpApplyTerm (op : String) (operandCode : TSyntax `term) :
     PygenM (TSyntax `term) := do
@@ -698,6 +710,8 @@ def binOpSyntax : (kind : SyntaxNodeKind) → Json →
         return ← `($repeatIdent $(← rawListOperand leftJson) $rightCode)
       else if rightJson.getObjValAs? String "node_type" == .ok "List" then
         return ← `($repeatIdent $(← rawListOperand rightJson) $leftCode)
+    if json.getObjValAs? Bool "_may_fail" == .ok true then
+      return ← binOpRaisingTerm op leftCode rightCode ((← getNumericMode) == .approx)
     binOpApplyTerm op leftCode rightCode
   | _, _ => throwError s!"Unsupported syntax category for BinOp node"
 
