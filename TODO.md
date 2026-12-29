@@ -153,6 +153,12 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **Split functions** ([docs/split.md](docs/split.md)). `split` finds the pure calls of one function and leaves the rest
   to an interpreter. Missing: loops, `try` and `d[k] = v` around the regions, a pure loop written in the function itself
   rather than called, arguments of `append` with effects, an implementation of `Runtime`.
+- **Texts made before this version** lack a statement `y = o.attr` or `y = x` when `y` is bound once in the function and
+  never read: the front end took `y` for a second name of a function (`resolve_call_only_aliases`) and dropped it, so a
+  property or a missing attribute went unseen. It now does so only for a name that is called. Of the 1282 Python files of
+  the examples, the tests and PastaBench, two had such a local: `example_scripts/libraries_py/scipy_members.py`
+  (`p = constants.pi`) and one of our own. A name that is called is still replaced: `f = o.attr; …; f(x)` reads `o.attr`
+  at the call, not before.
 - **An operation that fails gives a default.** `--heap` raises for an index, a key, `%`, `//`, `/`, `**`,
   `divmod`, a `range` of step 0 and `assert` (`Heap/Items.lean`, `Heap/Checked.lean`; the driver stamps
   `_may_fail` unless the divisor is a constant other than 0). What still goes on in heap mode, with the name of

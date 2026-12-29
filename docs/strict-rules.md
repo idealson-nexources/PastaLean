@@ -70,8 +70,8 @@ comparisons, `//`, `%`, `break`, `range` with a start.
 
 The proof about the emitted definition is searched at each translation: one normal form for both sides, then
 for each loop a relation between the tuple and the slots, kept by one turn (`loop_same`) and so for every
-length. A search that fails is a refusal; one that succeeds is checked by the kernel. The front end removes a
-variable that is never read: such a function is refused, the IR being no longer the text that was read.
+length. A search that fails is a refusal; one that succeeds is checked by the kernel. A variable that
+is never read (`a = n`) is in the IR and in what is proved.
 
 ## Lists with branches, locals and loops (`Lists.lean`)
 

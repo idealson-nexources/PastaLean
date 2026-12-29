@@ -392,9 +392,11 @@ def flows(s):
         refused(s, ir, {**cert, "writes": [[0]]}, code, "certificate", "writes")
         refused(s, ir, {**cert, "mode": "heap"}, code, "certificate", "mode")
         refused(s, ir, {**cert, "body": cert["body"].replace("v0", "v1")}, code, "certificate", "body")
-    # The front end removes a variable that is never read: the IR is no longer the function that was read.
-    info, result = s.strict_candidate(b"def f(n: int) -> int:\n    a = n\n    return n\n")
-    assert result is None and info["error"] == {"stage": "certificate", "why": "body"}, info
+    # A variable that is never read stays in the IR, and in what is proved. Without it, the IR is another function.
+    source = "def f(n: int) -> int:\n    a = n\n    return n\n"
+    info, result = s.strict_candidate(source.encode())
+    assert result and info["certificate"]["body"] == "v1 = v0; return v0; ", info
+    refused(s, s.to_json_ir(source.replace("    a = n\n", "")), info["certificate"], result.lean_code, "certificate", "body")
     for source in PATHS:
         info, result = s.strict_candidate(source.encode())
         assert result is None and info["error"]["stage"] == "certificate", (source, info)

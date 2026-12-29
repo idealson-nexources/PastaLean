@@ -13,6 +13,7 @@ import itertools
 import random
 import re
 import types
+from pathlib import Path
 
 from pastalean import Session
 from pastalean.backend.lean import run_program
@@ -68,6 +69,7 @@ class Gate:
 
 
 '''
+ROOT = Path(__file__).resolve().parent.parent
 SPLIT = {
     "mixed": '''def mixed(xs, d, gate):
     total = weighted(xs)
@@ -565,7 +567,38 @@ def same_orders(s, count=12):
     return total
 
 
+def imports(module):
+    """The files of `module` and of all that it imports here."""
+    found, todo = set(), [module]
+    while todo:
+        path = ROOT / (todo.pop().replace(".", "/") + ".lean")
+        if path not in found and path.is_file():
+            found.add(path)
+            todo += re.findall(r"^(?:public )?import ([\w.]+)", path.read_text(), re.M)
+    return found
+
+
+#: What a proof can use by its name or its syntax.
+USED = re.compile(r"^(?:@\[.*?\] *)?(?:local |scoped |private )?(?:macro|syntax|elab|notation|infix|prefix|postfix|simproc|"
+                  r"theorem(?! (?:\w+\.)?refusal_none)|lemma|instance)\w*\b.*", re.M)
+
+
+def known_to_proofs():
+    """The backend elaborates the proofs after `import PastaLean` alone. The files of the strict translation that it has
+    besides, compiled, define nothing that a proof could need (`refusal_none` is about the check itself)."""
+    only = [f for f in imports("PastaLean.Server") - imports("PastaLean") if "Strict" in f.parts]
+    assert {f.name for f in only} == {"Task.lean", "SplitTask.lean"}, only
+    for file in only:
+        assert not (lost := USED.findall(file.read_text())), (file.name, lost)
+    # the tactics that these files quote, each known there
+    words = {w for f in only for w in re.findall(r"\b\w+_simp\b|\bstrict_same\b(?=[;)\s])", f.read_text())}
+    run = run_program("import PastaLean\n" + "".join(
+        f"example : True := by first | {w} | trivial\n" for w in sorted(words)) + "def main : IO Unit := pure ()\n", timeout=60)
+    assert run.ok and "split_simp" in words, (words, run)
+
+
 def main():
+    known_to_proofs()
     count = 0
     with Session(mode="run", best_effort=False) as s:
         for name, source in SPLIT.items():
