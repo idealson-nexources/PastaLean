@@ -179,4 +179,6 @@ What is not proved here:
 - `writes_sound` says of an element `rows[k]` that the cell is one that this place names in some heap, not
   in which one. `append_frame` gives the exact cell for one append.
 
+A refusal gives its first reason; [diagnose.md](diagnose.md) gives all of them.
+
 Tests: `tests/test_strict.py` (without backend), `tests/test_strict_rules.py`, `tests/test_strict_shelves.py`.

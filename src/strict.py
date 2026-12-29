@@ -416,15 +416,22 @@ def shelves(fn):
                 body=said)
 
 
-def straight(fn):
-    """The certificate of one function: mode, facts, places read and written, and the body with the
-    parameters numbered, in program order."""
+def signature(fn):
+    """The names of the parameters: plain ones, none of which hides a name of the fragment."""
     a = fn.args
     if fn.decorator_list or fn.type_params or a.defaults or a.kwonlyargs or a.vararg or a.kwarg or a.posonlyargs:
         raise Outside("signature")
     names = [x.arg for x in a.args]
     if len({fn.name, *names}) != len(names) + 1 or {fn.name, *names} & FIXED:
         raise Outside("name-capture")
+    return names
+
+
+def straight(fn):
+    """The certificate of one function: mode, facts, places read and written, and the body with the
+    parameters numbered, in program order."""
+    names = signature(fn)
+    a = fn.args
     types = [TYPES.get(ast.unparse(x.annotation)) if x.annotation else None for x in a.args]
     if None in types:
         raise Outside("type")
