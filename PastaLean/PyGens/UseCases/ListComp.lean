@@ -306,7 +306,7 @@ def dictCompSyntax : (kind : SyntaxNodeKind) → Json →
       let pairElt := Json.mkObj [("node_type", Json.str "Tuple"),
         ("elts", Json.arr #[keyJson, valueJson])]
       let pairsCode ← lowerComprehensionClauses pairElt generatorsJson.toList
-      `($(mkIdent ``Std.HashMap.ofList) $pairsCode)
+      `($(← dictOfList) $pairsCode)
   | _, _ => throwError s!"Unsupported syntax category for DictComp node"
 
 @[pygen "Range"]

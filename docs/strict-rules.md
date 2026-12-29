@@ -97,9 +97,9 @@ appends to a parameter or returns `None`. The emitted value definition holds the
 index is total: the `.ok` of the theorem says that no index of the function is outside, whatever the arguments.
 When this is not proved the function is refused (`an index is not proved to be within its list`, or the loop that
 has the index). What the search knows: the tests of the enclosing branches, the length of a literal, and for a
-list that grows in a loop the least and greatest number of `append` per turn. Under `--heap` the emitted index is
-total too, and what would say that it is inside depends on the heap: an index in heap mode is refused
-(`index-in-heap-mode`), and so are loops there (`loop-in-heap-mode`), whose proof is not written.
+list that grows in a loop the least and greatest number of `append` per turn. Under `--heap` the emitted index
+raises (`getItemM`), as `Prog.run` does: the theorem holds whether the index is inside or not, and nothing is asked
+of it. Loops in heap mode are refused (`loop-in-heap-mode`): their proof is not written.
 
 **Facts.** `allocation-unobserved` when a list is made: making it succeeds, and nobody looks at memory, at the
 collector or at the frames. The others are those of the other rules.
@@ -125,6 +125,29 @@ lemmas on the heap (a cell made, an item added, a cell read) are not counted:
 
 A property of an admitted value definition holds of `Prog.run` by `value_sound`, with no other proof on the heap.
 
+## Lists held in a dict (`Shelves.lean`)
+
+Tried when a parameter is a `dict[str, list[int]]`; the others are integers, texts or `list[int]`. Heap mode only.
+The dict is a cell that holds a `PyOrdDict String (Ref (List Int))`: its items are references, so `d["a"] = y`
+gives the list `y` a second name and `d["b"] is y` compares cells. `PyOrdDict` (`PyAPI/Heap/Dict.lean`) keeps the
+order of insertion: `keys_insert` (a key that is there keeps its place, a new one goes last), `keys_erase`,
+`keys_erase_insert` (a key taken out and put back goes last), `get?_insert`, `get?_erase_other`.
+
+Admitted: `d[k]` (a literal key or a text parameter), `d[k] = xs`, `d[k] = [..]`, `d[k].append(e)`,
+`xs.append(e)`, `del d[k]`, `len(d[k])`, `len(d)`, `d[k][e]`, `k in d`, `is`, comparisons of integers, names for the
+list of a key, branches; the result is an integer, a truth value, a pair of them or `None`. A key that is missing
+is a `KeyError`, an index outside an `IndexError`, and both leave the heap as it was then. Refused: loops, a list
+as the result, a dict made in the function, a second dict under another name, the other methods of `dict`.
+
+The certificate names places by their text: `v0["a"]`, `v0[v1]`, `keys of v0`. New facts:
+`live-dict-of-int-lists` (a built-in dict, its keys of the exact type `str`, its values live lists of exact
+integers), `exact-str`, `dict-changes-succeed` (no memory error, no loop over the dict in progress in a caller).
+
+Theorem at each translation: `∀ x₀ …, f x₀ … = Prog.run fn [x₀, …]`, whatever the aliases between the arguments
+and the items. Proved once: `writes_sound` (a cell that changes, even if the function raises, is one that a write of
+the certificate names; it asks for as many arguments as parameters and, `Apart`, that no cell is a list and a dict
+at once), `shelfGet_missing` (`KeyError`, heap unchanged).
+
 ## What is proved
 
 What is proved once for every accepted certificate, in `Rules.lean`:
@@ -149,4 +172,4 @@ What is not proved here:
 - `writes_sound` says of an element `rows[k]` that the cell is one that this place names in some heap, not
   in which one. `append_frame` gives the exact cell for one append.
 
-Tests: `tests/test_strict.py` (without backend), `tests/test_strict_rules.py`.
+Tests: `tests/test_strict.py` (without backend), `tests/test_strict_rules.py`, `tests/test_strict_shelves.py`.

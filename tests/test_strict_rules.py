@@ -199,6 +199,14 @@ LISTS = [
     else:
         xs.append(0)
 """, [("y > (0", "y ≥ (0"), ("__hc_l y", "__hc_l x")]),
+    ("heap", """def items(xs: list[int], n: int) -> int:
+    if xs[n] > xs[0]:
+        xs.append(xs[n - 1])
+        return 1
+    ys = [n]
+    ys.append(xs[-1])
+    return ys[1] + ys[n]
+""", [("(-1 : Int)", "(0 : Int)"), ("(0 : Int)) then", "(1 : Int)) then"), ("n -ₚ", "n +ₚ")]),
     ("value", """def remade(n: int) -> int:
     total = 0
     for i in range(n):
@@ -240,8 +248,7 @@ KEPT_OUT = [
     # Bound on some paths alone.
     ("def f(n: int) -> int:\n    if n > 0:\n        xs = [n]\n    return len(xs)\n", "certificate-refused", "unbound-name"),
     ("def f(n: int) -> int:\n    for i in range(n):\n        xs = [n]\n    return len(xs)\n", "certificate-refused", "unbound-name"),
-    # In heap mode the emitted index is total and the loops are not proved.
-    ("def f(xs: list[int], n: int) -> int:\n    xs.append(n)\n    return xs[0]\n", "unsupported-effects-or-types", "index-in-heap-mode"),
+    # In heap mode the loops are not proved.
     ("def f(xs: list[int], n: int) -> None:\n    for i in range(n):\n        xs.append(i)\n",
      "unsupported-effects-or-types", "loop-in-heap-mode"),
     ("def f(n: int) -> int:\n    xs = [n]\n    xs[0] = 1\n    return len(xs)\n", "unsupported-effects-or-types", ""),
@@ -389,7 +396,7 @@ def lists(s):
         info, result = s.strict_candidate(source.encode())
         assert result is None and info["reason"] == reason, (source, info)
         assert part in info.get("detail", "") + str(info.get("error")), (source, info)
-    # The proposer is not trusted: a list stored in another, a second name, an index in heap mode.
+    # The proposer is not trusted: a list stored in another, a second name, a loop in heap mode.
     source = "def f(a: list[int], b: list[list[int]]) -> None:\n    b.append(a)\n"
     refused(s, s.to_json_ir(source), dict(
         mode="heap", facts=[["live-int-list", 0], ["live-list-of-int-lists", 1], ["append-succeeds"]], reads=[],
@@ -397,12 +404,12 @@ def lists(s):
     for source, mode, body, writes in [
             ("def f(n: int) -> int:\n    xs = [n]\n    ys = xs\n    ys.append(1)\n    return len(xs)\n",
              "value", "v1 = [v0]; v2 = v1; v2.append(1); return len(v1); ", []),
-            ("def f(xs: list[int], n: int) -> int:\n    xs.append(n)\n    return xs[0]\n",
-             "heap", "v0.append(v1); return v0[0]; ", [[0]])]:
+            ("def f(xs: list[int], n: int) -> int:\n    for i in xs:\n        n += i\n    xs.append(n)\n    return n\n",
+             "heap", "for v2 in v0 [ v1 = (v1 + v2); ]; v0.append(v1); return v1; ", [[0]])]:
         facts = [["exact-int", 0], ["builtin-len"], ["append-succeeds"], ["allocation-unobserved"]] if mode == "value" \
             else [["live-int-list", 0], ["exact-int", 1], ["append-succeeds"]]
         refused(s, s.to_json_ir(source), dict(mode=mode, facts=facts, reads=writes, writes=writes, body=body), "",
-                "certificate", "index-in-heap-mode" if mode == "heap" else "unbound-name")
+                "certificate", "loop-in-heap-mode" if mode == "heap" else "unbound-name")
     return count
 
 

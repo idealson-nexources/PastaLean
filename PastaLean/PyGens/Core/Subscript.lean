@@ -206,10 +206,14 @@ def subscriptSyntax : (kind : SyntaxNodeKind) → Json →
     if (← getHeapMode) && json.getObjValAs? Bool "_heap_list_ref" == .ok true then
       let some rows ← heapContainerRef? valueJson
         | throwError "nested list indexing requires a heap-backed outer list"
-      let idx ← getCode sliceJson `term
+      let idx ← heapIndexTerm sliceJson
+      if json.getObjValAs? Bool "_heap_dict_item" == .ok true then return ← `((← PastaLean.getItemM $rows $idx))
       return ← `((← PastaLean.listRefAtM $rows $idx))
-    -- Under `--heap`, a container held by reference is dereferenced before indexing (`a[i]` →
-    -- `pyGetItem (← readRef a) i`).
+    -- Under `--heap`, an item of a container held by reference is read by an action, which raises.
+    if jsonNodeType? sliceJson != some "Slice" then
+      if let some refCode ← heapContainerRef? valueJson then
+        return ← `((← PastaLean.getItemM $refCode $(← heapIndexTerm sliceJson)))
+    -- A slice is total: it is taken from the content.
     let valueCode ← match ← heapContainerDeref? valueJson with
       | some deref => pure deref
       | none => getCode valueJson `term

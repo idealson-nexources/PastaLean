@@ -144,6 +144,20 @@ def valueAndMutateMethod? (attr : String) (argc : Nat) : Option (Lean.Name × Le
 def arrayPopFns (valueFn restFn : Lean.Name) : Lean.Name × Lean.Name :=
   (Twin.runPrim valueFn, Twin.runPrim restFn)
 
+/-- Under `--heap`, `xs.pop(i)` or `xs.popleft()` on a container held by reference: the action that takes the
+item out and returns it, or raises. -/
+def heapPopTerm? (call : Json) : PygenM (Option (TSyntax `term)) := do
+  let some func := (call.getObjVal? "func").toOption | return none
+  let some recv := (func.getObjVal? "value").toOption | return none
+  let some ref ← heapContainerRef? recv | return none
+  let args := (call.getObjValAs? (Array Json) "args").toOption.getD #[]
+  if ← jsonIsSetExpr recv then throwError "heap mode: `pop` of a set is not supported"
+  match func.getObjValAs? String "attr", args with
+  | .ok "pop", #[] => return some (← `(PastaLean.popItemM $ref (-1 : Int)))
+  | .ok "pop", #[i] => return some (← `(PastaLean.popItemM $ref $(← heapIndexTerm i)))
+  | .ok "popleft", #[] => return some (← `(PastaLean.popItemM $ref (0 : Int)))
+  | _, _ => throwError "heap mode: this form of `pop` is not supported: {call.compress}"
+
 /-- Recognize `container.<m>(args…)` for a value-and-mutate method `m` on an already-declared
 mutable variable. Returns the runtime pair, the receiver, the value-form args, and the rest-form
 args (a prefix). A freshly-seen receiver is not a mutation site, so it returns `none`. -/
@@ -157,6 +171,7 @@ def popCallParts? (value : Json) :
   let some (valueFn, restFn, restArgc) := valueAndMutateMethod? attr args.size | return none
   let .ok receiverJson := funcJson.getObjVal? "value" | return none
   unless jsonNodeType? receiverJson == some "Name" do return none
+  if (← heapContainerRef? receiverJson).isSome then return none
   let receiverIdent ← getCode receiverJson `ident
   unless (← hasVar receiverIdent.getId) do return none
   -- `d.pop(key)` (1 arg) on a known dict is the DICT pop, not the 1-arg list pop `valueAndMutateMethod?`

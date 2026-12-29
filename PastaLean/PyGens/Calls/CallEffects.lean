@@ -3,6 +3,7 @@ import PastaLean.Codegen
 import PastaLean.PyGens.Basic
 import PastaLean.PyGens.Attributes
 import PastaLean.PyGens.Core.Subscript
+import PastaLean.PyGens.Core.Compare
 import PastaLean.PyGens.Core.Utils
 
 open Lean Meta Elab Term Qq Std
@@ -304,6 +305,7 @@ partial def inlineEffectfulTerm (json : Json) : PygenM (TSyntax `term) := do
       let .ok op := json.getObjValAs? String "op" | throwError s!"Compare node missing 'op': {json}"
       let .ok leftJson := json.getObjValAs? Json "left" | throwError s!"Compare node missing 'left': {json}"
       let .ok rightJson := json.getObjValAs? Json "right" | throwError s!"Compare node missing 'right': {json}"
+      if let some t ← heapCompareTerm? op leftJson rightJson then return t
       let leftCode ← inlineEffectfulTerm leftJson
       let rightCode ← inlineEffectfulTerm rightJson
       if let some t ← raisingCompareTerm? json leftCode rightCode then return ← `((← $t:term))
@@ -315,10 +317,8 @@ partial def inlineEffectfulTerm (json : Json) : PygenM (TSyntax `term) := do
         | .arr arr => arr.mapM inlineEffectfulTerm
         | _ => throwError s!"BoolOp node 'values' field is not an array: {valuesJson}"
       if valuesArray.isEmpty then throwError s!"BoolOp node 'values' array is empty: {valuesJson}"
-      match op with
-      | "and" => valuesArray.foldlM (fun a b => `($a && $b)) valuesArray[0]! (start := 1)
-      | "or" => valuesArray.foldlM (fun a b => `($a || $b)) valuesArray[0]! (start := 1)
-      | _ => throwError s!"Unsupported boolean operator: {op}"
+      unless op == "and" || op == "or" do throwError s!"Unsupported boolean operator: {op}"
+      boolConnective op valuesArray
   | "ListComp" => do
       -- A comprehension whose element is itself effectful (e.g. `[int(input()) for _ in …]`)
       -- lowers to `List.mapM …`, an `IO (List _)` action. Await it inline so the surrounding
@@ -345,6 +345,7 @@ partial def inlineEffectfulTerm (json : Json) : PygenM (TSyntax `term) := do
         s!"Subscript node does not have a 'value' field: {json}"
       let .ok sliceJson := json.getObjValAs? Json "slice" | throwError
         s!"Subscript node does not have a 'slice' field: {json}"
+      if (← heapContainerRef? valueJson).isSome then return ← getCode json `term
       let valueCode ← inlineEffectfulTerm valueJson
       subscriptTermFromValue valueJson sliceJson valueCode
   | "Tuple" | "List" => do

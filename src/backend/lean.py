@@ -6,7 +6,9 @@ Libraries and Mathlib on `LEAN_PATH`. The generated file itself may live anywher
 
 from __future__ import annotations
 
+import os
 import re
+import signal
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -20,6 +22,22 @@ from ..refute.limits import apply_memory_cap
 DIAGNOSTIC_RE = re.compile(
     r"^(?P<file>[^:]+):(?P<line>\d+):(?P<col>\d+):\s*(?P<severity>error|warning)(?:\([^)]*\))?:\s*(?P<message>.*)$"
 )
+
+
+def run_group(command: list[str], *, stdin: str = "", timeout: float | None, cwd: Path) -> subprocess.CompletedProcess:
+    """`subprocess.run` for a command that starts others: at the time limit, or if we are interrupted, all of
+    them are killed. Killing `lake` alone leaves the `lean` that it started, for ever if the program loops."""
+    with subprocess.Popen(command, cwd=cwd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, preexec_fn=apply_memory_cap, start_new_session=True) as proc:
+        try:
+            out, err = proc.communicate(stdin, timeout=timeout)
+        except BaseException:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
+        return subprocess.CompletedProcess(command, proc.returncode, out, err)
 
 
 @dataclass
@@ -117,14 +135,7 @@ def compile_check(
     try:
         path = _materialise(lean_code, lean_path, temps)
         try:
-            proc = subprocess.run(
-                [lake_executable(), "env", "lean", str(path)],
-                cwd=repo_root,
-                text=True,
-                capture_output=True,
-                timeout=timeout,
-                preexec_fn=apply_memory_cap,
-            )
+            proc = run_group([lake_executable(), "env", "lean", str(path)], cwd=repo_root, timeout=timeout)
         except subprocess.TimeoutExpired:
             return CheckResult(ok=False, stderr=f"lean timed out after {timeout}s")
         combined = proc.stdout + proc.stderr
@@ -172,15 +183,8 @@ def run_program(
             lean_code, lean_path = Path(lean_path).read_text(encoding="utf-8"), None
         path = _materialise(with_root_main(lean_code), None, temps)
         try:
-            proc = subprocess.run(
-                [lake_executable(), "env", "lean", "--run", str(path)],
-                cwd=repo_root,
-                input=stdin,
-                text=True,
-                capture_output=True,
-                timeout=timeout,
-                preexec_fn=apply_memory_cap,
-            )
+            proc = run_group([lake_executable(), "env", "lean", "--run", str(path)], stdin=stdin, cwd=repo_root,
+                             timeout=timeout)
         except subprocess.TimeoutExpired as err:
             return RunResult(
                 ok=False,

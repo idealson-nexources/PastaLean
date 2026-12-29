@@ -296,12 +296,6 @@ def Term.lens : Term → Bool
   | .bin _ a b => a.lens || b.lens
   | .len _ => true
 
-def Term.indexes : Term → Bool
-  | .lit _ | .var _ | .len _ => false
-  | .neg a => a.indexes
-  | .bin _ a b => a.indexes || b.indexes
-  | .item .. => true
-
 /-- Every term of a block, in the order of the text. `for x in xs` counts as a read of `xs`. -/
 def Block.terms : Block → List Term
   | .done => []
@@ -370,7 +364,7 @@ def Prog.closed (fn : Prog) : Bool :=
 def Prog.pure (fn : Prog) : Bool := !fn.unit && fn.body.pushes.all (fn.arity ≤ ·)
 
 /-- What the proof about an emitted heap definition covers. -/
-def Prog.plainHeap (fn : Prog) : Bool := !fn.body.loops false && !fn.body.terms.any (·.indexes)
+def Prog.plainHeap (fn : Prog) : Bool := !fn.body.loops false
 
 def Prog.check (fn : Prog) (c : Certificate) : Bool :=
   fn.closed && c.facts == fn.needs && c.reads == fn.reads && c.writes == fn.writes
@@ -1014,6 +1008,20 @@ theorem get_lt {xs : List Int} {t : Nat} {j : Int} (h : xs[t]? = some j) : t < x
 theorem pyRange_counted (n : Int) : pyRange n = counted n := pyRange_eq n
 
 theorem allocM_eq {V α : Type} [Storable V α] (v : α) : (allocM v : HeapM V (Ref α)) = alloc v := rfl
+/-- The emitted read of an item is the one of `Term.run`, with its `IndexError`. -/
+theorem getItemM_eq {V : Type} [Storable V (List Int)] (r : Ref (List Int)) (k : Int) :
+    (getItemM r k : HeapM V Int) = readRef r >>= fun c => if Inside c k then pure (nth c k) else throw indexError := by
+  change getItemRef r k = _
+  simp only [getItemRef, readItemRef, bind_assoc]
+  refine congrArg (Bind.bind _) (funext fun c => ?_)
+  simp only [pyItemError?, PyItemError.itemError?, pyIndexError?]
+  by_cases h : Inside c k
+  · simp only [Inside] at h; simp [h, Inside, pyGetItem_nth]
+  · simp only [Inside] at h; simp only [h, Inside, ↓reduceIte]; rfl
+
+theorem throw_bind {V α β : Type} (e : PyException) (f : α → HeapM V β) :
+    (throw e : HeapM V α) >>= f = throw e := rfl
+
 theorem ite_bind {V α β : Type} (c : Prop) [Decidable c] (a b : HeapM V α) (f : α → HeapM V β) :
     (if c then a else b) >>= f = if c then a >>= f else b >>= f := by split <;> rfl
 
@@ -1035,7 +1043,7 @@ macro "list_simp" at_:(Lean.Parser.Tactic.location)? : tactic => `(tactic| simp 
 macro "heap_simp" : tactic => `(tactic| simp only [Prog.run, Prog.act, Block.run, Term.run, runs, argInts, argRefs,
   Rel.holds, Op.eval, Env.set_apply, REnv.set, Nat.reduceEqDiff, OfNat.ofNat_ne_zero, OfNat.zero_ne_ofNat,
   OfNat.ofNat_ne_one, OfNat.one_ne_ofNat, zero_ne_one, one_ne_zero, ↓reduceIte, List.getElem?_cons_zero,
-  List.getElem?_cons_succ, id, readRefM_eq, modifyRefM_eq, allocM_eq, pyLen_list, pyAppend_eq, dite_eq_ite, beq_iff_eq,
+  List.getElem?_cons_succ, id, readRefM_eq, modifyRefM_eq, allocM_eq, getItemM_eq, throw_bind, pyLen_list, pyAppend_eq, dite_eq_ite, beq_iff_eq,
   bne_iff_ne, ne_eq, Strict.pyAdd_int, Strict.pySub_int, Strict.pyMul_int, bind_assoc, pure_bind, bind_pure,
   bind_pure_unit, ite_bind, *])
 

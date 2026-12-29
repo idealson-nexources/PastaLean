@@ -2568,60 +2568,74 @@ def _is_container_annotation(ann):
     return isinstance(val, dict) and val.get("node_type") == "Name" and val.get("id") in _CONTAINER_ANN_HEADS
 
 
-def _list_depth(ann):
-    depth = 0
-    while _is_container_annotation(ann) and ann["value"]["id"] in {"list", "List"}:
-        depth += 1
-        ann = ann.get("slice")
-    return depth
+def _item_annotation(ann):
+    """The annotation of what `x[i]` is, for a list or a dict `x`."""
+    if not _is_container_annotation(ann):
+        return None
+    if ann["value"]["id"] in {"list", "List"}:
+        return ann.get("slice")
+    elts = (ann.get("slice") or {}).get("elts") or []
+    return elts[1] if ann["value"]["id"] in {"dict", "Dict"} and len(elts) == 2 else None
+
+
+def _cell_shape(ann):
+    """One letter per container met by going through items: `dict[str, list[int]]` is "dl"."""
+    shape = ""
+    while _is_container_annotation(ann):
+        shape += ann["value"]["id"][0].lower()
+        ann = _item_annotation(ann)
+    return shape
 
 
 def annotate_list_edges(module):
-    """Mark scalar subscripts returning list identities in typed heap scopes.
+    """Mark scalar subscripts returning the identity of a container in typed heap scopes.
 
     Inference stamps binders, not their uses. Keep annotation subscripts and
-    slices out of this pass. Never infer sharing from equal list contents.
+    slices out of this pass. Never infer sharing from equal contents.
     """
-    def visit(node, depths):
+    def visit(node, shapes):
         if isinstance(node, list):
             for item in node:
-                visit(item, depths)
-            return 0
+                visit(item, shapes)
+            return ""
         if not isinstance(node, dict):
-            return 0
+            return ""
         kind = node.get("node_type")
         if kind == "FunctionDef":
             args = node["args"]
             params = [a for k in ("posonlyargs", "args", "kwonlyargs") for a in args.get(k, [])]
-            return visit(node["body"], {a["arg"]: _list_depth(a.get("annotation") or a.get("_ty"))
+            return visit(node["body"], {a["arg"]: _cell_shape(a.get("annotation") or a.get("_ty"))
                                         for a in params})
         if kind in {"ClassDef", "Lambda", "ListComp", "SetComp", "DictComp", "GeneratorExp"}:
             return visit(node.get("body"), {})
         if kind == "Name":
-            return depths.get(node["id"], 0)
-        if kind == "List":
+            return shapes.get(node["id"], "")
+        if kind in {"List", "Dict"}:
             # The main guard has no inferred binder stamps. A homogeneous
-            # literal such as [a, a] carries the depth of its elements.
-            children = {visit(item, depths) for item in node["elts"]}
-            return 1 + children.pop() if len(children) == 1 else 1
+            # literal such as [a, a] carries the shape of its elements.
+            items = node["elts"] if kind == "List" else [e.get("value") for e in node.get("entries", [])]
+            children = {visit(item, shapes) for item in items}
+            return kind[0].lower() + (children.pop() if len(children) == 1 else "")
         if kind == "Subscript":
-            depth = visit(node["value"], depths)
+            shape = visit(node["value"], shapes)
             index = node["slice"]
-            visit(index, depths)
-            if depth >= 2 and index.get("node_type") not in {"Slice", "Tuple"}:
+            visit(index, shapes)
+            if len(shape) >= 2 and index.get("node_type") not in {"Slice", "Tuple"}:
                 node["_heap_list_ref"] = True
-                return depth - 1
-            return 0
+                if shape[0] == "d":
+                    node["_heap_dict_item"] = True
+                return shape[1:]
+            return ""
         if kind in {"Assign", "AnnAssign"} and (node.get("target") or {}).get("node_type") == "Name":
             target = node["target"]
-            depth = visit(node.get("value"), depths)
+            shape = visit(node.get("value"), shapes)
             ann = node.get("annotation") or target.get("_ty")
-            depths[target["id"]] = _list_depth(ann) if ann else depth
-            return 0
+            shapes[target["id"]] = _cell_shape(ann) if ann else shape
+            return ""
         for field, value in node.items():
             if not field.startswith("_") and field not in {"annotation", "returns"}:
-                visit(value, depths.copy() if field in {"body", "orelse", "finalbody"} else depths)
-        return 0
+                visit(value, shapes.copy() if field in {"body", "orelse", "finalbody"} else shapes)
+        return ""
 
     visit(module, {})
 
@@ -2640,10 +2654,8 @@ def _collect_container_annotations(node, acc=None, seen=None):
                 if marker not in seen:
                     seen.add(marker)
                     acc.append(ann)
-                # Each inner list needs its own projected heap cell.
-                if _list_depth(ann) < 2:
-                    break
-                ann = ann["slice"]
+                # Each inner container needs its own projected heap cell.
+                ann = _item_annotation(ann)
         for value in node.values():
             _collect_container_annotations(value, acc, seen)
     elif isinstance(node, list):

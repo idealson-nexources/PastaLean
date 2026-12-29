@@ -1,5 +1,6 @@
 import Lean
 import PastaLean.PyVerify.Strict.Lists
+import PastaLean.PyVerify.Strict.Shelves
 
 /-!
 # Strict translation — the task `certify`
@@ -35,6 +36,15 @@ deriving instance Lean.ToExpr for Lists.Test
 deriving instance Lean.ToExpr for Lists.Source
 deriving instance Lean.ToExpr for Lists.Block
 deriving instance Lean.ToExpr for Lists.Prog
+deriving instance Lean.ToExpr for Shelves.Ty
+deriving instance Lean.ToExpr for Shelves.Key
+deriving instance Lean.ToExpr for Shelves.At
+deriving instance Lean.ToExpr for Shelves.Term
+deriving instance Lean.ToExpr for Shelves.Test
+deriving instance Lean.ToExpr for Shelves.Res
+deriving instance Lean.ToExpr for Shelves.Exit
+deriving instance Lean.ToExpr for Shelves.Block
+deriving instance Lean.ToExpr for Shelves.Prog
 
 /-! ## The function in the IR -/
 
@@ -135,9 +145,11 @@ def readExit (s : Scope) (j : Json) : Read Exit := do
 structure Head where
   name : String
   names : Array String
-  types : Array Ty
+  annotations : Array Json
   body : List Json
   returns : Json
+
+def Head.types (h : Head) : Read (Array Ty) := h.annotations.mapM readTy
 
 /-- The function that the module consists of. -/
 def readHead (ir : Json) : Read Head := do
@@ -153,13 +165,14 @@ def readHead (ir : Json) : Read Head := do
   for n in names.push name do
     if fixedNames.contains n then throw s!"name-capture: {n}"
   if (names.push name).toList.eraseDups.length != names.size + 1 then throw "name-capture: twice the same name"
-  return ⟨name, names, ← args.mapM fun j => readTy (field j "annotation"), (items f "body").toList, field f "returns"⟩
+  return ⟨name, names, args.map (field · "annotation"), (items f "body").toList, field f "returns"⟩
 
 private def isInt (j : Json) : Bool := kind j == "Name" && text j "id" == "int"
 
 /-- A straight function on integers and lists. -/
 def readFn (h : Head) : Read Fn := do
-  let s : Scope := ⟨h.names, h.types⟩
+  let types ← h.types
+  let s : Scope := ⟨h.names, types⟩
   let last :: init := h.body.reverse | throw "empty body"
   let ends := kind last != "Expr"
   let exit ← if ends then readExit s last else pure .none
@@ -167,7 +180,7 @@ def readFn (h : Head) : Read Fn := do
   unless (match exit with
     | .ret _ => isInt h.returns
     | _ => kind h.returns == "Constant" && isEmpty (field h.returns "value")) do throw "return type"
-  return ⟨h.types.toList, body, exit⟩
+  return ⟨types.toList, body, exit⟩
 
 /-! ### Branches, locals and loops -/
 
@@ -240,9 +253,10 @@ partial def readBlock (f : String) : List Json → Bind Block
     | k => throw s!"statement {k}"
 
 def readFlow (h : Head) : Read Flow := do
-  unless h.types.all (· == .int) && isInt h.returns do throw "type"
+  let types ← h.types
+  unless types.all (· == .int) && isInt h.returns do throw "type"
   let (body, _) ← (readBlock h.name h.body).run h.names
-  return ⟨h.types.size, body⟩
+  return ⟨types.size, body⟩
 
 /-! ### Lists with branches, locals and loops -/
 
@@ -320,10 +334,160 @@ where
     return .range (← readTerm n)
 
 def readProg (h : Head) : Read Lists.Prog := do
+  let types ← h.types
   let unit := kind h.returns == "Constant" && isEmpty (field h.returns "value")
   unless unit || isInt h.returns do throw "type"
   let (body, _) ← (readListBlock h.name h.body).run h.names
-  return ⟨h.types.toList, body, unit⟩
+  return ⟨types.toList, body, unit⟩
+
+/-! ### Lists held in a dict with text keys -/
+
+private def isName (n : String) (j : Json) : Bool := kind j == "Name" && text j "id" == n
+
+def readShelfTy (j : Json) : Read Shelves.Ty :=
+  match readTy j, items (field j "slice") "elts" with
+  | .ok .int, _ => .ok .int
+  | .ok .ints, _ => .ok .ints
+  | _, #[k, v] =>
+    if kind j == "Subscript" && text (field j "value") "id" == "dict" && isName "str" k && isInts v then .ok .shelf
+    else .error "type"
+  | _, _ => if isName "str" j then .ok .text else .error "type"
+
+/-- The slots with their types: a name has one type in the whole text. -/
+abbrev Bound := StateT (Array (String × Shelves.Ty)) Read
+
+namespace Shelves
+
+def find (j : Json) (t : Ty) : Bound Nat := do
+  unless kind j == "Name" do throw s!"a name where {kind j} is"
+  match (← get).findIdx? (·.1 == text j "id") with
+  | some x => if (← get)[x]!.2 == t then return x else throw s!"{text j "id"} has another type"
+  | none => throw s!"unbound name {text j "id"}"
+
+def bind (f : String) (j : Json) (t : Ty) : Bound Nat := do
+  unless kind j == "Name" do throw "target"
+  let n := text j "id"
+  if n == f || fixedNames.contains n then throw s!"name-capture: {n}"
+  if (← get).any (·.1 == n) then find j t else modifyGet fun names => (names.size, names.push (n, t))
+
+def readKey (j : Json) : Bound Key := do
+  match kind j, field j "value" with
+  | "Constant", .str s => return .lit s
+  | _, _ => return .var (← find j .text)
+
+def readAt (j : Json) : Bound At := do
+  if kind j == "Subscript" then return .entry (← find (field j "value") .shelf) (← readKey (field j "slice"))
+  return .slot (← find j .ints)
+
+partial def readTerm (j : Json) : Bound Term := do
+  match kind j with
+  | "Constant" => return .lit (← readNat j)
+  | "Name" => return .var (← find j .int)
+  | "UnaryOp" =>
+    unless text j "op" == "neg" do throw s!"operator {text j "op"}"
+    return .neg (← readTerm (field j "operand"))
+  | "BinOp" =>
+    let (o, _) ← (readArith.readOp j).run #[]
+    return .bin o (← readTerm (field j "left")) (← readTerm (field j "right"))
+  | "Call" =>
+    let a ← plainCall j
+    unless kind (field j "func") == "Name" && text (field j "func") "id" == "len" do throw "call"
+    if (← get).any fun (n, t) => t == .shelf && kind a == "Name" && n == text a "id" then return .count (← find a .shelf)
+    return .len (← readAt a)
+  | "Subscript" => return .item (← readAt (field j "value")) (← readTerm (field j "slice"))
+  | k => throw s!"expression {k}"
+
+def readTest (j : Json) : Bound Test := do
+  unless kind j == "Compare" do throw s!"condition {kind j}"
+  let l := field j "left"
+  let r := field j "right"
+  match text j "op" with
+  | "is" => return .same (← readAt l) (← readAt r)
+  | "isnot" => return .not (.same (← readAt l) (← readAt r))
+  | "in" => return .has (← readKey l) (← find r .shelf)
+  | "notin" => return .not (.has (← readKey l) (← find r .shelf))
+  | _ =>
+    let (o, _) ← (readCond.readRel j).run #[]
+    return .rel o (← readTerm l) (← readTerm r)
+
+def readExit (res : Res) (j : Json) : Bound Exit := do
+  match res with
+  | .none => throw "a value is returned"
+  | .int => return .int (← readTerm j)
+  | .bool => return .bool (← readTest j)
+  | .pair =>
+    unless kind j == "Tuple" do throw "pair"
+    let #[a, b] := items j "elts" | throw "pair"
+    return .pair (← readTerm a) (← readTest b)
+
+partial def readBlock (f : String) (res : Res) : List Json → Bound Block
+  | [] => return .done
+  | j :: rest => do
+    let go := readBlock f res
+    match kind j with
+    | "Pass" => go rest
+    | "Return" =>
+      unless rest.isEmpty do throw "code after return"
+      return .ret (← readExit res (field j "value"))
+    | "Assign" =>
+      let v := field j "value"
+      let t := field j "target"
+      let ty := field j "_decl_ty"
+      if kind t == "Subscript" then
+        let p ← readAt v
+        let d ← find (field t "value") .shelf
+        return .store d (← readKey (field t "slice")) p (← go rest)
+      if kind v == "List" then
+        unless isEmpty ty || isInts ty do throw "type of a local"
+        let as ← (items v "elts").toList.mapM readTerm
+        return .new (← bind f t .ints) as (← go rest)
+      let shelf (j : Json) : Bound Bool := return (← get).any fun (n, t) => t == .shelf && n == text (field j "value") "id"
+      if (kind v == "Subscript" && (← shelf v)) || (← get).any fun (n, t) => t == .ints && kind v == "Name" && n == text v "id" then
+        unless isEmpty ty || isInts ty do throw "type of a local"
+        let p ← readAt v
+        return .take (← bind f t .ints) p (← go rest)
+      unless isEmpty ty || isInt ty do throw "type of a local"
+      let e ← readTerm v
+      return .set (← bind f t .int) e (← go rest)
+    | "AugAssign" =>
+      let x ← find (field j "target") .int
+      let e ← readTerm (field j "value")
+      let (o, _) ← (readArith.readOp j).run #[]
+      return .set x (.bin o (.var x) e) (← go rest)
+    | "Expr" =>
+      let call := field j "value"
+      let a ← plainCall call
+      let m := field call "func"
+      unless kind m == "Attribute" && text m "attr" == "append" do throw "method"
+      return .push (← readAt (field m "value")) (← readTerm a) (← go rest)
+    | "Delete" =>
+      let #[t] := items j "targets" | throw "several deletions"
+      unless kind t == "Subscript" do throw "deletion of a name"
+      return .drop (← find (field t "value") .shelf) (← readKey (field t "slice")) (← go rest)
+    | "If" =>
+      let c ← readTest (field j "test")
+      let yes ← go (items j "body").toList
+      let no ← go (items j "orelse").toList
+      return .ite c yes no (← go rest)
+    | k => throw s!"statement {k}"
+
+def readRes (j : Json) : Read Res :=
+  if isInt j then .ok .int else if isName "bool" j then .ok .bool
+  else if kind j == "Constant" && isEmpty (field j "value") then .ok .none
+  else match items (field j "slice") "elts" with
+    | #[a, b] =>
+      if kind j == "Subscript" && text (field j "value") "id" == "tuple" && isInt a && isName "bool" b then .ok .pair
+      else .error "return type"
+    | _ => .error "return type"
+
+end Shelves
+
+def readShelves (h : Head) : Read Shelves.Prog := do
+  for n in h.names do if ["str", "dict", "bool", "tuple"].contains n then throw s!"name-capture: {n}"
+  let types ← h.annotations.mapM readShelfTy
+  let res ← Shelves.readRes h.returns
+  let (body, _) ← (Shelves.readBlock h.name res h.body).run (h.names.zip types)
+  return ⟨types.toList, body, res⟩
 
 /-! ## The certificate, as JSON -/
 
@@ -414,7 +578,6 @@ def Prog.refusal (fn : Prog) (c : Certificate) : Option String :=
   else if c.facts != fn.needs then some "facts"
   else if c.mode == .value && !fn.pure then some "observable-state-requires-heap"
   else if c.mode == .heap && fn.body.loops false then some "loop-in-heap-mode"
-  else if c.mode == .heap && fn.body.terms.any (·.indexes) then some "index-in-heap-mode"
   else none
 
 theorem Prog.refusal_none {fn : Prog} {c : Certificate} (h : fn.refusal c = none) : fn.check c = true := by
@@ -423,6 +586,77 @@ theorem Prog.refusal_none {fn : Prog} {c : Certificate} (h : fn.refusal c = none
   rcases hm : c.mode <;> simp_all [Prog.check, Prog.plainHeap]
 
 end Lists
+
+namespace Shelves
+
+def Key.text : Key → String | .lit s => (Json.str s).compress | .var x => s!"v{x}"
+def At.text : At → String | .slot x => s!"v{x}" | .entry d k => s!"v{d}[{k.text}]"
+
+def Term.text : Term → String
+  | .lit n => toString n | .var x => s!"v{x}" | .neg a => s!"(-{a.text})"
+  | .bin o a b => s!"({a.text} {match o with | .add => "+" | .sub => "-" | .mul => "*"} {b.text})"
+  | .len p => s!"len({p.text})" | .item p k => s!"{p.text}[{k.text}]" | .count d => s!"len(v{d})"
+
+def Test.text : Test → String
+  | .rel r a b => s!"{a.text} {r.text} {b.text}" | .same p q => s!"{p.text} is {q.text}"
+  | .has k d => s!"{k.text} in v{d}" | .not t => s!"not {t.text}"
+
+def Exit.text : Exit → String | .int e => e.text | .bool t => t.text | .pair e t => s!"{e.text}, {t.text}"
+
+def Block.text : Block → String
+  | .done => ""
+  | .ret e => s!"return {e.text}; "
+  | .set x e rest => s!"v{x} = {e.text}; {rest.text}"
+  | .take x p rest => s!"v{x} = {p.text}; {rest.text}"
+  | .new x as rest => s!"v{x} = [{", ".intercalate (as.map Term.text)}]; {rest.text}"
+  | .push p e rest => s!"{p.text}.append({e.text}); {rest.text}"
+  | .store d k p rest => s!"v{d}[{k.text}] = {p.text}; {rest.text}"
+  | .drop d k rest => s!"del v{d}[{k.text}]; {rest.text}"
+  | .ite c a b rest => s!"if {c.text} [ {a.text}] else [ {b.text}]; {rest.text}"
+
+/-- The places looked at, in the order of the text; a dict stands for its keys. -/
+def Term.reads : Term → List String
+  | .lit _ | .var _ => []
+  | .neg a => a.reads
+  | .bin _ a b => a.reads ++ b.reads
+  | .len p => [p.text]
+  | .item p k => p.text :: k.reads
+  | .count d => [s!"v{d}"]
+
+def Test.reads : Test → List String
+  | .rel _ a b => a.reads ++ b.reads | .same p q => [p.text, q.text] | .has _ d => [s!"v{d}"] | .not t => t.reads
+
+def Block.reads : Block → List String
+  | .done => []
+  | .ret (.int e) => e.reads | .ret (.bool t) => t.reads | .ret (.pair e t) => e.reads ++ t.reads
+  | .set _ e rest | .push _ e rest => e.reads ++ rest.reads
+  | .new _ as rest => as.flatMap Term.reads ++ rest.reads
+  | .take _ p rest | .store _ _ p rest => p.text :: rest.reads
+  | .drop _ _ rest => rest.reads
+  | .ite c a b rest => c.reads ++ a.reads ++ b.reads ++ rest.reads
+
+/-- The hypotheses under which `Prog.run` is what Python does. -/
+def Prog.needs (fn : Prog) : List Json :=
+  let one (k : String) : Json := .arr #[k]
+  let b := fn.body
+  fn.params.mapIdx (fun i t => .arr #[match t with
+    | .int => "exact-int" | .text => "exact-str" | .ints => "live-int-list" | .shelf => "live-dict-of-int-lists", i])
+    ++ [one "builtin-len"] ++ (if b.pushed = [] then [] else [one "append-succeeds"])
+    ++ (if b.rekeyed = [] then [] else [one "dict-changes-succeed"])
+
+/-- The cells of the caller that may change (`writes_sound`), in words. -/
+def Prog.writes (fn : Prog) : List String := fn.lists.map (·.text) ++ fn.dicts.map (s!"keys of v{·}")
+
+def Prog.refusal (fn : Prog) (c : Json) : Option String :=
+  let same (k : String) (v : List Json) := field c k == .arr v.toArray
+  if !fn.closed then some "end-without-return"
+  else if field c "mode" != "heap" then some "observable-state-requires-heap"
+  else if !same "reads" (fn.body.reads.map Json.str) then some "reads"
+  else if !same "writes" (fn.writes.map Json.str) then some "writes"
+  else if !same "facts" fn.needs then some "facts"
+  else none
+
+end Shelves
 
 /-- The first rule that the certificate breaks; `none` exactly when it passes (`refusal_none`). -/
 def refusal (fn : Fn) (c : Certificate) : Option String :=
@@ -785,49 +1019,79 @@ partial def closeValue (fn : Prog) (fuel : Nat) : TacticM Unit := do
   closeValue fn (fuel - 1)
 
 open Lean.Elab.Tactic in
-/-- The goal is `body of f = Prog.run fn [x₀, …]`, simplified: the same steps in the same order, a branch
+/-- The goal is `body of f = Prog.run fn [x₀, …]`, simplified by `simplify`: the same steps in the same order, a branch
 being split on both sides. -/
-partial def closeHeap (fuel : Nat) : TacticM Unit := do
+partial def closeHeap (simplify : TacticM Unit) (fuel : Nat) : TacticM Unit := do
   for g in (← getUnsolvedGoals) do
     setGoals [g]
     if fuel = 0 then throwError "too many steps"
     let saved ← saveState
     try evalTactic (← `(tactic| with_reducible rfl)); continue catch _ => saved.restore
-    evalTactic (← `(tactic| first
-      | (split_ifs <;> try heap_simp)
+    try evalTactic (← `(tactic| first
+      | split
       | (refine congrArg (Bind.bind _) (funext fun _ => ?_))))
-    closeHeap (fuel - 1)
+    catch _ =>
+      saved.restore
+      throwError "a step of the emitted program is not the one of the source: {g}"
+    for g in (← getUnsolvedGoals) do
+      setGoals [g]
+      simplify
+      closeHeap simplify (fuel - 1)
   setGoals []
 
 end Lists
 
 /-! ## The theorem on the emitted definition -/
 
-inductive Source | line (fn : Fn) | flow (fn : Flow) | lists (fn : Lists.Prog)
+inductive Source | line (fn : Fn) | flow (fn : Flow) | lists (fn : Lists.Prog) | shelves (fn : Shelves.Prog)
 
-def Source.text : Source → String | .line fn => fn.text | .flow fn => fn.body.text | .lists fn => fn.body.text
-def Source.refusal : Source → Certificate → Option String
-  | .line fn, c => Strict.refusal fn c | .flow fn, c => fn.refusal c | .lists fn, c => fn.refusal c
+def Source.text : Source → String
+  | .line fn => fn.text | .flow fn => fn.body.text | .lists fn => fn.body.text | .shelves fn => fn.body.text
 def Source.repr : Source → String
   | .line fn => (Repr.reprPrec fn 0).pretty | .flow fn => (Repr.reprPrec fn 0).pretty
-  | .lists fn => (Repr.reprPrec fn 0).pretty
+  | .lists fn => (Repr.reprPrec fn 0).pretty | .shelves fn => (Repr.reprPrec fn 0).pretty
 
-/-- Straight functions first; what is outside of them may be an integer function with a flow, or one with lists. -/
+/-- Reads the certificate and checks it: the mode, or the first rule that is broken. -/
+def Source.accept (fn : Source) (j : Json) : Read Mode := do
+  if Strict.text j "body" != fn.text then throw "body"
+  if let .shelves fn := fn then
+    if let some why := fn.refusal j then throw why
+    return .heap
+  let c ← readCertificate j
+  let why := match fn with
+    | .line fn => Strict.refusal fn c | .flow fn => fn.refusal c | .lists fn => fn.refusal c | .shelves _ => none
+  if let some why := why then throw why
+  return c.mode
+
+/-- Straight functions first; what is outside of them may be an integer function with a flow, one with lists, or
+one with lists in a dict. -/
 def readSource (ir : Json) : Read (String × Source) := do
   let h ← readHead ir
-  match readFn h with
-  | .ok fn => return (h.name, .line fn)
-  | .error why => match readFlow h with
-    | .ok fn => return (h.name, .flow fn)
-    | .error other => match readProg h with
-      | .ok fn => return (h.name, .lists fn)
-      | .error last => throw s!"{why} / {other} / {last}"
+  let mut whys := []
+  for read in [(.line <$> readFn ·), (.flow <$> readFlow ·), (.lists <$> readProg ·), (.shelves <$> readShelves ·)] do
+    match read h with
+    | .ok fn => return (h.name, fn)
+    | .error why => whys := whys ++ [why]
+  throw (" / ".intercalate whys)
+
+private def intsRef : Lean.Expr := mkApp (mkConst ``Ref) (mkApp (mkConst ``List [.zero]) (mkConst ``Int))
+
+/-- The statement for a function on dicts: its parameters, the call and its meaning. -/
+def shelfStatement (f : Name) (fn : Shelves.Prog) (val : Name) {α : Type} [Inhabited α]
+    (k : Array Lean.Expr → Lean.Expr → Lean.Expr → MetaM α) : MetaM α := do
+  let types := fn.params.toArray.map fun
+    | .int => (mkConst ``Int, ``Shelves.Arg.int) | .text => (mkConst ``String, ``Shelves.Arg.text)
+    | .ints => (intsRef, ``Shelves.Arg.ints)
+    | .shelf => (mkApp (mkConst ``Ref) (mkConst ``Shelves.Shelf), ``Shelves.Arg.shelf)
+  withLocalDeclsD (types.mapIdx fun i (t, _) => (Name.mkSimple s!"x{i}", fun (_ : Array Lean.Expr) => pure t)) fun xs => do
+    let args ← mkListLit (mkConst ``Shelves.Arg) ((types.zip xs).toList.map fun ((_, c), x) => mkApp (mkConst c) x)
+    k xs (mkAppN (mkConst f) xs) (← mkAppOptM ``Shelves.Prog.run #[mkConst val, none, none, toExpr fn, args])
 
 /-- States and proves `∀ xs, f xs = meaning of fn at xs`; gives the statement and the axioms used. -/
 def proveSame (f : Name) (source : Source) (mode : Mode) (val : Name) : MetaM (String × Array Name) := do
   let (fnE, params) := match source with
     | .line fn => (toExpr fn, fn.params) | .flow fn => (toExpr fn, List.replicate fn.arity .int)
-    | .lists fn => (toExpr fn, fn.params)
+    | .lists fn => (toExpr fn, fn.params) | .shelves _ => (mkConst ``Unit, [])
   let ints := mkApp (mkConst ``List [.zero]) (mkConst ``Int)
   let list (t : Lean.Expr) := mkApp (mkConst ``List [.zero]) t
   let ref (t : Lean.Expr) := mkApp (mkConst ``Ref) t
@@ -839,6 +1103,10 @@ def proveSame (f : Name) (source : Source) (mode : Mode) (val : Name) : MetaM (S
       | .value, .ints => ints | .value, .rows => list ints
     (Name.mkSimple s!"x{i}", fun (_ : Array Lean.Expr) => pure ty)
   let ctor (t : Ty) : Name := argTy ++ (match t with | .int => `int | .ints => `ints | .rows => `rows)
+  if let .shelves fn := source then
+    return ← shelfStatement f fn val fun xs left right => do
+      Meta.check right
+      proveEq f source mode xs left right
   withLocalDeclsD decls fun xs => do
     let env ← if let .flow _ := source then mkListLit (mkConst ``Int) xs.toList else
       mkListLit (mkConst argTy) ((params.zip xs.toList).map fun (t, x) => mkApp (mkConst (ctor t)) x)
@@ -857,6 +1125,11 @@ def proveSame (f : Name) (source : Source) (mode : Mode) (val : Name) : MetaM (S
       else mkAppM ``Fn.value #[fnE, env]
     Meta.check left
     Meta.check right
+    proveEq f source mode xs left right
+where
+  /-- Proves `∀ xs, left = right`, where `f` is to unfold, and adds the theorem. -/
+  proveEq (f : Name) (source : Source) (mode : Mode) (xs : Array Lean.Expr) (left right : Lean.Expr) :
+      MetaM (String × Array Name) := do
     let goalTy ← mkEq left right
     let goal ← mkFreshExprMVar goalTy
     let g ← goal.mvarId!.deltaTarget (· == f)
@@ -870,8 +1143,8 @@ def proveSame (f : Name) (source : Source) (mode : Mode) (val : Name) : MetaM (S
           Lean.Elab.Tactic.evalTactic (← `(tactic| try list_simp))
           Term.withoutErrToSorry <| Lean.Elab.Tactic.withoutRecover <| Lists.closeValue fn 64
         else
-          Lean.Elab.Tactic.evalTactic (← `(tactic| try heap_simp))
-          Term.withoutErrToSorry <| Lean.Elab.Tactic.withoutRecover <| Lists.closeHeap 64
+          close (do Lean.Elab.Tactic.evalTactic (← `(tactic| try heap_simp)))
+      | .shelves _ => close (do Lean.Elab.Tactic.evalTactic (← `(tactic| try shelf_simp)))
       | .line _ => Lean.Elab.Tactic.evalTactic (← `(tactic| strict_same)))).run'
     noError
     unless rest.isEmpty do throwError "open goals {rest}"
@@ -884,24 +1157,26 @@ def proveSame (f : Name) (source : Source) (mode : Mode) (val : Name) : MetaM (S
       unless [``propext, ``Classical.choice, ``Quot.sound].contains a do throwError "axiom {a}"
     return ((← ppExpr statement).pretty, axioms)
 
+  close (simplify : Lean.Elab.Tactic.TacticM Unit) : Lean.Elab.Tactic.TacticM Unit := do
+    simplify
+    Term.withoutErrToSorry <| Lean.Elab.Tactic.withoutRecover <| Lists.closeHeap simplify 64
+
 def certify (task : Json) (code : String) (elaborate : String → IO (Environment × Option String)) : IO Json := do
   let no (stage : String) (why : String) : Json :=
     .mkObj [("result", .bool true), ("accepted", .bool false), ("stage", stage), ("why", why)]
   match readSource (task.getObjValD "ast") with
   | .error why => return no "function" why
   | .ok (name, fn) =>
-  match readCertificate (task.getObjValD "certificate") with
+  match fn.accept (task.getObjValD "certificate") with
   | .error why => return no "certificate" why
-  | .ok c =>
-  if text (task.getObjValD "certificate") "body" != fn.text then return no "certificate" "body"
-  if let some why := fn.refusal c then return no "certificate" why
+  | .ok mode =>
   let (env, failed) ← elaborate code
   if let some why := failed then return no "emitted" why
   let root := `PastaLean.User.Root
   let f := root ++ Name.mkSimple name
   let core : Core.Context := { fileName := "<certify>", fileMap := default }
   try
-    let ((statement, axioms), _) ← ((proveSame f fn c.mode (root ++ `Val)).run' {} {}).toIO core { env }
+    let ((statement, axioms), _) ← ((proveSame f fn mode (root ++ `Val)).run' {} {}).toIO core { env }
     return .mkObj [("result", .bool true), ("accepted", .bool true), ("function", fn.repr),
       ("theorem", statement), ("axioms", .arr (axioms.map fun a => .str a.toString))]
   catch e => return no "emitted" s!"not the function of the source: {e}"

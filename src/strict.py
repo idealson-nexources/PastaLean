@@ -7,6 +7,7 @@ Annotations alone do not establish the types of values at a call site.
 """
 import ast
 import hashlib
+import json
 
 
 def span(node):
@@ -43,8 +44,13 @@ def propose(fn):
     try:
         return straight(fn)
     except Outside as why:
-        if str(why) in ("signature", "name-capture", "type"):
+        if str(why) in ("signature", "name-capture"):
             raise
+        if str(why) == "type":
+            try:
+                return shelves(fn), "shelves"
+            except Outside as other:
+                raise type(other)(f"{why}, {other}") from None
         try:
             return flow(fn), "flow"
         except Outside as other:
@@ -167,7 +173,6 @@ def lists(fn):
                 seen.add("builtin-len")
                 return f"len({seq(xs, reads)})"
             case ast.Subscript(xs, k) if not isinstance(k, ast.Slice):
-                seen.add("index")
                 k = expr(k)
                 return f"{seq(xs, reads)}[{k}]"
             case ast.Call():
@@ -254,12 +259,154 @@ def lists(fn):
     if not set(types.values()) <= {"int", "ints"} or result not in ("int", "None"):
         raise Outside("type")
     heap = result == "None" or bool(writes)
-    for what in ("loop", "index"):
-        if heap and what in seen:
-            raise Outside(f"{what}-in-heap-mode")
+    if heap and "loop" in seen:
+        raise Outside("loop-in-heap-mode")
     facts = [[{"int": "exact-int", "ints": "live-int-list"}[types[n]], x] for x, n in enumerate(names[:arity])]
     facts += [[f] for f in ("builtin-len", "builtin-range", "append-succeeds", "allocation-unobserved") if f in seen]
     return dict(mode="heap" if heap else "value", facts=facts, reads=reads, writes=writes, body=said)
+
+
+def shelves(fn):
+    """A function on lists held in a dict with text keys: the names and the keys of a list may be several.
+    Numbered as `flow`."""
+    kinds = {"int": "int", "str": "text", "list[int]": "ints", "dict[str, list[int]]": "shelf"}
+    names = [a.arg for a in fn.args.args]
+    types = {a.arg: kinds.get(ast.unparse(a.annotation)) if a.annotation else None for a in fn.args.args}
+    result = {"int": "int", "bool": "bool", "None": "none", "tuple[int, bool]": "pair"}.get(
+        ast.unparse(fn.returns) if fn.returns else None)
+    if None in types.values() or "shelf" not in types.values() or result is None or (
+            {fn.name, *names} & {"str", "dict", "bool", "tuple"}):
+        raise Outside("type")
+    arity, reads, pushed, moved, keyed = len(names), [], [], [], []
+
+    def slot(node, kind):
+        if not isinstance(node, ast.Name) or types.get(node.id) != kind:
+            raise Outside("name-or-type")
+        return f"v{names.index(node.id)}"
+
+    def has(node, kind):
+        return isinstance(node, ast.Name) and types.get(node.id) == kind
+
+    def key(node):
+        if isinstance(node, ast.Constant) and type(node.value) is str:
+            try:
+                node.value.encode()
+            except UnicodeEncodeError:
+                raise Outside("key") from None
+            return json.dumps(node.value, ensure_ascii=False)
+        return slot(node, "text")
+
+    def at(node):
+        if isinstance(node, ast.Subscript):
+            return f"{slot(node.value, 'shelf')}[{key(node.slice)}]"
+        return slot(node, "ints")
+
+    def read(node):
+        reads.append(at(node))
+        return reads[-1]
+
+    def expr(node):
+        match node:
+            case ast.Constant(value=n) if type(n) is int:
+                return str(n)
+            case ast.Name():
+                return slot(node, "int")
+            case ast.UnaryOp(ast.USub(), x):
+                return f"(-{expr(x)})"
+            case ast.BinOp(x, op, y) if type(op) in SIGNS:
+                return f"({expr(x)} {SIGNS[type(op)]} {expr(y)})"
+            case ast.Call(ast.Name("len"), [x], []):
+                if has(x, "shelf"):
+                    reads.append(slot(x, "shelf"))
+                    return f"len({reads[-1]})"
+                return f"len({read(x)})"
+            case ast.Subscript(xs, k) if not isinstance(k, ast.Slice):
+                return f"{read(xs)}[{expr(k)}]"
+        raise Outside(type(node).__name__)
+
+    def test(node):
+        match node:
+            case ast.Compare(a, [ast.Is() | ast.IsNot() as op], [b]):
+                return "not " * isinstance(op, ast.IsNot) + f"{read(a)} is {read(b)}"
+            case ast.Compare(k, [ast.In() | ast.NotIn() as op], [d]):
+                reads.append(slot(d, "shelf"))
+                return "not " * isinstance(op, ast.NotIn) + f"{key(k)} in {reads[-1]}"
+            case ast.Compare(a, [op], [b]) if type(op) in RELATIONS:
+                return f"{expr(a)} {RELATIONS[type(op)]} {expr(b)}"
+        raise Outside(type(node).__name__)
+
+    def bind(node, kind):
+        if not isinstance(node, ast.Name) or node.id == fn.name or node.id in FIXED:
+            raise Outside("target")
+        if types.setdefault(node.id, kind) != kind:
+            raise Outside("type of a local")
+        if node.id not in names:
+            names.append(node.id)
+        return f"v{names.index(node.id)}"
+
+    def move(node):
+        moved.append(at(node))
+        reads.append(moved[-1])
+        return moved[-1]
+
+    def block(body):
+        said = ""
+        for i, node in enumerate(body):
+            match node:
+                case ast.Pass():
+                    pass
+                case ast.Return(x) if x is not None and i == len(body) - 1:
+                    match result, x:
+                        case "int", _:
+                            said += f"return {expr(x)}; "
+                        case "bool", _:
+                            said += f"return {test(x)}; "
+                        case "pair", ast.Tuple([a, b]):
+                            said += f"return {expr(a)}, {test(b)}; "
+                        case _:
+                            raise Outside("Return")
+                case ast.Assign([ast.Subscript(d, k)], x):
+                    x = move(x)
+                    keyed.append(slot(d, "shelf"))
+                    said += f"{keyed[-1]}[{key(k)}] = {x}; "
+                case ast.Delete([ast.Subscript(d, k)]):
+                    keyed.append(slot(d, "shelf"))
+                    said += f"del {keyed[-1]}[{key(k)}]; "
+                case ast.Assign([x], e) | ast.AnnAssign(x, _, e, 1) if e is not None:
+                    if isinstance(node, ast.AnnAssign) and ast.unparse(node.annotation) not in ("int", "list[int]"):
+                        raise Outside("type of a local")
+                    if isinstance(e, ast.List):
+                        kind, e = "ints", f"[{', '.join(map(expr, e.elts))}]"
+                    elif has(e, "ints") or (isinstance(e, ast.Subscript) and has(e.value, "shelf")):
+                        kind, e = "ints", move(e)
+                    else:
+                        kind, e = "int", expr(e)
+                    if isinstance(node, ast.AnnAssign) and kinds[ast.unparse(node.annotation)] != kind:
+                        raise Outside("type of a local")
+                    said += f"{bind(x, kind)} = {e}; "
+                case ast.AugAssign(x, op, e) if type(op) in SIGNS:
+                    x = slot(x, "int")
+                    said += f"{x} = ({x} {SIGNS[type(op)]} {expr(e)}); "
+                case ast.Expr(ast.Call(ast.Attribute(xs, "append"), [e], [])):
+                    pushed.append(at(xs))
+                    said += f"{pushed[-1]}.append({expr(e)}); "
+                case ast.If(t, yes, no):
+                    t = test(t)
+                    yes = block(yes)
+                    said += f"if {t} [ {yes}] else [ {block(no)}]; "
+                case _:
+                    raise Outside(type(node).__name__)
+        return said
+
+    said = block(fn.body)
+    facts = [[{"int": "exact-int", "text": "exact-str", "ints": "live-int-list",
+               "shelf": "live-dict-of-int-lists"}[types[n]], x] for x, n in enumerate(names[:arity])]
+    facts += [["builtin-len"]] + [["append-succeeds"]] * bool(pushed) + [["dict-changes-succeed"]] * bool(keyed)
+    # An `append` may reach a list that has moved by its other name.
+    own = {f"v{x}" for x in range(arity, len(names))}
+    writes = [p for p in dict.fromkeys(pushed + moved) if p not in own] if pushed else []
+    return dict(mode="heap", facts=facts, reads=reads, writes=writes + [f"keys of {d}" for d in dict.fromkeys(keyed)],
+                body=said)
 
 
 def straight(fn):
@@ -346,7 +493,8 @@ def straight(fn):
 def labels(facts):
     """The facts without the parameters, in the words of the first witnesses."""
     order = ["exact-int", "live-int-list", "live-list-of-int-lists", "at-least-edges", "builtin-len",
-             "builtin-range", "builtin-ValueError", "append-succeeds", "allocation-unobserved"]
+             "builtin-range", "builtin-ValueError", "append-succeeds", "allocation-unobserved", "exact-str",
+             "live-dict-of-int-lists", "dict-changes-succeed"]
     result = []
     for fact in sorted(facts, key=lambda f: order.index(f[0])):
         name = {"live-int-list": "live-int-lists"}.get(fact[0], fact[0])

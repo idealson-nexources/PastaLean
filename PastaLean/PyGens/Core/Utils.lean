@@ -431,13 +431,10 @@ partial def hoistLifts (stx : Syntax) (acc : Array (TSyntax `doElem)) :
       return (.node info kind out, acc)
   | _ => return (stx, acc)
 
-/-- One in-place update of the container that `refCode` designates, as Python orders it. The reference
-is taken once and kept; the awaits of `before` and `after` run before and after that moment; the pure
-function `mkNew` is then applied to the content that the cell has at the end, so that a write made by
-an argument (`xs.append(f(xs))`) is not lost, and a slot that an argument rebinds
-(`rows[0].append(g(rows))`) does not change which object receives the update. -/
-def heapUpdateDoElem (refCode : TSyntax `term) (before after : Array (TSyntax `term))
-    (mkNew : TSyntax `term → Array (TSyntax `term) → Array (TSyntax `term) → PygenM (TSyntax `term)) :
+/-- An action on the container that `refCode` designates, as Python orders it: the awaits of `before` and
+`after` run before and after the moment when the reference is taken, and the action comes last. -/
+def heapActionDoElem (refCode : TSyntax `term) (before after : Array (TSyntax `term))
+    (mkAction : TSyntax `term → Array (TSyntax `term) → Array (TSyntax `term) → PygenM (TSyntax `doElem)) :
     PygenM (TSyntax `doElem) := do
   let hoist := fun (codes : Array (TSyntax `term)) => do
     let mut stmts := #[]
@@ -449,14 +446,23 @@ def heapUpdateDoElem (refCode : TSyntax `term) (before after : Array (TSyntax `t
     return (out, stmts)
   let (before, first) ← hoist before
   let (after, last) ← hoist after
-  let content := mkIdent `__hc_l
-  let new ← mkNew content before after
-  if first.isEmpty && last.isEmpty then
-    return ← `(doElem| PastaLean.modifyRefM $refCode (fun $content => $new))
+  if first.isEmpty && last.isEmpty then return ← mkAction refCode before after
   let target := mkIdent (← freshName `__hc_r)
   let stmts := first ++ #[← `(doElem| let $target := $refCode)] ++ last
-    ++ #[← `(doElem| PastaLean.modifyRefM $target (fun $content => $new))]
+    ++ #[← mkAction target before after]
   `(doElem| do $[$stmts:doElem]*)
+
+/-- One in-place update of the container that `refCode` designates, as Python orders it. The reference
+is taken once and kept; the awaits of `before` and `after` run before and after that moment; the pure
+function `mkNew` is then applied to the content that the cell has at the end, so that a write made by
+an argument (`xs.append(f(xs))`) is not lost, and a slot that an argument rebinds
+(`rows[0].append(g(rows))`) does not change which object receives the update. -/
+def heapUpdateDoElem (refCode : TSyntax `term) (before after : Array (TSyntax `term))
+    (mkNew : TSyntax `term → Array (TSyntax `term) → Array (TSyntax `term) → PygenM (TSyntax `term)) :
+    PygenM (TSyntax `doElem) :=
+  heapActionDoElem refCode before after fun target before after => do
+    let content := mkIdent `__hc_l
+    `(doElem| PastaLean.modifyRefM $target (fun $content => $(← mkNew content before after)))
 
 /-- Under `--heap`, if `json` reads a mutable container held by reference, return the dereferenced
 container `(← readRef …)`, ready to be read (indexed / iterated / `len`-ed); `none` otherwise. The

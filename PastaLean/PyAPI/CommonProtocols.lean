@@ -3,6 +3,7 @@ import PastaLean.PyAPI.CommonProtocols.Mapping
 import PastaLean.PyAPI.CommonProtocols.SetItem
 import PastaLean.PyAPI.CommonProtocols.GetItem
 import PastaLean.PyAPI.CommonProtocols.Membership
+import PastaLean.PyAPI.CommonProtocols.ItemError
 import PastaLean.PyAPI.CommonProtocols.Iterable
 import PastaLean.PyAPI.CommonProtocols.Clear
 import PastaLean.PyAPI.CommonProtocols.Pop

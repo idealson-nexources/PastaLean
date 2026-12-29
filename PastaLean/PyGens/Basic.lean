@@ -36,6 +36,17 @@ def dictTupleKeyTerm? (sliceJson : Json) : PygenM (Option (TSyntax `term)) := do
     | _ => return none
   else return none
 
+/-- The index of an item of a container held by reference (`--heap`). -/
+def heapIndexTerm (sliceJson : Json) : PygenM (TSyntax `term) := do
+  if let some key ← dictTupleKeyTerm? sliceJson then return key
+  if sliceJson.getObjValAs? String "node_type" == .ok "Tuple" then
+    throwError "heap mode: a subscript with several indices is not supported: {sliceJson.compress}"
+  if sliceJson.getObjValAs? String "op" == .ok "neg" then
+    if let .ok n := (sliceJson.getObjVal? "operand" >>= (·.getObjValAs? Nat "value")) then
+      return ← intToStx (-(n : Int))
+  let index ← getCode sliceJson `term
+  if sliceJson.getObjValAs? Bool "_box_index" == .ok true then `(($index : PastaLean.PyAny)) else pure index
+
 def numToStx (mantissa : Int) (exponent : Nat) : MetaM <| TSyntax `term := do
   match exponent with
     | 0 => intToStx mantissa
@@ -401,20 +412,26 @@ def starredSyntax : (kind : SyntaxNodeKind) → Json →
     getCode valueJson `term
   | _, _ => throwError s!"Unsupported syntax category for Starred node"
 
+/-- What builds a dict from its pairs; a dict cell (`--heap`) keeps the order of the keys. -/
+def dictOfList : PygenM Ident :=
+  return mkIdent (if ← getHeapMode then ``PastaLean.PyOrdDict.ofList else ``Std.HashMap.ofList)
+
 @[pygen "Dict"]
 def dictSyntax : (kind : SyntaxNodeKind) → Json →
     PygenM (TSyntax kind)
   | `term, json => do
     let .ok entries := json.getObjValAs? (Array Json) "entries" | throwError
       s!"Dict node does not have an 'entries' field or it is not a JSON array: {json}"
-    let ofListIdent := mkIdent ``Std.HashMap.ofList
+    let ofListIdent ← dictOfList
     -- `{**d1, 'k': v, **d2}`: each entry contributes a `List (κ × ν)` chunk — a singleton for a
     -- `key: value` pair, the merged dict's `.toList` for a `**spread`. Concatenating in source
     -- order and feeding `ofList` gives Python's "later wins" (ofList keeps the last dup key).
     if entries.any (·.getObjVal? "spread" |>.toOption.isSome) then
       let chunks ← entries.mapM fun entryJson => do
         match entryJson.getObjVal? "spread" with
-        | .ok spreadJson => `($(mkIdent ``Std.HashMap.toList) $(← getCode spreadJson `term))
+        | .ok spreadJson =>
+          if ← getHeapMode then throwError "heap mode: `**` in a dict literal is not supported"
+          `($(mkIdent ``Std.HashMap.toList) $(← getCode spreadJson `term))
         | _ =>
           let .ok keyJson := entryJson.getObjValAs? Json "key" | throwError
             s!"Dict entry is missing a 'key' field: {entryJson}"
@@ -718,6 +735,17 @@ partial def syntaxHasLift : Syntax → Bool
   | .node _ _ args => args.any syntaxHasLift
   | _ => false
 
+/-- `and`/`or` of `Bool` operands. An operand that awaits runs only when the ones before it have not
+decided: it stays in a branch of its own. -/
+def boolConnective (op : String) (codes : Array (TSyntax `term)) : PygenM (TSyntax `term) := do
+  let some last := codes.back? | throwError "BoolOp has no operands"
+  if (codes.extract 1 codes.size).any (syntaxHasLift ·.raw) then
+    (codes.pop.reverse).foldlM (init := last) fun acc c =>
+      if op == "and" then `((← if $c then (do return $acc) else (do return false)))
+      else `((← if $c then (do return true) else (do return $acc)))
+  else (codes.extract 1 codes.size).foldlM (init := codes[0]!) fun a b =>
+    if op == "and" then `($a && $b) else `($a || $b)
+
 /-- Python `and`/`or` as a VALUE (not a truthiness test): they return the deciding *operand*, not a
 `Bool` — `x or '0'` yields the string. `a or b … = <first truthy, else last>`, `a and b … = <first
 falsy, else last>`, lowered to nested `if pyTruthy … then … else …`. Only valid when the operands
@@ -787,14 +815,10 @@ def boolOpSyntax : (kind : SyntaxNodeKind) → Json →
       | _ => throwError s!"BoolOp node 'values' field is not an array: {valuesJson}"
     let l := valuesCodes.toList.length
     if l = 0 then throwError s!"BoolOp node 'values' array is empty: {valuesJson}"
-    match op with
-    | "and" =>
-        if opProp then valuesCodes.foldlM (fun a b => `($a ∧ $b)) (valuesCodes[0]!) (start := 1)
-        else valuesCodes.foldlM (fun a b => `($a && $b)) (valuesCodes[0]!) (start := 1)
-    | "or" =>
-        if opProp then valuesCodes.foldlM (fun a b => `($a ∨ $b)) (valuesCodes[0]!) (start := 1)
-        else valuesCodes.foldlM (fun a b => `($a || $b)) (valuesCodes[0]!) (start := 1)
-    | _ => throwError s!"Unsupported boolean operator: {op}"
+    unless op == "and" || op == "or" do throwError s!"Unsupported boolean operator: {op}"
+    if !opProp || valuesCodes.any (syntaxHasLift ·.raw) then boolConnective op valuesCodes
+    else if op == "and" then valuesCodes.foldlM (fun a b => `($a ∧ $b)) (valuesCodes[0]!) (start := 1)
+    else valuesCodes.foldlM (fun a b => `($a ∨ $b)) (valuesCodes[0]!) (start := 1)
   -- A BoolOp as a STATEMENT is a short-circuit side effect: `g and effect` runs `effect` (a mutating
   -- call like `u != v and uf.union(u, v)`) when the guards hold; `g or effect` runs it when they do
   -- not. The last operand is the effect (lowered as a statement); the earlier ones are the guard.
@@ -856,35 +880,6 @@ def raisingCompareTerm? (json : Json) (l r : TSyntax `term) : PygenM (Option (TS
   | "le" => return some (← `($(← m "__le__") $l $r))
   | "ge" => return some (← `($(← m "__le__") $r $l))
   | _ => return none
-
-@[pygen "Compare"]
-def compareSyntax : (kind : SyntaxNodeKind) → Json →
-    PygenM (TSyntax kind)
-  | `term, json => do
-    let .ok op := json.getObjValAs? String "op" | throwError
-      s!"Compare node does not have an 'op' field or it is not a string: {json}"
-    let .ok leftJson := json.getObjValAs? Json "left" | throwError
-      s!"Compare node does not have a 'left' field or it is not a JSON value: {json}"
-    let .ok rightJson := json.getObjValAs? Json "right" | throwError
-      s!"Compare node does not have a 'right' field or it is not a JSON value: {json}"
-    -- `type(x) == int` / `type(x) != int`: when one operand is a `type(...)` call, the bare type-name
-    -- on the other side lowers to its `PyTypeName` tag (so `pyType x == PyTypeName.int` compares).
-    let typeCmp := isTypeCall leftJson || isTypeCall rightJson
-    let sideCode (j : Json) : PygenM (TSyntax `term) := do
-      if typeCmp then
-        match ← pyTypeNameTag? j with | some t => pure t | none => getCode j `term
-      else getCode j `term
-    let leftCode ← sideCode leftJson
-    let rightCode ← sideCode rightJson
-    -- A `type(x) == T` check is a runtime `Bool` (never a proof goal), and `PyType` has `BEq` but no
-    -- `DecidableEq`, so force the Bool `==`/`!=` form rather than the prop `=`/`≠` exact mode would emit.
-    if typeCmp then
-      return ← withPropCondition false (compareApplyTerm op leftJson leftCode rightCode
-        (rightJson := some rightJson))
-    let classCmp := json.getObjValAs? Bool "_class_cmp" == .ok true
-    if let some t ← raisingCompareTerm? json leftCode rightCode then return t
-    compareApplyTerm op leftJson leftCode rightCode (rightJson := some rightJson) (classCmp := classCmp)
-  | _, _ => throwError s!"Unsupported syntax category for Compare node"
 
 /-- Does a `Name`-call to `name` appear anywhere in `json`? (Local mirror of `containsCallTo`, kept
 here to avoid importing the closure-conversion pass into the leaf-node generators.) -/

@@ -33,7 +33,7 @@ partial def heapTypeSyntax (t : TypeInfer.PyType) : PygenM (TSyntax `term) := do
   | .cls n => `(PastaLean.Ref $(mkIdent (← suffixIfUserName n).toName))
   | .list e => `(PastaLean.Ref (List $(← heapElemTypeSyntax e)))
   | .set e  => `(PastaLean.Ref (List $(← heapElemTypeSyntax e)))
-  | .dict k v => `(PastaLean.Ref (Std.HashMap $(← heapTypeSyntax k) $(← heapElemTypeSyntax v)))
+  | .dict k v => `(PastaLean.Ref (PastaLean.PyOrdDict $(← heapTypeSyntax k) $(← heapElemTypeSyntax v)))
   | .opt inner => `(Option $(← heapTypeSyntax inner))
   | .tuple es =>
       match es with
@@ -331,10 +331,10 @@ partial def nestedSubscriptSetDoElem? (target : Json) (value : TSyntax `term) :
       if let some sliceJson := (target.getObjVal? "slice").toOption then
         if jsonNodeType? sliceJson != some "Slice" then
           if let some refCode ← heapContainerRef? containerJson then
-            let indexTerm ← getCode sliceJson `term
+            let indexTerm ← heapIndexTerm sliceJson
             -- Python evaluates the value, then the container and its index, and then stores.
-            return some (← heapUpdateDoElem refCode #[value] #[indexTerm] fun content values index =>
-              `($(mkIdent ``PastaLean.pySetItem) $content $(index[0]!) $(values[0]!)))
+            return some (← heapActionDoElem refCode #[value] #[indexTerm] fun target values index =>
+              `(doElem| PastaLean.setItemM $target $(index[0]!) $(values[0]!)))
   let some (root, slices) := subscriptChain? target | return none
   -- `d[i, j] = v` on a dict is a single tuple-KEY write; otherwise each level is a plain index.
   -- A level into a boxed `PyAny` container (`_box_index`) boxes its index, and the last one the value.
@@ -809,6 +809,14 @@ def assignSyntax : (kind : SyntaxNodeKind) → Json →
                         || (value.getObjValAs? Bool "_returns_container").toOption.getD false then
                       pure true
                     else pure (← heapContainerRef? value).isSome
+                  -- Any other expression of a container type (`xs[1:]`, `sorted(xs)`, `[0] * n`) makes a new
+                  -- object: without a cell of its own, a second name of it would be a copy.
+                  if !isContainerRhs && cls?.isNone then
+                    let ty := (jsonFieldOption target "_ty").map TypeInfer.ofAnnotation
+                    if ty matches some (.list _) | some (.dict ..) | some (.set _) then
+                      let ty ← heapTypeSyntax (ty.getD .unknown)
+                      registerHeapVarContainer nameIdent.getId
+                      return ← bindOrAssignLocal nameIdent (← `((← PastaLean.allocM $rhs))) (some ty)
                   if isContainerRhs then registerHeapVarContainer nameIdent.getId
                   if cls?.isSome || isContainerRhs then
                     -- A heap container of closures is the one case the RHS can't self-infer: an empty
@@ -1016,7 +1024,13 @@ def deleteSyntax : (kind : SyntaxNodeKind) → Json →
           s!"del target Subscript is missing a 'value' field: {target}"
         let .ok sliceJson := target.getObjValAs? Json "slice" | throwError
           s!"del target Subscript is missing a 'slice' field: {target}"
-        if sliceJson.getObjValAs? String "node_type" != .ok "Slice" then
+        if (← heapContainerRef? containerJson).isSome && jsonNodeType? sliceJson == some "Slice" then
+          throwError "heap mode: `del` of a slice is not supported: {target.compress}"
+        if let some refCode ← heapContainerRef? containerJson then
+          let index ← heapIndexTerm sliceJson
+          elems := elems.push (← heapActionDoElem refCode #[] #[index] fun target _ index =>
+            `(doElem| PastaLean.delItemM $target $(index[0]!)))
+        else if sliceJson.getObjValAs? String "node_type" != .ok "Slice" then
           let containerTerm ← getCode containerJson `term
           let indexCode ← getCode sliceJson `term
           let delIdent := mkIdent ``PastaLean.pyDelItem

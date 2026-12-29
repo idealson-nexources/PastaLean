@@ -146,11 +146,21 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **Strict candidates** ([docs/strict-rules.md](docs/strict-rules.md)). The rules cover one straight
   function (exact integers with `+ - *`, `len`, `append` at a parameter or at a constant element of it,
   `ValueError` with a literal) or one function on integers and lists with branches, locals and loops over
-  `range(n)` or a list. Missing: nested loops, `return` in a loop, `and`/`or`/`not`, `//` and `%`, loops and
-  indexes in heap mode, two names for one list, an index inside its list for a reason that needs an invariant,
-  calls between functions (their aliases and escapes), and a check of the facts where the function is called.
-- **`--heap`, an index is total.** `xs[k]` is emitted as `(← readRefM xs)⦋k⦌`: outside of the list it gives the
-  default and not an `IndexError`. The strict rules refuse it; the ordinary translation does not say it.
+  `range(n)` or a list, or one function on a `dict[str, list[int]]`. Missing: nested loops, `return` in a loop,
+  `and`/`or`/`not`, `//` and `%`, loops in heap mode, two names for one list outside of a dict, an index inside its
+  list for a reason that needs an invariant, a loop over the keys of a dict, calls between functions (their aliases
+  and escapes), and a check of the facts where the function is called.
+- **An operation that fails gives a default.** `--heap` raises for an index and a key (`getItemM`, `setItemM`,
+  `delItemM`, `popItemM`). What still goes on, in both modes. With the name of the exception printed: `remove`,
+  `min`/`max` of an empty list, `//` and `/` by 0, `int()`/`float()` of a text, `s[k]`, `str.index`, `chr`, `ord`, a
+  slice of step 0, an index in a comprehension or a lambda. Without a word: `%`, `divmod` and `0 ** -1` by 0,
+  `range` of step 0, `assert`. Value mode does it for indexes and keys too; there `pop` and `del` say nothing, and
+  `while a[i] != k` never ends when `k` is not in `a`. Raise in heap mode first: the monad is there.
+- **A dict in value mode has no order.** It is a `Std.HashMap`: `for k in d`, `keys`, `values` and `items` come in
+  another order than in Python, without a word. Heap mode uses `PyOrdDict`; see whether value mode can.
+- **Heap mode, not translated**: `items`/`keys`/`values`/`update`/`copy`/`print`/truth of a dict, `**` in a dict
+  literal, keys `True` and `1.0`, a list from `d.get`, `==` of nested lists, `pop` of a row, `+` and `+=` of lists,
+  a comprehension of rows, a loop over a set, a generator or a `map` whose body may change a container.
 - **Heap exceptions.** An explicit None function ending in raise has a Unit codomain on the
   effectful lambda path. Default binders, nested functions and other unresolved throw-only
   codomains still need coverage.
@@ -201,7 +211,7 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   and lists it as an exception; `d.popitem()` fails to elaborate. Python pops the LAST inserted
   item, which `Std.HashMap` does not model, so the runtime needs a decision first.
 
-- **A library mutator cannot declare that it GROWS its argument.** `bodyGrowsListVar`
+- **A library mutator cannot declare that it GROWS its argument (value mode).** `bodyGrowsListVar`
   (`PyGens/UseCases/ControlFlow.lean`) gives `for x in q` the re-reading index-`while` lowering when
   the body grows `q`, reading `BuiltinMutator.grows`; `LibraryMutator` has no such field, so a BFS
   queue grown by `heapq.heappush` inside the loop still iterates a snapshot.

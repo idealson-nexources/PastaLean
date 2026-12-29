@@ -101,6 +101,10 @@ instance : PyGetItem (PyDefaultDict κ ν) κ ν where
 instance : PySetItem (PyDefaultDict κ ν) κ ν where
   setItem d k v := d.insert k v
 
+/-- A read of a missing key gives the default; `del` and `pop` raise, as on a plain dict. -/
+instance [PyPrintable κ] : PyItemError (PyDefaultDict κ ν) κ where
+  itemError? use d k := pyKeyError? use (use = .get || d.map.contains k) (pyReprify k)
+
 instance : PyLen (PyDefaultDict κ ν) where
   pyLen d := d.map.size
 

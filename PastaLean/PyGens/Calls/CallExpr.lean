@@ -590,16 +590,17 @@ def callSyntaxTerm (json : Json) : PygenM (TSyntax `term) := do
         if attr == "get" then
           unless keyWordsMap.isEmpty do
             throwError "get() calls with keyword arguments are not supported yet."
-          let valCode ← getCode valueJson `term
+          let held? ← heapContainerDeref? valueJson
+          let valCode ← match held? with | some d => pure d | none => getCode valueJson `term
           match argsArray.size with
           | 1 =>
               let keyCode ← getCode argsArray[0]! `term
-              let pyGetOptIdent := mkIdent ``pyGetOpt?
+              let pyGetOptIdent := mkIdent (if held?.isSome then ``pyOrdGet? else ``pyGetOpt?)
               return ← `($pyGetOptIdent $valCode $keyCode)
           | 2 =>
               let keyCode ← getCode argsArray[0]! `term
               let defaultCode ← getCode argsArray[1]! `term
-              let pyGetDIdent := mkIdent ``pyGetD
+              let pyGetDIdent := mkIdent (if held?.isSome then ``pyOrdGetD else ``pyGetD)
               return ← `($pyGetDIdent $valCode $keyCode $defaultCode)
           | _ =>
               throwError "get() expects one or two positional arguments."
@@ -622,6 +623,8 @@ def callSyntaxTerm (json : Json) : PygenM (TSyntax `term) := do
         -- Refuse it in expression position so the pure-function path falls back to the monadic
         -- lowering, where `x = container.pop(...)` is handled as a statement (value bind +
         -- container update). `pop` in any other expression position stays a clear error.
+        if attr == "pop" || attr == "popleft" then
+          if let some pop ← heapPopTerm? json then return ← `((← $pop:term))
         if attr == "pop" then
           throwError "pop() returns a value *and* mutates its receiver; it is only supported as \
             a direct assignment `x = container.pop(...)`, not as a sub-expression."
@@ -1106,6 +1109,9 @@ def callSyntaxDoElem (json : Json) : PygenM (TSyntax `doElem) := do
               else if (json.getObjValAs? String "_seq" == .ok "array") && (← getNumericMode) == .approx then
                 pure (Twin.runPrim rebuildFn)
               else pure rebuildFn
+            if attr == "pop" || attr == "popleft" then
+              if let some pop ← heapPopTerm? json then return ← `(doElem| let _ ← $pop:term)
+            let rebuildFn := if attr == "setdefault" && (← getHeapMode) then ``pyOrdSetdefault else rebuildFn
             let fnIdent := mkIdent rebuildFn
             return ← mutatingMethodDoElem valueJson fun recv => `($fnIdent $recv $argCodes*)
 

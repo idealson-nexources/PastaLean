@@ -3,6 +3,7 @@ import PastaLean.PyAPI.CommonProtocols.Truthy
 import PastaLean.PyAPI.CommonProtocols.Bool
 import PastaLean.PyAPI.CommonProtocols.GetItem
 import PastaLean.PyAPI.CommonProtocols.SetItem
+import PastaLean.PyAPI.CommonProtocols.ItemError
 import PastaLean.PyAPI.CommonProtocols.Length
 import PastaLean.PyAPI.CommonProtocols.Iterable
 import PastaLean.PyAPI.CommonProtocols.IsNone
@@ -506,6 +507,23 @@ instance : PySetItem PyAny PyAny PyAny where
     | .list xs, .int i => .list (pySetItem xs i x)
     | .dict kvs, _ => .dict (PyAny.dictSet kvs k x)
     | _, _ => v
+
+instance {α : Type} : PyItemError (List α) PyAny where
+  itemError? use xs i := match i with
+    | .int n => pyIndexError? use xs.length n
+    | _ => some (.Raise "TypeError" "list indices must be integers or slices")
+
+instance : PyItemError PyAny PyAny where
+  itemError? use v i := match v, i with
+    | .list xs, .int n => pyIndexError? use xs.length n
+    | .tuple xs, .int n =>
+        if use = .get then (pyIndexError? use xs.length n).map fun _ => .Raise "IndexError" "tuple index out of range"
+        else some (.Raise "TypeError" "'tuple' object does not support item assignment")
+    | .str s, .int n =>
+        if use = .get then (pyIndexError? use s.length n).map fun _ => .Raise "IndexError" "string index out of range"
+        else some (.Raise "TypeError" "'str' object does not support item assignment")
+    | .dict kvs, _ => pyKeyError? use (kvs.any fun (k, _) => PyAny.beq i k) (PyAny.toStr true i)
+    | _, _ => some (.Raise "TypeError" "the object has no such item")
 
 instance : PyLen PyAny where
   pyLen

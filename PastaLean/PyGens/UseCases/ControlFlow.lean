@@ -258,6 +258,75 @@ partial def bodyGrowsListVar (name : String) (json : Json) : Bool :=
     | .obj fs => fs.toList.any (fun (_, v) => bodyGrowsListVar name v)
     | _ => false)
 
+/-- May this body change how many items some container has, or which come next? Any container: two names may
+hold the same one. A call of a user function may. -/
+partial def bodyMayResize (json : Json) : Bool :=
+  let isSubscript (j : Json) := jsonNodeType? j == some "Subscript"
+  let here := match jsonNodeType? json with
+    | some "Call" =>
+        ["_class_ctor", "_receiver_class"].any (fun k => (json.getObjValAs? String k).toOption.isSome)
+          || (json.getObjValAs? Bool "_heap_call").toOption.getD false
+          || (json.getObjVal? "func").toOption.any fun f => jsonNodeType? f == some "Attribute"
+            && ((f.getObjValAs? String "attr").toOption.any Libraries.isBuiltinMutator)
+    | some "Assign" | some "AugAssign" => (json.getObjVal? "target").toOption.any isSubscript
+    | some "Delete" => true
+    | _ => false
+  here || (match json with
+    | .arr xs => xs.any bodyMayResize
+    | .obj fs => fs.toList.any (fun (_, v) => bodyMayResize v)
+    | _ => false)
+
+/-- The item of turn `i` of a loop over `json`, read in the heap at that turn, with what to bind before the loop.
+`enumerate`, `reversed` and `zip` do not copy what they go through either. `none`: no cell is gone through. -/
+partial def liveIter? (json : Json) (base : Name) (i : Ident) :
+    PygenM (Option (Array (TSyntax `doElem) × TSyntax `term)) := do
+  let name (s : String) : PygenM Ident := do return mkIdent (← freshName (.mkSimple s!"__hc_{s}_{base}"))
+  if let some ref ← heapContainerRef? json then
+    if ← jsonIsSetExpr json then
+      throwError "heap mode: a loop over a set whose body may change it is not supported"
+    let r ← name "of"
+    let n ← name "size"
+    return some (#[← `(doElem| let $r := $ref), ← `(doElem| let $n ← PastaLean.iterSizeM $r)],
+      ← `(PastaLean.iterStepM $r $n $i))
+  if jsonNodeType? json == some "GeneratorExp" then
+    throwError "heap mode: a loop over a generator whose body may change a list is not supported"
+  let fn := match jsonNodeType? json, (json.getObjVal? "func").toOption with
+    | some "Call", some f => (f.getObjValAs? String "id").toOption.getD ""
+    | _, _ => ""
+  unless ["enumerate", "reversed", "zip", "map", "filter", "iter"].contains fn do return none
+  let args := (json.getObjValAs? (Array Json) "args").toOption.getD #[]
+  let live ← args.mapM (liveIter? · base i)
+  unless live.any Option.isSome do return none
+  let keywords := (json.getObjValAs? (Array Json) "keywords").toOption.getD #[]
+  match fn, args.toList, live.toList with
+  | "enumerate", _ :: start, some (binds, step) :: _ =>
+      if keywords.isEmpty then
+        let s ← name "from"
+        let from_ ← match start.head? with | some e => getCode e `term | none => `(0)
+        return some (binds.push (← `(doElem| let $s : Int := $from_)),
+          ← `(PastaLean.iterMapM (fun x => (($s + $i : Int), x)) $step))
+  | "reversed", [arg], _ =>
+      if let some ref ← heapContainerRef? arg then
+        let r ← name "of"
+        let n ← name "size"
+        return some (#[← `(doElem| let $r := $ref), ← `(doElem| let $n ← PastaLean.iterSizeM $r)],
+          ← `(PastaLean.iterBackM $r $n $i))
+  | "zip", _, _ =>
+      if keywords.isEmpty then
+        let mut binds := #[]
+        let mut steps := #[]
+        for (arg, part) in args.zip live do
+          match part with
+          | some (bs, step) => binds := binds ++ bs; steps := steps.push step
+          | none =>
+            let xs ← name "copy"
+            binds := binds.push (← `(doElem| let $xs := $(mkIdent ``pyIter) $(← rangeIterSyntax arg)))
+            steps := steps.push (← `(pure $xs[$i]?))
+        let all ← steps.pop.foldrM (fun a b => `(PastaLean.iterZipM $a $b)) steps.back!
+        return some (binds, all)
+  | _, _, _ => pure ()
+  throwError s!"heap mode: a loop over this `{fn}` whose body may change a list is not supported"
+
 /-- The root `Name` of an assignment target (`row[i][j]` / `row.attr` → `row`), if any. -/
 partial def targetRootName? (t : Json) : Option String :=
   match jsonNodeType? t with
@@ -754,12 +823,24 @@ def forSyntax : (kind : SyntaxNodeKind) → Json →
             -- otherwise the value-semantics grow/writeback/enumerate loop below.
             if (← getHeapMode) then
               -- Under `--heap`, a container held by reference is dereferenced before iterating.
-              let iterCode ← match ← heapContainerDeref? iterJson with
-                | some deref => `($(mkIdent ``pyIter) $deref)
-                | none => rangeIterSyntax iterJson
-              let forLoop ← `(doElem| for $targetIdent:ident in ($iterCode) do
-                  $[$bodyStxArray:doElem]*)
-              pure #[forLoop]
+              let i := mkIdent (← freshName (.mkSimple s!"__hc_at_{targetIdent.getId}"))
+              let live? ← if bodyElems.any bodyMayResize then liveIter? iterJson targetIdent.getId i else pure none
+              match live? with
+              | some (binds, step) =>
+                  pure <| binds ++ #[← `(doElem| let mut $i : Nat := 0),
+                    ← `(doElem| repeat
+                        match (← $step:term) with
+                        | none => break
+                        | some $targetIdent =>
+                          $i:ident := $i + 1
+                          $[$bodyStxArray:doElem]*)]
+              | none =>
+                  let iterCode ← match ← heapContainerDeref? iterJson with
+                    | some deref => `($(mkIdent ``pyIter) $deref)
+                    | none => rangeIterSyntax iterJson
+                  let forLoop ← `(doElem| for $targetIdent:ident in ($iterCode) do
+                      $[$bodyStxArray:doElem]*)
+                  pure #[forLoop]
             else
               -- `for x in q` where the body GROWS `q` (`q.append(...)`, the BFS/topological idiom):
               -- Python re-reads the list each step and visits appended items, but a Lean `for` snapshots
