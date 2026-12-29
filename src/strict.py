@@ -215,6 +215,9 @@ def lists(fn):
                     es = ", ".join(map(stored, es))
                     said += f"{bind(x, 'ints')} = [{es}]; "
                     seen.add("allocation-unobserved")
+                case ast.Assign([ast.Tuple(xs)], ast.Tuple(es)) if len(xs) == len(es) and all(
+                        isinstance(e, ast.Constant) and type(e.value) is int for e in es):
+                    said += "".join(f"{bind(x, 'int')} = {e.value}; " for x, e in zip(xs, es))
                 case ast.Assign([x], e) | ast.AnnAssign(x, ast.Name("int"), e, 1) if e is not None:
                     if isinstance(e, ast.Name):
                         leaves(e, "given a second name" if isinstance(x, ast.Name) else "stored")
@@ -231,6 +234,10 @@ def lists(fn):
                     test = f"{expr(a)} {RELATIONS[type(op)]} {expr(b)}"
                     yes = block(yes)
                     said += f"if {test} [ {yes}] else [ {block(no)}]; "
+                case ast.While(ast.Compare(a, [op], [b]), inner, []) if type(op) in RELATIONS:
+                    seen.add("loop")
+                    said += f"while {expr(a)} {RELATIONS[type(op)]} {expr(b)} [ "
+                    said += f"{block(inner)}]; "
                 case ast.For(x, src, inner, []):
                     seen.add("loop")
                     if isinstance(src, ast.Call):

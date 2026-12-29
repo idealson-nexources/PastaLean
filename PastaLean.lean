@@ -10,3 +10,4 @@ import PastaLean.PyVerify.AssertTactic
 import PastaLean.PyVerify.Twin
 import PastaLean.PyVerify.Strict.Lists
 import PastaLean.PyVerify.Strict.Shelves
+import PastaLean.PyVerify.Strict.Split

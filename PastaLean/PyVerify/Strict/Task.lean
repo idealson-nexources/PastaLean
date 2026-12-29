@@ -50,11 +50,11 @@ deriving instance Lean.ToExpr for Shelves.Prog
 
 abbrev Read := Except String
 
-private def kind (j : Json) : String := (j.getObjValAs? String "node_type").toOption.getD ""
-private def field (j : Json) (k : String) : Json := j.getObjValD k
-private def text (j : Json) (k : String) : String := (j.getObjValAs? String k).toOption.getD ""
-private def items (j : Json) (k : String) : Array Json := (j.getObjValAs? (Array Json) k).toOption.getD #[]
-private def isEmpty : Json → Bool
+def kind (j : Json) : String := (j.getObjValAs? String "node_type").toOption.getD ""
+def field (j : Json) (k : String) : Json := j.getObjValD k
+def text (j : Json) (k : String) : String := (j.getObjValAs? String k).toOption.getD ""
+def items (j : Json) (k : String) : Array Json := (j.getObjValAs? (Array Json) k).toOption.getD #[]
+def isEmpty : Json → Bool
   | .null => true | .arr a => a.isEmpty | .obj o => o.toList.isEmpty | _ => false
 
 /-- Names whose meaning the fragment fixes. A function or a parameter with such a name captures it. -/
@@ -93,7 +93,7 @@ def readPlace (s : Scope) (j : Json) : Read Place := do
     | (x, .ints) => return .param x
     | _ => throw "not a list of integers"
 
-private def plainCall (j : Json) : Read Json := do
+def plainCall (j : Json) : Read Json := do
   unless kind j == "Call" && isEmpty (field j "keywords") do throw "call"
   let #[a] := items j "args" | throw "call"
   return a
@@ -151,10 +151,7 @@ structure Head where
 
 def Head.types (h : Head) : Read (Array Ty) := h.annotations.mapM readTy
 
-/-- The function that the module consists of. -/
-def readHead (ir : Json) : Read Head := do
-  let #[f] := items ir "body" | throw "single-function-required"
-  unless kind ir == "Module" && kind f == "FunctionDef" do throw "single-function-required"
+def readFunction (f : Json) : Read Head := do
   let a := field f "args"
   for (j, k) in [(a, "posonlyargs"), (a, "vararg"), (a, "kwonlyargs"), (a, "kw_defaults"), (a, "kwarg"),
       (a, "defaults"), (f, "decorator_list"), (f, "type_params")] do
@@ -167,7 +164,13 @@ def readHead (ir : Json) : Read Head := do
   if (names.push name).toList.eraseDups.length != names.size + 1 then throw "name-capture: twice the same name"
   return ⟨name, names, args.map (field · "annotation"), (items f "body").toList, field f "returns"⟩
 
-private def isInt (j : Json) : Bool := kind j == "Name" && text j "id" == "int"
+/-- The function that the module consists of. -/
+def readHead (ir : Json) : Read Head := do
+  let #[f] := items ir "body" | throw "single-function-required"
+  unless kind ir == "Module" && kind f == "FunctionDef" do throw "single-function-required"
+  readFunction f
+
+def isInt (j : Json) : Bool := kind j == "Name" && text j "id" == "int"
 
 /-- A straight function on integers and lists. -/
 def readFn (h : Head) : Read Fn := do
@@ -294,6 +297,13 @@ partial def readListBlock (f : String) : List Json → Bind Lists.Block
     | "Assign" =>
       let v := field j "value"
       let ty := field j "_decl_ty"
+      if kind (field j "target") == "Tuple" then
+        -- `i, acc = 0, 0`: constants, so that the order does not matter.
+        let xs := items (field j "target") "elts"
+        let vs := items v "elts"
+        unless kind v == "Tuple" && xs.size == vs.size && isEmpty ty do throw "tuple"
+        let sets ← (xs.zip vs).toList.mapM fun (x, v) => return (← bindSlot f x, ← readNat v)
+        return sets.foldr (fun (x, n) next => .set x (.lit n) next) (← readListBlock f rest)
       if kind v == "List" then
         unless isEmpty ty || isInts ty do throw "type of a local"
         let as ← (items v "elts").toList.mapM readTerm
@@ -322,6 +332,10 @@ partial def readListBlock (f : String) : List Json → Bind Lists.Block
       let i ← bindSlot f (field j "target")
       let body ← readListBlock f (items j "body").toList
       return .loop i src body (← readListBlock f rest)
+    | "While" =>
+      unless isEmpty (field j "orelse") do throw "loop"
+      let c ← readTest (field j "test")
+      return .while c (← readListBlock f (items j "body").toList) (← readListBlock f rest)
     | k => throw s!"statement {k}"
 where
   readTest (j : Json) : Bind Lists.Test := do
@@ -342,7 +356,7 @@ def readProg (h : Head) : Read Lists.Prog := do
 
 /-! ### Lists held in a dict with text keys -/
 
-private def isName (n : String) (j : Json) : Bool := kind j == "Name" && text j "id" == n
+def isName (n : String) (j : Json) : Bool := kind j == "Name" && text j "id" == n
 
 def readShelfTy (j : Json) : Read Shelves.Ty :=
   match readTy j, items (field j "slice") "elts" with
@@ -570,6 +584,7 @@ def Block.text : Block → String
   | .ite c a b rest => s!"if {c.left.text} {c.rel.text} {c.right.text} [ {a.text}] else [ {b.text}]; {rest.text}"
   | .loop i src body rest =>
     s!"for v{i} in {match src with | .range n => s!"range({n.text})" | .items x => s!"v{x}"} [ {body.text}]; {rest.text}"
+  | .while c body rest => s!"while {c.left.text} {c.rel.text} {c.right.text} [ {body.text}]; {rest.text}"
 
 def Prog.refusal (fn : Prog) (c : Certificate) : Option String :=
   if !fn.closed then some "unbound-name-or-end-without-return"
@@ -735,7 +750,7 @@ private def innermost (c : Name) (arity : Nat) (e : Lean.Expr) : Array Lean.Expr
   return found
 
 /-- A tactic that recovers from an error only logs it, and leaves a `sorry`. -/
-private def noError : CoreM Unit := do
+def noError : CoreM Unit := do
   for m in (← get).messages.toList do
     if m.severity == .error then throwError "{← m.data.toString}"
 
@@ -864,6 +879,7 @@ def Block.binds : Block → List Nat × List Nat
   | .new x _ rest | .push x _ rest => (rest.binds.1, rest.binds.2.insert x)
   | .ite _ a b rest => (a.binds.1 ∪ b.binds.1 ∪ rest.binds.1, a.binds.2 ∪ b.binds.2 ∪ rest.binds.2)
   | .loop i _ body rest => ((body.binds.1 ∪ rest.binds.1).insert i, body.binds.2 ∪ rest.binds.2)
+  | .while _ body rest => (body.binds.1 ∪ rest.binds.1, body.binds.2 ∪ rest.binds.2)
 
 /-- The least and the greatest number of `append` to `x`; none if the block makes the list again. -/
 def Block.grows (x : Nat) : Block → Option (Nat × Nat)
@@ -876,13 +892,28 @@ def Block.grows (x : Nat) : Block → Option (Nat × Nat)
     let (c, d) ← no.grows x
     let (m, n) ← rest.grows x
     return (min a c + m, max b d + n)
-  | .loop .. => none
+  | .loop .. | .while .. => none
+
+/-- Does a block change the integer `x` by constants alone, all of the sign of `o`? -/
+def Block.drifts (o : Op) (x : Nat) : Block → Bool
+  | .done | .ret _ => true
+  | .set y e rest => (x != y || (match e with | .bin p (.var z) (.lit _) => z == x && p == o | _ => false)) && rest.drifts o x
+  | .new _ _ rest | .push _ _ rest => rest.drifts o x
+  | .ite _ a b rest => a.drifts o x && b.drifts o x && rest.drifts o x
+  | .loop .. | .while .. => false
 
 def Block.loopList : Block → List (Nat × Block)
   | .done | .ret _ => []
   | .set _ _ rest | .new _ _ rest | .push _ _ rest => rest.loopList
   | .ite _ a b rest => a.loopList ++ b.loopList ++ rest.loopList
   | .loop i _ body rest => (i, body) :: rest.loopList
+  | .while _ _ rest => rest.loopList
+
+def Block.whileList : Block → List (Test × Block)
+  | .done | .ret _ => []
+  | .set _ _ rest | .new _ _ rest | .push _ _ rest | .loop _ _ _ rest => rest.whileList
+  | .ite _ a b rest => a.whileList ++ b.whileList ++ rest.whileList
+  | .while c body rest => (c, body) :: rest.whileList
 
 /-- The types in the state of a loop, in order; is it a list? -/
 private partial def shape (t : Lean.Expr) : List Bool :=
@@ -974,16 +1005,92 @@ def replaceLoop (emitted : Option Lean.Expr) (source : Lean.Expr) (body : Block)
   evalTactic (← `(tactic| ((try list_simp at $now:ident); (try list_simp))))
 
 open Lean.Elab.Tactic in
+/-- As `replaceLoop`, for a `while`. Besides, an integer that only goes up, or down, stays on its side of where it
+was; the test gives the other side. -/
+def replaceWhile (loop source : Lean.Expr) (c : Test) (body : Block) (guess : List Nat) :
+    TacticM Unit := Term.withoutErrToSorry <| withoutRecover <| withMainContext do
+  let #[_, step, _, env, lenv] := source.getAppArgs | throwError "loop"
+  let quoteNat (n : Nat) := Syntax.mkNumLit (toString n)
+  let e := mkIdent `e
+  let l := mkIdent `l
+  let env' ← Term.exprToSyntax env
+  let lenv' ← Term.exprToSyntax lenv
+  let one (c : TSyntax `term) (k : Nat) (isList : Bool) : TacticM (TSyntax `term) := do
+    let k' := quoteNat k
+    if isList then
+      if (body.grows k).isSome then `($l $k' = ($c).toList ∧ ($lenv' $k').length ≤ ($c).toList.length)
+      else `($l $k' = ($c).toList)
+    else if body.drifts .add k then `($e $k' = $c ∧ $env' $k' ≤ $c)
+    else if body.drifts .sub k then `($e $k' = $c ∧ $c ≤ $env' $k')
+    else `($e $k' = $c)
+  let rec parts : TSyntax `term → List (Nat × Bool) → TacticM (TSyntax `term)
+    | _, [] => `(True)
+    | c, [(k, b)] => one c k b
+    | c, (k, b) :: rest => do `($(← one (← `(($c).1)) k b) ∧ $(← parts (← `(($c).2)) rest))
+  let quoteList (ks : List Nat) : TacticM (TSyntax `term) := do
+    let ks : TSyntaxArray `term := (ks.map fun k => ⟨quoteNat k⟩).toArray
+    `(([$ks,*] : List Nat))
+  let slots ← quoteList body.binds.1
+  let lslots ← quoteList body.binds.2
+  let args := loop.getAppArgs
+  let s := args[args.size - 2]!
+  let st := mkIdent `s
+  let type ← inferType s
+  let all ← parts st (guess.zip (shape type))
+  let now := mkIdent `now
+  let test ← Term.exprToSyntax (toExpr c)
+  let close ← `(tactic| (
+    (repeat' apply And.intro) <;> first | rfl | exact trivial | omega | (simp_all; done) | (simp_all; omega)))
+  evalTactic (← `(tactic| (
+    have key := while_same (f := $(← Term.exprToSyntax args[args.size - 1]!)) (s := $(← Term.exprToSyntax s))
+      (e := $env') (l := $lenv') (c := $test) (step := $(← Term.exprToSyntax step))
+      (fun ($st : $(← Term.exprToSyntax type)) ($e : Env) ($l : LEnv) =>
+        (∀ k, k ∉ $slots → $e k = $env' k) ∧ (∀ k, k ∉ $lslots → $l k = $lenv' k) ∧ $all)
+      (by
+        refine ⟨fun _ _ => rfl, fun _ _ => rfl, ?_⟩
+        try list_simp
+        all_goals first | done | $close:tactic)
+      (by
+        intro s e l ⟨same, sameL, now⟩
+        try list_simp at now
+        by_cases side : Test.eval e l $test = some true
+        all_goals try turn_simp at side
+        all_goals try turn_simp
+        all_goals try split_ifs
+        all_goals try turn_simp
+        all_goals first
+          | done
+          | (exact ⟨rfl, rfl⟩)
+          | (refine ⟨_, _, _, rfl, rfl, ?_, fun k hk => ?_, fun k hk => ?_, ?_⟩
+             · try turn_simp
+               all_goals first | done | omega | (simp_all; done) | (simp_all; omega)
+             · try simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hk
+               simp [Env.set_apply, ints, hk, same k]
+             · try simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hk
+               simp [LEnv.set_apply, lists, hk, sameL k]
+             · try list_simp
+               all_goals first | done | $close:tactic)
+          | (exfalso; omega)
+          | (exfalso; simp_all; done)
+          | (exfalso; simp_all; omega))
+    obtain ⟨e, l, ended, ⟨same, sameL, $now⟩, stopped⟩ := key
+    simp only [ended])))
+  noError
+  evalTactic (← `(tactic| generalize $(← Term.exprToSyntax loop) = s at $now:ident ⊢))
+  evalTactic (← `(tactic| ((try list_simp at $now:ident); (try turn_simp at stopped); (try list_simp))))
+
+open Lean.Elab.Tactic in
 /-- The goal is `Prog.value fn [x₀, …] = .ok (body of f)`, simplified. -/
 partial def closeValue (fn : Prog) (fuel : Nat) : TacticM Unit := do
   if (← getUnsolvedGoals).isEmpty then return
   let goal := (← instantiateMVars (← getMainTarget)).consumeMData
-  let known (e : Lean.Expr) := !e.containsConst fun c => c == ``turns || c == ``ForIn.forIn
+  let known (e : Lean.Expr) := !e.containsConst fun c => c == ``turns || c == ``whiles || c == ``ForIn.forIn
   if goal.isFalse || goal.eq?.any fun (_, left, _) => left.isAppOf ``Except.error then
     try evalTactic (← `(tactic| (exfalso; first | omega | (simp_all; done) | (simp_all; omega))))
     catch _ => throwError "an index is not proved to be within its list"
     return
   let sources := innermost ``turns 5 goal
+  let whiles := innermost ``whiles 5 goal
   if fuel = 0 then throwError "too many branches or loops"
   if let some choice := goal.find? fun e =>
       e.isAppOfArity ``ite 5 && !e.hasLooseBVars && known e.getAppArgs[1]! then
@@ -995,7 +1102,7 @@ partial def closeValue (fn : Prog) (fuel : Nat) : TacticM Unit := do
         closeValue fn (fuel - 1)
       setGoals []
     return
-  if sources.isEmpty then
+  if sources.isEmpty && whiles.isEmpty then
     evalTactic (← `(tactic| first | done | rfl | (simp_all; done) | (simp_all; omega)))
     return
   let done ← withMainContext do
@@ -1012,6 +1119,16 @@ partial def closeValue (fn : Prog) (fuel : Nat) : TacticM Unit := do
             let saved ← saveState
             try
               replaceLoop emitted source body kept
+              return true
+            catch _ => saved.restore
+    for source in whiles do
+      for emitted in loops do
+        for (c, body) in fn.body.whileList.eraseDups do
+          unless (source.getAppArgs[0]!.find? (· == toExpr c)).isSome do continue
+          for kept in guesses (shape (← inferType emitted.getAppArgs[emitted.getAppNumArgs - 2]!)) body.binds.1 body.binds.2 do
+            let saved ← saveState
+            try
+              replaceWhile emitted source c body kept
               return true
             catch _ => saved.restore
     return false

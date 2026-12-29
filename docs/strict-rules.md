@@ -66,7 +66,7 @@ relates it to the loop of the emitted `do`. The certificate has mode `value`, no
 neither on what other slots hold nor on the default of `Flow.value`). Refused: a name that some path leaves
 unbound, a path without return, code after the return, `return` in a loop, a loop in a loop, a target that is
 already bound, assigned in the body or read after the loop. Outside of the fragment: `and`/`or`/`not`, chained
-comparisons, `//`, `%`, `while`, `break`, `range` with a start.
+comparisons, `//`, `%`, `break`, `range` with a start.
 
 The proof about the emitted definition is searched at each translation: one normal form for both sides, then
 for each loop a relation between the tuple and the slots, kept by one turn (`loop_same`) and so for every
@@ -77,7 +77,7 @@ variable that is never read: such a function is refused, the IR being no longer 
 
 The parameters are integers and `list[int]`; the function returns an integer or `None`. Besides what `Flow`
 has: `xs = [a, b]` or `xs: list[int] = []` (a list made in the function), `xs.append(e)`, `len(xs)`, `xs[e]`,
-`for x in xs`. A slot is an integer or a list for the whole function. `Prog` is the one syntax, with two meanings:
+`for x in xs`, `while a < b:` (one comparison), `i, acc = 0, 0` (constants). A slot is an integer or a list for the whole function. `Prog` is the one syntax, with two meanings:
 
 - `Prog.value` computes on the contents, in `Except PyException Int`; a list made in the function is a value.
 - `Prog.run` works on the heap, `Prog.act` the same for `None`: a list is a cell.
@@ -101,6 +101,12 @@ list that grows in a loop the least and greatest number of `append` per turn. Un
 raises (`getItemM`), as `Prog.run` does: the theorem holds whether the index is inside or not, and nothing is asked
 of it. Loops in heap mode are refused (`loop-in-heap-mode`): their proof is not written.
 
+**`while`.** Its meaning (`whiles`) counts turns: as many as the distance between the two sides of the test when
+the loop is met (`Test.room`). A test that still holds after them is a failure, as an `IndexError` is, so the `.ok`
+of the theorem says that the loop ends; `whiles_more` says that more turns change nothing. `while_same` relates it to
+the emitted loop: each turn must bring the test nearer to its end. Refused: a loop that may not end, and one whose
+end the search does not find, such as `while i != n`.
+
 **Facts.** `allocation-unobserved` when a list is made: making it succeeds, and nobody looks at memory, at the
 collector or at the frames. The others are those of the other rules.
 
@@ -109,6 +115,7 @@ Proved once, for every accepted certificate:
 - `value_sound`: whatever the aliases between the arguments, the function on the heap ends with the integer or the
   `IndexError` of `Prog.value` on the contents, and every cell that was there holds what it held (`Kept`): the
   lists made in the function leave nothing that the caller can see. `value_sound_from`: no unbound name is read.
+- `keeps_run`: a function that makes no list and appends to none leaves the heap as it was, however it ends.
 - `writes_sound`: a cell of the caller that changes, even if the function raises, is that of a parameter named by a
   write of the certificate.
 - `Prog.refusal_none` (`Task.lean`): the reasons given for a refusal cover `check`.

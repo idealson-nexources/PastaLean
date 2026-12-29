@@ -150,6 +150,9 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   `and`/`or`/`not`, `//` and `%`, loops in heap mode, two names for one list outside of a dict, an index inside its
   list for a reason that needs an invariant, a loop over the keys of a dict, calls between functions (their aliases
   and escapes), and a check of the facts where the function is called.
+- **Split functions** ([docs/split.md](docs/split.md)). `split` finds the pure calls of one function and leaves the rest
+  to an interpreter. Missing: loops, `try` and `d[k] = v` around the regions, a pure loop written in the function itself
+  rather than called, arguments of `append` with effects, an implementation of `Runtime`.
 - **An operation that fails gives a default.** `--heap` raises for an index, a key, `%`, `//`, `/`, `**`,
   `divmod`, a `range` of step 0 and `assert` (`Heap/Items.lean`, `Heap/Checked.lean`; the driver stamps
   `_may_fail` unless the divisor is a constant other than 0). What still goes on in heap mode, with the name of

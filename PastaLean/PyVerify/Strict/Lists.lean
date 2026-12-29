@@ -1,5 +1,6 @@
 import PastaLean.PyVerify.Strict.Flow
 import PastaLean.PyVerify.Twin
+import Init.Internal.Order.While
 
 /-!
 # Strict translation — lists with branches, integer locals and loops
@@ -42,6 +43,7 @@ inductive Block
   | push (xs : Nat) (e : Term) (next : Block)
   | ite (c : Test) (yes no next : Block)
   | loop (i : Nat) (src : Source) (body next : Block)
+  | while (c : Test) (body next : Block)
   deriving Repr, DecidableEq, Inhabited
 
 /-- `unit`: the function returns `None`, at its end. -/
@@ -114,6 +116,44 @@ def turns (step : Env → LEnv → Option (Env × LEnv)) (i : Nat) : List Int �
     | some (e, l) => turns step i rest e l
     | none => none
 
+def Test.eval (e : Env) (l : LEnv) (c : Test) : Option Bool :=
+  if c.left.safe e l ∧ c.right.safe e l then some (decide (c.rel.holds (c.left.eval e l) (c.right.eval e l))) else none
+
+/-- How many turns a `while` on this test is given: the distance that the test leaves when it is met first. -/
+def Rel.room : Rel → Int → Int → Nat
+  | .lt, a, b => (b - a).toNat | .le, a, b => (b - a + 1).toNat
+  | .gt, a, b => (a - b).toNat | .ge, a, b => (a - b + 1).toNat
+  | .eq, _, _ | .ne, _, _ => 0
+
+def Test.room (e : Env) (l : LEnv) (c : Test) : Nat := Rel.room c.rel (c.left.eval e l) (c.right.eval e l)
+
+/-- A `while` of `n` turns at most. `none`: an `IndexError`, or the test still holds after them. What it gives does
+not depend on `n` (`whiles_more`): it is what Python's loop gives. -/
+def whiles (test : Env → LEnv → Option Bool) (step : Env → LEnv → Option (Env × LEnv)) :
+    Nat → Env → LEnv → Option (Env × LEnv)
+  | n, e, l => match test e l, n with
+    | none, _ => none
+    | some false, _ => some (e, l)
+    | some true, 0 => none
+    | some true, n + 1 => match step e l with
+      | some (e, l) => whiles test step n e l
+      | none => none
+
+theorem whiles_more {test : Env → LEnv → Option Bool} {step : Env → LEnv → Option (Env × LEnv)} {n : Nat}
+    {e : Env} {l : LEnv} {v : Env × LEnv} (h : whiles test step n e l = some v) (m : Nat) :
+    whiles test step (n + m) e l = some v := by
+  induction n generalizing e l with
+  | zero =>
+    unfold whiles at h ⊢
+    rcases ht : test e l with _ | _ | _ <;> simp_all
+  | succ n ih =>
+    rw [Nat.add_right_comm]
+    unfold whiles at h ⊢
+    rcases ht : test e l with _ | _ | _ <;> simp_all
+    split at h
+    · exact ih h
+    · simp at h
+
 /-- Runs a block; a loop body has no `ret` (`Block.plain`). `fail` is an `IndexError`, `ret` receives the
 returned value, `next` the slots at the end. -/
 def Block.exec {β : Type} (fail : β) (ret : Int → β) : Block → Env → LEnv → (Env → LEnv → β) → β
@@ -136,7 +176,14 @@ def Block.exec {β : Type} (fail : β) (ret : Int → β) : Block → Env → LE
       | some (e, l) => rest.exec fail ret e l next
       | none => fail
     else fail
+  | .while c body rest, e, l, next =>
+    match whiles (fun e l => c.eval e l) (fun e l => body.exec none (fun _ => none) e l fun e l => some (e, l))
+        (c.room e l) e l with
+    | some (e, l) => rest.exec fail ret e l next
+    | none => fail
 
+/-- Also what stands for a `while` that is not at its end after the turns of `Test.room`: no accepted function
+comes to either. -/
 def indexError : PyException := .Raise "IndexError" "list index out of range"
 
 /-- For a block that does not return: excluded by `Prog.check`. -/
@@ -190,6 +237,25 @@ def turnsRun (step : Env → REnv → HeapM V (Env × REnv)) (i : Nat) : List In
     let s ← step (e.set i j) r
     turnsRun step i rest s.1 s.2
 
+def Test.run (e : Env) (r : REnv) (c : Test) : HeapM V Bool := do
+  let m ← c.left.run e r
+  let n ← c.right.run e r
+  return decide (c.rel.holds m n)
+
+def Test.roomRun (e : Env) (r : REnv) (c : Test) : HeapM V Nat := do
+  let m ← c.left.run e r
+  let n ← c.right.run e r
+  return Rel.room c.rel m n
+
+def whilesRun (test : Env → REnv → HeapM V Bool) (step : Env → REnv → HeapM V (Env × REnv)) :
+    Nat → Env → REnv → HeapM V (Env × REnv)
+  | 0, e, r => do if ← test e r then throw indexError else pure (e, r)
+  | n + 1, e, r => do
+    if ← test e r then
+      let s ← step e r
+      whilesRun test step n s.1 s.2
+    else pure (e, r)
+
 def Block.run {γ : Type} (ret : Int → HeapM V γ) : Block → Env → REnv → (Env → REnv → HeapM V γ) → HeapM V γ
   | .done, e, r, next => next e r
   | .ret a, e, r, _ => a.run e r >>= ret
@@ -211,6 +277,11 @@ def Block.run {γ : Type} (ret : Int → HeapM V γ) : Block → Env → REnv �
   | .loop i src body rest, e, r, next => do
     let js ← src.run e r
     let s ← turnsRun (fun e r => body.run (fun _ => throw indexError) e r fun e r => pure (e, r)) i js e r
+    rest.run ret s.1 s.2 next
+  | .while c body rest, e, r, next => do
+    let n ← c.roomRun e r
+    let s ← whilesRun (fun e r => c.run e r)
+      (fun e r => body.run (fun _ => throw indexError) e r fun e r => pure (e, r)) n e r
     rest.run ret s.1 s.2 next
 
 def argInts (args : List Arg) : Env := fun x => match args[x]? with | some (.int n) => n | _ => 0
@@ -254,7 +325,7 @@ def Ends.join : Ends → Ends → Ends
 through is not changed. -/
 def Block.plain (i : Nat) (src : Source) : Block → Bool
   | .done => true
-  | .ret _ | .loop .. => false
+  | .ret _ | .loop .. | .while .. => false
   | .set x _ rest => x != i && rest.plain i src
   | .new x _ rest | .push x _ rest => x != i && src != .items x && rest.plain i src
   | .ite _ a b rest => a.plain i src && b.plain i src && rest.plain i src
@@ -282,6 +353,12 @@ def Block.ends (arity : Nat) : Block → Known → Ends
       | .goes _ => rest.ends arity k
       | _ => .refused
     else .refused
+  | .while c body rest, k =>
+    if c.left.within k && c.right.within k then
+      match body.ends arity k with
+      | .goes _ => rest.ends arity k
+      | _ => .refused
+    else .refused
 
 def Term.reads : Term → List Nat
   | .lit _ | .var _ => []
@@ -305,20 +382,21 @@ def Block.terms : Block → List Term
   | .ite c a b rest => c.left :: c.right :: (a.terms ++ b.terms ++ rest.terms)
   | .loop _ (.range n) body rest => n :: (body.terms ++ rest.terms)
   | .loop _ (.items xs) body rest => .item xs (.lit 0) :: (body.terms ++ rest.terms)
+  | .while c body rest => c.left :: c.right :: (body.terms ++ rest.terms)
 
 def Block.pushes : Block → List Nat
   | .done | .ret _ => []
   | .set _ _ rest | .new _ _ rest => rest.pushes
   | .push x _ rest => x :: rest.pushes
   | .ite _ a b rest => a.pushes ++ b.pushes ++ rest.pushes
-  | .loop _ _ body rest => body.pushes ++ rest.pushes
+  | .loop _ _ body rest | .while _ body rest => body.pushes ++ rest.pushes
 
 def Block.news : Block → Bool
   | .done | .ret _ => false
   | .set _ _ rest | .push _ _ rest => rest.news
   | .new .. => true
   | .ite _ a b rest => a.news || b.news || rest.news
-  | .loop _ _ body rest => body.news || rest.news
+  | .loop _ _ body rest | .while _ body rest => body.news || rest.news
 
 /-- The loops of a block: does it have one, and one over `range`? -/
 def Block.loops (ranges : Bool) : Block → Bool
@@ -326,7 +404,7 @@ def Block.loops (ranges : Bool) : Block → Bool
   | .set _ _ rest | .push _ _ rest | .new _ _ rest => rest.loops ranges
   | .ite _ a b rest => a.loops ranges || b.loops ranges || rest.loops ranges
   | .loop _ (.range _) _ _ => true
-  | .loop _ (.items _) body rest => !ranges || body.loops ranges || rest.loops ranges
+  | .loop _ (.items _) body rest | .while _ body rest => !ranges || body.loops ranges || rest.loops ranges
 
 def Prog.arity (fn : Prog) : Nat := fn.params.length
 
@@ -353,7 +431,7 @@ def Block.returns : Block → Bool
   | .ret _ => true
   | .set _ _ rest | .push _ _ rest | .new _ _ rest => rest.returns
   | .ite _ a b rest => a.returns || b.returns || rest.returns
-  | .loop _ _ body rest => body.returns || rest.returns
+  | .loop _ _ body rest | .while _ body rest => body.returns || rest.returns
 
 /-- Every path ends as the type says, and no parameter is a list of lists. -/
 def Prog.closed (fn : Prog) : Bool :=
@@ -569,6 +647,39 @@ theorem ends_mono (b : Block) {k after : Known} (h : b.ends n k = .goes after) :
       · exact ir h
       · simp at h
     · simp at h
+  | «while» c body rest _ ir =>
+    simp only [Block.ends] at h
+    split at h
+    · split at h
+      · exact ir h
+      · simp at h
+    · simp at h
+
+theorem test_run (h : Agree n H K k e e' l r) (c : Test) (ha : c.left.within k = true) (hb : c.right.within k = true) :
+    runFrom (c.run e' r) K = (match c.eval e l with | some b => .ok b | none => .error indexError, K) := by
+  have ia := term_run h c.left ha
+  have ib := term_run h c.right hb
+  simp only [Test.run, Test.eval]
+  split at ia
+  · rw [runFrom_bind ia]
+    split at ib
+    · rw [runFrom_bind ib]; simp_all [runFrom_pure]
+    · rw [runFrom_error ib]; simp_all
+  · rw [runFrom_error ia]; simp_all
+
+/-- The count of the turns; it fails where the test does. -/
+theorem room_run (h : Agree n H K k e e' l r) (c : Test) (ha : c.left.within k = true) (hb : c.right.within k = true) :
+    runFrom (c.roomRun e' r) K =
+      (match c.eval e l with | some _ => .ok (c.room e l) | none => .error indexError, K) := by
+  have ia := term_run h c.left ha
+  have ib := term_run h c.right hb
+  simp only [Test.roomRun, Test.eval, Test.room]
+  split at ia
+  · rw [runFrom_bind ia]
+    split at ib
+    · rw [runFrom_bind ib]; simp_all [runFrom_pure]
+    · rw [runFrom_error ib]; simp_all
+  · rw [runFrom_error ia]; simp_all
 
 /-- The outcome of a block on the contents and the one on the heap are related as soon as its three ways to
 end are: an index outside of its list, a return, and the end of the block. -/
@@ -733,6 +844,89 @@ theorem exec_run {β γ : Type} {P : β → Except PyException γ × Heap V → 
       cases ht : turns (fun e l => body.exec none (fun _ => none) e l fun e l => some (e, l)) i js e l with
       | none => exact False.elim
       | some v => exact fun a => ir hf hr a own.2 ok hn
+  | «while» c body rest ib ir =>
+    simp only [Block.ends] at ok hn
+    split at ok
+    on_goal 2 => exact absurd rfl ok
+    next hc =>
+    simp only [hc, ↓reduceIte] at hn
+    simp only [Bool.and_eq_true] at hc
+    simp only [Block.pushes, List.all_append, Bool.and_eq_true] at own
+    cases hb : body.ends n k with
+    | refused | returned => simp [hb] at ok
+    | goes after =>
+    simp only [hb] at ok hn
+    have hs := room_run h c hc.1 hc.2
+    simp only [Block.exec, Block.run]
+    cases hT : c.eval e l with
+    | none =>
+      rw [hT] at hs
+      have stop : ∀ step n, whiles (fun e l => c.eval e l) step n e l = none := fun step n => by
+        unfold whiles; simp only [hT]
+      rw [runFrom_error hs, stop]
+      exact hf _ h.kept
+    | some b =>
+    rw [hT] at hs
+    rw [runFrom_bind hs]
+    clear hT hs
+    generalize c.room e l = m
+    let R : Option (Env × LEnv) → Except PyException (Env × REnv) × Heap V → Prop := fun
+      | none, (.error x, K) => x = indexError ∧ Kept H K
+      | some (e, l), (.ok (e', r), K) => Agree n H K k e e' l r
+      | _, _ => False
+    have key : ∀ K e e' l r, Agree n H K k e e' l r →
+        R (whiles (fun e l => c.eval e l) (fun e l => body.exec none (fun _ => none) e l fun e l => some (e, l)) m e l)
+          (runFrom (whilesRun (fun e r => c.run e r)
+            (fun e r => body.run (fun _ => throw indexError) e r fun e r => Pure.pure (e, r)) m e' r) K) := by
+      clear hn ok
+      induction m with
+      | zero =>
+        intro K e e' l r h
+        have ht := test_run h c hc.1 hc.2
+        unfold whiles
+        simp only [whilesRun]
+        rcases hT : c.eval e l with _ | _ | _ <;> rw [hT] at ht
+        · rw [runFrom_error ht]; exact ⟨rfl, h.kept⟩
+        · rw [runFrom_bind ht]; exact h
+        · rw [runFrom_bind ht]; exact ⟨rfl, h.kept⟩
+      | succ m im =>
+        intro K e e' l r h
+        have ht := test_run h c hc.1 hc.2
+        unfold whiles
+        simp only [whilesRun]
+        rcases hT : c.eval e l with _ | _ | _ <;> rw [hT] at ht
+        · rw [runFrom_error ht]; exact ⟨rfl, h.kept⟩
+        · rw [runFrom_bind ht]; exact h
+        · rw [runFrom_bind ht]
+          have one := ib (P := R) (fail := none) (ret := fun _ => none) (ret' := fun _ => throw indexError)
+            (next := fun e l => some (e, l)) (next' := fun e r => Pure.pure (e, r)) (fun _ h => ⟨rfl, h⟩)
+            (fun _ _ h => ⟨rfl, h⟩) h own.1 (by simp [hb]) fun after' ha K e e' l r hu =>
+              hu.weaken (ends_mono body ha).1 (ends_mono body ha).2
+          simp only [↓reduceIte]
+          revert one
+          generalize body.exec none (fun _ => none) e l (fun e l => some (e, l)) = o
+          rcases ho : runFrom (body.run (fun _ => throw indexError) e' r fun e r => Pure.pure (e, r)) K
+            with ⟨x | ⟨u, w⟩, L⟩
+          · rw [runFrom_error ho]
+            cases o with
+            | none => exact id
+            | some v => exact False.elim
+          · rw [runFrom_bind ho]
+            cases o with
+            | none => exact False.elim
+            | some v => exact im L v.1 u v.2 w
+    have key := key K e e' l r h
+    revert key
+    rcases ho : runFrom (whilesRun (fun e r => c.run e r)
+      (fun e r => body.run (fun _ => throw indexError) e r fun e r => Pure.pure (e, r)) m e' r) K with ⟨x | ⟨u, w⟩, L⟩
+    · rw [runFrom_error ho]
+      cases whiles (fun e l => c.eval e l) (fun e l => body.exec none (fun _ => none) e l fun e l => some (e, l)) m e l with
+      | none => rintro ⟨rfl, kept⟩; exact hf _ kept
+      | some v => exact False.elim
+    · rw [runFrom_bind ho]
+      cases whiles (fun e l => c.eval e l) (fun e l => body.exec none (fun _ => none) e l fun e l => some (e, l)) m e l with
+      | none => exact False.elim
+      | some v => exact fun a => ir hf hr a own.2 ok hn
 
 /-! ### Value mode -/
 
@@ -812,6 +1006,12 @@ theorem keeps_source (e : Env) (r : REnv) (s : Source) : Keeps (s.run e r : Heap
   | range a => exact (keeps_term e r a).bind fun _ => keeps_pure _
   | items xs => exact keeps_read _
 
+theorem keeps_test (e : Env) (r : REnv) (c : Test) : Keeps (c.run e r : HeapM V _) :=
+  (keeps_term e r _).bind fun _ => (keeps_term e r _).bind fun _ => keeps_pure _
+
+theorem keeps_room (e : Env) (r : REnv) (c : Test) : Keeps (c.roomRun e r : HeapM V _) :=
+  (keeps_term e r _).bind fun _ => (keeps_term e r _).bind fun _ => keeps_pure _
+
 /-- A step that keeps the heap, then the others. -/
 theorem keeps_then {α β : Type} {P : Except PyException β × Heap V → Prop} {m : HeapM V α} (hm : Keeps m)
     {f : α → HeapM V β} (stop : ∀ x, P (.error x, K)) (go : ∀ a, P (runFrom (f a) K)) :
@@ -820,6 +1020,50 @@ theorem keeps_then {α β : Type} {P : Except PyException β × Heap V → Prop}
   rcases e : runFrom m K with ⟨x | a, L⟩ <;> rw [e] at h <;> subst h
   · rw [runFrom_error e]; exact stop x
   · rw [runFrom_bind e]; exact go a
+
+/-- A block that makes no list and appends to none leaves the heap as it was, however it ends. -/
+theorem keeps_run (b : Block) (hp : b.pushes = []) (hw : b.news = false) {γ : Type} {ret : Int → HeapM V γ}
+    (hr : ∀ v, Keeps (ret v)) (e : Env) (r : REnv) {next : Env → REnv → HeapM V γ} (hn : ∀ e r, Keeps (next e r)) :
+    Keeps (b.run ret e r next) := by
+  induction b generalizing γ e r with
+  | done => exact hn e r
+  | ret a => exact (keeps_term e r a).bind hr
+  | set x a rest ih => exact (keeps_term e r a).bind fun _ => ih hp hw hr _ _ hn
+  | new x as rest _ => simp [Block.news] at hw
+  | push x a rest _ => simp [Block.pushes] at hp
+  | ite c yes no rest iy ino ir =>
+    simp only [Block.pushes, Block.news, List.append_eq_nil_iff, Bool.or_eq_false_iff] at hp hw
+    refine (keeps_term e r _).bind fun _ => (keeps_term e r _).bind fun _ => ?_
+    split
+    · exact iy hp.1.1 hw.1.1 hr _ _ fun _ _ => ir hp.2 hw.2 hr _ _ hn
+    · exact ino hp.1.2 hw.1.2 hr _ _ fun _ _ => ir hp.2 hw.2 hr _ _ hn
+  | loop i src body rest ib ir =>
+    simp only [Block.pushes, Block.news, List.append_eq_nil_iff, Bool.or_eq_false_iff] at hp hw
+    have turns : ∀ js e r, Keeps (turnsRun (fun e r => body.run (fun _ => throw indexError) e r fun e r =>
+        Pure.pure (e, r)) i js e r : HeapM V _) := by
+      intro js
+      induction js with
+      | nil => exact fun _ _ => keeps_pure _
+      | cons j js ij =>
+        exact fun e r => (ib hp.1 hw.1 (fun _ => keeps_throw _) _ _ fun _ _ => keeps_pure _).bind fun _ => ij _ _
+    exact (keeps_source e r src).bind fun _ => (turns _ _ _).bind fun _ => ir hp.2 hw.2 hr _ _ hn
+  | «while» c body rest ib ir =>
+    simp only [Block.pushes, Block.news, List.append_eq_nil_iff, Bool.or_eq_false_iff] at hp hw
+    have turns : ∀ m e r, Keeps (whilesRun (fun e r => c.run e r) (fun e r => body.run (fun _ => throw indexError)
+        e r fun e r => Pure.pure (e, r)) m e r : HeapM V _) := by
+      intro m
+      induction m with
+      | zero =>
+        intro e r
+        refine (keeps_test e r c).bind fun b => ?_
+        cases b <;> [exact keeps_pure _; exact keeps_throw _]
+      | succ m im =>
+        intro e r
+        refine (keeps_test e r c).bind fun b => ?_
+        cases b
+        · exact keeps_pure _
+        · exact (ib hp.1 hw.1 (fun _ => keeps_throw _) _ _ fun _ _ => keeps_pure _).bind fun _ => im _ _
+    exact (keeps_room e r c).bind fun _ => (turns _ _ _).bind fun _ => ir hp.2 hw.2 hr _ _ hn
 
 /-- What the turns of a loop leave. -/
 def TurnsEnd (n : Nat) (w : List Nat) (r₀ : REnv) (H : Heap V) (k : Known) :
@@ -938,6 +1182,48 @@ theorem run_framed {γ : Type} {w : List Nat} {r₀ : REnv} {ret : Int → HeapM
       i js e r) K with ⟨x | ⟨u, v⟩, L⟩
     · rw [runFrom_error ho]; exact hf x L
     · rw [runFrom_bind ho]; exact fun h => ir hf hr h.1 h.2 hw.2 ok hn
+  | «while» c body rest ib ir =>
+    simp only [Block.ends] at ok hn
+    split at ok
+    on_goal 2 => exact absurd rfl ok
+    next hc =>
+    simp only [hc, ↓reduceIte] at hn
+    simp only [Block.pushes, List.append_subset] at hw
+    cases hb : body.ends n k with
+    | refused | returned => simp [hb] at ok
+    | goes after =>
+    simp only [hb] at ok hn
+    refine keeps_then (keeps_room e r c) (hf · K hk) fun m => ?_
+    have key : ∀ K e r, Framed n w r₀ H K → Mine n r₀ H k r →
+        TurnsEnd n w r₀ H k (runFrom (whilesRun (fun e r => c.run e r) (fun e r =>
+          body.run (fun _ => throw indexError) e r fun e r => Pure.pure (e, r)) m e r) K) := by
+      clear hn ok hk hm hr hf
+      induction m with
+      | zero =>
+        intro K e r hk hm
+        simp only [whilesRun]
+        exact keeps_then (P := TurnsEnd n w r₀ H k) (keeps_test e r c) (fun _ => hk) fun
+          | false => ⟨hk, hm⟩ | true => hk
+      | succ m im =>
+        intro K e r hk hm
+        simp only [whilesRun]
+        refine keeps_then (P := TurnsEnd n w r₀ H k) (keeps_test e r c) (fun _ => hk) fun
+          | false => ⟨hk, hm⟩ | true => ?_
+        have one := ib (P := TurnsEnd n w r₀ H k) (ret := fun _ => throw indexError)
+          (next := fun e r => Pure.pure (e, r)) (fun _ _ h => h) (fun _ _ h => h) (e := e) (k := k) hk hm hw.1
+          (by simp [hb]) fun after' ha K e r hk hm => ⟨hk, hm.1, fun x hx => hm.2 x ((ends_mono body ha).2 hx)⟩
+        simp only [↓reduceIte]
+        revert one
+        rcases ho : runFrom (body.run (fun _ => throw indexError) e r fun e r => Pure.pure (e, r)) K
+          with ⟨x | ⟨u, v⟩, L⟩
+        · rw [runFrom_error ho]; exact id
+        · rw [runFrom_bind ho]; exact fun h => im L u v h.1 h.2
+    have key := key K e r hk hm
+    revert key
+    rcases ho : runFrom (whilesRun (fun e r => c.run e r) (fun e r =>
+      body.run (fun _ => throw indexError) e r fun e r => Pure.pure (e, r)) m e r) K with ⟨x | ⟨u, v⟩, L⟩
+    · rw [runFrom_error ho]; exact hf x L
+    · rw [runFrom_bind ho]; exact fun h => ir hf hr h.1 h.2 hw.2 ok hn
 
 /-- Effects are complete: a cell of the caller that changes, even in a function that raises, is the one of
 a parameter that the certificate says is written. -/
@@ -996,6 +1282,42 @@ theorem loop_same {σ : Type} (R : Nat → σ → Env → LEnv → Prop) {items 
     rw [List.forIn_cons, hf]
     exact hR
 
+/-- The same for a `while`: each turn of the emitted loop is one of the source, and brings the test nearer to its
+end. Where the loop stops the test no longer holds. -/
+theorem while_same {σ : Type} (R : σ → Env → LEnv → Prop) {s : σ} {e : Env} {l : LEnv} (c : Test)
+    {step : Env → LEnv → Option (Env × LEnv)} {f : Unit → σ → Id (ForInStep σ)} (start : R s e l)
+    (turn : ∀ s e l, R s e l → (c.eval e l = some false ∧ f () s = .done s) ∨
+      ∃ s' e' l', c.eval e l = some true ∧ step e l = some (e', l') ∧ f () s = .yield s' ∧
+        c.room e' l' < c.room e l ∧ R s' e' l') :
+    ∃ e' l', whiles (fun e l => c.eval e l) step (c.room e l) e l = some (e', l') ∧
+      R (forIn (m := Id) Lean.Loop.mk s f) e' l' ∧ c.eval e' l' = some false := by
+  suffices ∀ n s e l, c.room e l ≤ n → R s e l → ∃ e' l', whiles (fun e l => c.eval e l) step n e l = some (e', l') ∧
+      R (forIn (m := Id) Lean.Loop.mk s f) e' l' ∧ c.eval e' l' = some false from this _ s e l (Nat.le_refl _) start
+  intro n
+  induction n with
+  | zero =>
+    intro s e l hn h
+    have unroll := Lean.Loop.forIn_eq_of_monadTail (m := Id) (l := Lean.Loop.mk) (b := s) (f := f)
+    rcases turn s e l h with ⟨ht, hf⟩ | ⟨s', e', l', -, -, -, hr, -⟩
+    · rw [hf] at unroll
+      refine ⟨e, l, by unfold whiles; simp only [ht], ?_, ht⟩
+      change R (Lean.Loop.forIn Lean.Loop.mk s f) e l
+      rw [unroll]; exact h
+    · omega
+  | succ n ih =>
+    intro s e l hn h
+    have unroll := Lean.Loop.forIn_eq_of_monadTail (m := Id) (l := Lean.Loop.mk) (b := s) (f := f)
+    rcases turn s e l h with ⟨ht, hf⟩ | ⟨s', e', l', ht, hs, hf, hr, h'⟩
+    · rw [hf] at unroll
+      refine ⟨e, l, by unfold whiles; simp only [ht], ?_, ht⟩
+      change R (Lean.Loop.forIn Lean.Loop.mk s f) e l
+      rw [unroll]; exact h
+    · rw [hf] at unroll
+      obtain ⟨u, v, hw, hR, ht'⟩ := ih s' e' l' (by omega) h'
+      refine ⟨u, v, by unfold whiles; simp only [ht, hs, hw], ?_, ht'⟩
+      change R (Lean.Loop.forIn Lean.Loop.mk s f) u v
+      rw [unroll]; exact hR
+
 theorem counted_get {n : Int} {t : Nat} {j : Int} (h : (counted n)[t]? = some j) : j = t ∧ (t : Int) < n := by
   simp only [counted, List.getElem?_map, Option.map_eq_some_iff, List.getElem?_eq_some_iff] at h
   obtain ⟨a, ⟨ha, hb⟩, rfl⟩ := h
@@ -1038,6 +1360,12 @@ macro "list_simp" at_:(Lean.Parser.Tactic.location)? : tactic => `(tactic| simp 
   counted_length, default_toList, Int.default_eq_zero, List.length_append, List.length_cons, List.length_nil,
   List.mem_cons, List.not_mem_nil, or_false, or_self, not_false_eq_true, not_true_eq_false, true_or, or_true,
   true_and, and_true, and_self, *] $[$at_]?)
+
+/-- The same for one turn of a `while`, whose test is looked at. -/
+macro "turn_simp" at_:(Lean.Parser.Tactic.location)? : tactic => `(tactic|
+  (try simp only [Test.eval, Test.room, Rel.room] $[$at_]?) <;> (try list_simp $[$at_]?) <;>
+  (try simp only [decide_true, decide_false, reduceCtorEq, Option.some.injEq, Bool.true_eq_false, Bool.false_eq_true,
+    false_and, and_false, false_or, or_false, true_and, exists_false, *] $[$at_]?))
 
 /-- The same for a definition on the heap and `Prog.run` or `Prog.act`. -/
 macro "heap_simp" : tactic => `(tactic| simp only [Prog.run, Prog.act, Block.run, Term.run, runs, argInts, argRefs,

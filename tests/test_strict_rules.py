@@ -107,6 +107,23 @@ FLOW = [
 
 #: Functions with lists besides: (mode, source, changes of the emitted Lean to refuse).
 LISTS = [
+    ("value", """def ranked(xs: list[int]) -> int:
+    i, acc = 0, 0
+    while i < len(xs):
+        acc += (i + 1) * xs[i]
+        i += 1
+    return acc
+""", [("(i +ₚ (1 : Int)) *ₚ", "i *ₚ"), ("i < PastaLean", "i ≤ PastaLean"), ("i := i +ₚ (1", "i := i +ₚ (2"),
+      ("i : Int := (0", "i : Int := (1")]),
+    ("value", """def backwards(xs: list[int], k: int) -> int:
+    i = len(xs) - 1
+    n = 0
+    while i >= 0:
+        if xs[i] > k:
+            n += 1
+        i -= 1
+    return n + i
+""", [("i ≥ (0", "i > (0"), ("n +ₚ (1", "n +ₚ (2"), ("-ₚ (1 : Int)\n      let", "-ₚ (2 : Int)\n      let")]),
     ("value", """def local(x: int) -> int:
     xs = [x]
     xs.append(x + 1)
@@ -219,6 +236,13 @@ LISTS = [
 
 #: Lists refused, with the reason of the decision and a part of its detail or of the backend's answer.
 KEPT_OUT = [
+    # A `while` that never ends, one whose end is not proved, and an index that its test does not keep inside.
+    ("def f(n: int) -> int:\n    while n > 0:\n        n += 1\n    return n\n",
+     "certificate-refused", "is not proved to be the one"),
+    ("def f(n: int) -> int:\n    i = 0\n    while i != n:\n        i += 1\n    return i\n",
+     "certificate-refused", "is not proved to be the one"),
+    ("def f(xs: list[int]) -> int:\n    i = 0\n    while i <= len(xs):\n        i += xs[i]\n    return i\n",
+     "certificate-refused", "is not proved to be the one"),
     # An index that may be outside: an `IndexError` that the emitted total index would hide.
     ("def f(n: int) -> int:\n    xs = [n]\n    return xs[1]\n", "certificate-refused", "an index is not proved"),
     ("def f(n: int) -> int:\n    xs = [n]\n    return xs[n]\n", "certificate-refused", "an index is not proved"),
@@ -295,7 +319,8 @@ OUTSIDE = [
     "def f(n: int) -> int:\n    f = n\n    return f\n",
     "def f(n: int) -> int:\n    for f in range(n):\n        n = 1\n    return n\n",
     "def f(n: int) -> int:\n    for i in range(1, n):\n        n = 1\n    return n\n",
-    "def f(n: int) -> int:\n    while n > 0:\n        n = n - 1\n    return n\n",
+    "def f(n: int) -> int:\n    while n > 0:\n        n = n - 1\n    else:\n        n = 2\n    return n\n",
+    "def f(n: int) -> int:\n    while n:\n        n = n - 1\n    return n\n",
     "def f(n: int) -> int:\n    for i in range(n):\n        n = 1\n    else:\n        n = 2\n    return n\n",
     "def f(n: int) -> int:\n    for i in range(n):\n        break\n    return n\n",
     "def f(n: int) -> int:\n    if 0 < n < 3:\n        n = 1\n    return n\n",
