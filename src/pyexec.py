@@ -49,6 +49,7 @@ def run_python(source: str, *, stdin: str = "", timeout: float | None = 60.0,
                 stderr=f"program timed out after {timeout}s",
                 returncode=-1,
                 timed_out=True,
+                memory_cap=None,
             )
         return RunResult(
             ok=proc.returncode == 0,
@@ -56,6 +57,7 @@ def run_python(source: str, *, stdin: str = "", timeout: float | None = 60.0,
             # The temp path leaks into tracebacks and means nothing to the caller.
             stderr=proc.stderr.replace(str(script), "<program>"),
             returncode=proc.returncode,
+            memory_cap=None,
         )
     finally:
         script.unlink(missing_ok=True)

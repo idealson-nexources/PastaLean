@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..paths import REPO_ROOT, lake_executable
-from ..refute.limits import apply_memory_cap
+from ..refute.limits import apply_memory_cap, memory_cap
 
 # `file.lean:12:4: error: unknown identifier 'foo'`, or with Lean's diagnostic code:
 # `file.lean:12:4: error(lean.unknownIdentifier): Unknown identifier 'foo'`
@@ -57,6 +57,8 @@ class CheckResult:
     stdout: str = ""
     stderr: str = ""
     diagnostics: list[Diagnostic] = field(default_factory=list)
+    #: The limit on the address space that held, in bytes; None: no limit.
+    memory_cap: int | None = field(default_factory=memory_cap)
 
     @property
     def errors(self) -> list[Diagnostic]:
@@ -74,6 +76,8 @@ class RunResult:
     stderr: str = ""
     returncode: int = 0
     timed_out: bool = False
+    #: As in `CheckResult`.
+    memory_cap: int | None = field(default_factory=memory_cap)
 
 
 def parse_diagnostics(output: str) -> list[Diagnostic]:

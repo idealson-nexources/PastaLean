@@ -20,6 +20,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .limits import memory_cap
+
 __all__ = ["refute_stdin", "StdinReport", "StdinFinding"]
 
 HARNESS = Path(__file__).with_name("stdin_harness.py")
@@ -86,6 +88,7 @@ class StdinReport:
     error: str | None = None
     shapes: dict = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    memory_cap: int | None = field(default_factory=memory_cap)
 
     @property
     def found(self) -> bool:

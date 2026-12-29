@@ -508,7 +508,7 @@ def cmd_refute(args) -> int:
         return 2
     if args.json:
         import dataclasses
-        print(json.dumps({"error": report.error,
+        print(json.dumps({"error": report.error, "memory_cap": report.memory_cap,
                           "obligations": [dataclasses.asdict(o) for o in report.obligations]}, indent=2))
     else:
         if report.error:

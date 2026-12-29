@@ -379,7 +379,8 @@ def build_server():
             rep = refute_stdin(text, session=_STATE.session(), against=against, examples=stdin_examples,
                                seed=seed, negative=negative)
             return {"ok": rep.error is None, "error": rep.error, "found": rep.found, "stdin": True,
-                    "tested": rep.tested, "rejected": rep.rejected, "notes": rep.notes, "seed": seed,
+                    "tested": rep.tested, "rejected": rep.rejected, "notes": rep.notes,
+                    "memory_cap": rep.memory_cap, "seed": seed,
                     "findings": [{"verdict": f.verdict, "explanation": EXPLAIN.get(f.verdict, ""),
                                   "note": f.note, "input": f.input,
                                   "worlds": {w: o.show() for w, o in f.worlds.items()}}
@@ -407,6 +408,7 @@ def build_server():
                 entry["error"] = o.error
             out.append(entry)
         return {"ok": report.error is None, "error": report.error, "found": report.found,
+                "memory_cap": report.memory_cap,
                 "obligations": out, "seed": seed}
 
     @server.tool()

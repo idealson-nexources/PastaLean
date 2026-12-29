@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import obligations as O
+from .limits import memory_cap
 from .pylit import py_repr
 
 # witnesses travel as JSON text: an exact big integer (`fib(100000)`) must not hit the 4300-digit limit
@@ -167,6 +168,8 @@ class RefuteReport:
     obligations: list[ObligationReport]
     lean_code: str | None = None
     error: str | None = None
+    #: The limit on the address space of the searches, in bytes; None: no limit holds.
+    memory_cap: int | None = field(default_factory=memory_cap)
 
     @property
     def found(self) -> bool:

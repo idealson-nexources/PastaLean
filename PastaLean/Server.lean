@@ -249,13 +249,14 @@ def runSingleTask (payload : String) (defaultTarget : String) (ctx : Core.Contex
 /-- `#pastalean_serve`: answer the tasks that come on the standard input, in the environment of this file.
 The modules are then imported once. (`lean --run py2lean.lean` imports them for itself and a second time
 for the tasks: the second copy cannot be mapped at the same addresses and is held in memory.)
-While a command runs, Lean gives it an empty input and keeps its output for a message: the streams of the
-process are opened by their names. -/
+While a command runs, Lean gives it an empty input and keeps its output for a message, in its own thread. Another thread
+has the streams of the process. (Opened by their names, `/dev/stdout` must be opened to append, not to empty a file that
+is there, and macOS refuses that for a pipe.) -/
 elab "#pastalean_serve" : command => do
   let ctx : Core.Context := { fileName := "<py2lean>", fileMap := default }
-  let stdin ← IO.FS.Handle.mk "/dev/stdin" .read
-  let stdout ← IO.FS.Handle.mk "/dev/stdout" .append
-  let code ← runServerLoop (.ofHandle stdin) (.ofHandle stdout) ctx (← getEnv)
+  let env ← getEnv
+  let served ← IO.asTask (prio := .dedicated) do runServerLoop (← IO.getStdin) (← IO.getStdout) ctx env
+  let code ← IO.ofExcept served.get
   if code != 0 then throwError "the server ended with status {code}"
 
 end PastaLean.Server
