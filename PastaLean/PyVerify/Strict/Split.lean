@@ -38,11 +38,15 @@ def _root_.PastaLean.Split.Rel.holds : PastaLean.Split.Rel → Int → Int → B
 inductive Atom | var (x : Nat) | lit (n : Int)
   deriving Repr, DecidableEq, Inhabited
 
+mutual
 /-- In the order in which Python evaluates. -/
 inductive Exp
-  | atom (a : Atom) | call (f : Nat) (args : List Atom) | attr (e : Exp) (name : String)
+  | atom (a : Atom) | call (f : Nat) (args : Args) | attr (e : Exp) (name : String)
   | item (e : Exp) (k : String) | len (e : Exp) | bin (o : PastaLean.Split.Op) (a b : Exp) | same (a b : Exp)
   deriving Repr, DecidableEq, Inhabited
+inductive Args | nil | cons (a : Exp) (rest : Args)
+  deriving Repr, DecidableEq, Inhabited
+end
 
 inductive Test | rel (r : PastaLean.Split.Rel) (a b : Exp) | same (a b : Exp) | not (t : Test)
   deriving Repr, DecidableEq, Inhabited
@@ -78,44 +82,63 @@ def Slots.set (s : Slots V) (x : Nat) (v : V) : Slots V := fun y => if y = x the
 
 def Atom.get (rt : Runtime m V) (s : Slots V) : Atom → V | .var x => s x | .lit n => rt.int n
 
-variable (rt : Runtime m V) (callee : Nat → List V → m V)
+-- `names`: the pure functions; `callee`: what a call of one of them does, with the object that its name gave.
+variable (rt : Runtime m V) (names : List String) (callee : Nat → V → List V → m V)
 
+mutual
+/-- The name of a function is looked up before its arguments are evaluated, and what it gave then is called. -/
 def Exp.run (s : Slots V) : Exp → m V
   | .atom a => pure (a.get rt s)
-  | .call f args => callee f (args.map (·.get rt s))
+  | .call f args => do
+    let g ← rt.load (names[f]?.getD "")
+    callee f g (← args.run s)
   | .attr e name => do rt.attr (← e.run s) name
   | .item e k => do rt.item (← e.run s) k
-  | .len e => do rt.len (← e.run s)
+  | .len e => do
+    let g ← rt.load "len"
+    rt.call g [← e.run s]
   | .bin o a b => do rt.bin o (← a.run s) (← b.run s)
   | .same a b => do return rt.bool (← rt.same (← a.run s) (← b.run s))
+def Args.run (s : Slots V) : Args → m (List V)
+  | .nil => pure []
+  | .cons a rest => do
+    let v ← a.run s
+    return v :: (← rest.run s)
+end
 
 def Test.run (s : Slots V) : Test → m Bool
-  | .rel r a b => do rt.rel r (← a.run rt callee s) (← b.run rt callee s)
-  | .same a b => do rt.same (← a.run rt callee s) (← b.run rt callee s)
+  | .rel r a b => do rt.rel r (← a.run rt names callee s) (← b.run rt names callee s)
+  | .same a b => do rt.same (← a.run rt names callee s) (← b.run rt names callee s)
   | .not t => do return !(← t.run s)
 
-def Block.run : Block → Slots V → (Slots V → m V) → m V
+/-- `fr`: the frame, that holds the locals. -/
+def Block.run (fr : V) : Block → Slots V → (Slots V → m V) → m V
   | .done, s, next => next s
-  | .ret e, s, _ => e.run rt callee s
-  | .pair a b, s, _ => do return rt.pair (← a.run rt callee s) (← b.run rt callee s)
-  | .set x e rest, s, next => do rest.run (s.set x (← e.run rt callee s)) next
+  | .ret e, s, _ => e.run rt names callee s
+  | .pair a b, s, _ => do return rt.pair (← a.run rt names callee s) (← b.run rt names callee s)
+  | .set x e rest, s, next => do
+    let v ← e.run rt names callee s
+    rt.put fr x v
+    rest.run fr (s.set x v) next
   | .act e rest, s, next => do
-    let _ ← e.run rt callee s
-    rest.run s next
+    let _ ← e.run rt names callee s
+    rest.run fr s next
   | .append e a rest, s, next => do
-    rt.append (← e.run rt callee s) (a.get rt s)
-    rest.run s next
+    rt.append (← e.run rt names callee s) (a.get rt s)
+    rest.run fr s next
   | .ite c yes no rest, s, next => do
-    if ← c.run rt callee s then yes.run s fun s => rest.run s next else no.run s fun s => rest.run s next
+    if ← c.run rt names callee s then yes.run fr s fun s => rest.run fr s next
+    else no.run fr s fun s => rest.run fr s next
 
 def Prog.run (p : Prog) (args : List V) : m V :=
-  p.body.run rt callee (fun x => args[x]?.getD rt.unit) fun _ => pure rt.unit
+  rt.frame args fun fr =>
+    p.body.run rt (p.callees.map (·.name)) callee fr (fun x => args[x]?.getD rt.unit) fun _ => pure rt.unit
 
 /-- The split function; `codes` are the pure regions, in the order of `p.callees`. -/
 def Prog.split (p : Prog) (codes : List (List Given → Int)) (args : List V) : m V := do
   if ← rt.quiet then
-    p.run rt (fun k args => match p.callees[k]? with
-      | some c => rt.region c.name c.uses c.kinds (codes[k]?.getD fun _ => 0) args
+    p.run rt (fun k f args => match p.callees[k]? with
+      | some c => rt.region f c.name c.uses c.kinds (codes[k]?.getD fun _ => 0) args
       | none => pure rt.unit) args
   else rt.whole args
 end
@@ -155,16 +178,19 @@ structure World (S : Type) where
 abbrev M (X S : Type) := EStateM X (World S)
 
 /-- What the known laws do not say, on exceptions `X`, is any function of the world: it may change the shared
-cells, bind a name again, begin to trace, raise. -/
+cells, bind a name again, begin to trace, raise. `frame` and `put` may too: they let objects go. -/
 structure Host (X S : Type) where
   raised : PyException → X
   quiet : World S → Bool
+  load : String → M X S Value
+  kept : String → Value → World S → Bool
   still : String → World S → Bool
+  frame : List Value → (Value → M X S Value) → M X S Value
+  put : Value → Nat → Value → M X S Unit
   whole : List Value → M X S Value
-  call : String → List Value → M X S Value
+  call : Value → List Value → M X S Value
   attr : Value → String → M X S Value
   item : Value → String → M X S Value
-  len : Value → M X S Value
   append : Value → Value → M X S Unit
   same : Value → Value → World S → Bool
   bin : PastaLean.Split.Op → Value → Value → M X S Value
@@ -176,14 +202,16 @@ variable {X S : Type}
 def cell? (w : World S) : Value → Option Cell | .list r | .dict r => w.heap.store r | _ => Option.none
 
 /-- The operations in a host. The laws of Python that are used are here, and only here: `len`, `append` and `is`
-on an exact list, `d["k"]` on a dict with texts for keys that has this one, `+`, `-`, `*` and comparisons on exact
-integers. Everything else is the host's, a missing key included. -/
+on an exact list (`len` when the object that is called is the builtin), `d["k"]` on a dict with texts for keys that
+has this one, `+`, `-`, `*` and comparisons on exact integers. Everything else is the host's, a missing key included. -/
 def Host.runtime (h : Host X S) : Runtime (M X S) Value where
   int := .int
   bool := .bool
   pair := .pair
   unit := .none
   quiet := do return h.quiet (← get)
+  load := h.load
+  kept n f := do return h.kept n f (← get)
   still n := do return h.still n (← get)
   given
     | .int n => return some (.int n)
@@ -191,21 +219,24 @@ def Host.runtime (h : Host X S) : Runtime (M X S) Value where
       | some (.list xs) => return (xs.mapM Value.int?).map (.ints ·.toArray)
       | _ => return Option.none
     | _ => return Option.none
+  frame := h.frame
+  put := h.put
   whole := h.whole
-  call := h.call
+  call f args := do
+    let w ← get
+    if h.kept "len" f w then
+      match args with
+      | [v] => match v, cell? w v with
+        | .list _, some (.list xs) => return .int xs.length
+        | .dict _, some (.dict items) => return .int items.length
+        | _, _ => h.call f args
+      | _ => h.call f args
+    else h.call f args
   attr := h.attr
   item v k := do
     match v, cell? (← get) v with
     | .dict _, some (.dict items) => match items.lookup k with | some x => return x | Option.none => h.item v k
     | _, _ => h.item v k
-  len v := do
-    let w ← get
-    if h.still "len" w then
-      match v, cell? w v with
-      | .list _, some (.list xs) => return .int xs.length
-      | .dict _, some (.dict items) => return .int items.length
-      | _, _ => h.len v
-    else h.len v
   append v x := do
     let w ← get
     match v, cell? w v with
@@ -227,22 +258,24 @@ def Host.ran (h : Host X S) (p : HeapM Cell Int) : M X S Value := fun w =>
   | (.ok n, K) => .ok (.int n) { w with heap := K }
   | (.error x, K) => .error (h.raised x) { w with heap := K }
 
-/-- What Python does at `f(args)`. While nobody traces and the names are what they were, the text of `f` runs, on
-the cells; for other arguments than those of its annotations, or when something has changed, the host says what
-happens. -/
-def Host.calls (h : Host X S) (c : Callee) (args : List Value) : M X S Value := do
+/-- What Python does at `f(args)`, for the object `f`. While nobody traces, `f` is the function of the module and the
+names that it reads are what they were, its text runs, on the cells; for other arguments than those of its annotations,
+or when something has changed, the host says what happens. -/
+def Host.calls (h : Host X S) (c : Callee) (f : Value) (args : List Value) : M X S Value := do
   if ← h.runtime.quiet then
-    if ← h.runtime.stills (c.name :: c.uses) then
-      match ← h.runtime.givens c.kinds args with
-      | some _ => h.ran (c.fn.run (args.map Value.arg))
-      | none => h.call c.name args
-    else h.call c.name args
-  else h.call c.name args
+    if ← h.runtime.kept c.name f then
+      if ← h.runtime.stills c.uses then
+        match ← h.runtime.givens c.kinds args with
+        | some _ => h.ran (c.fn.run (args.map Value.arg))
+        | none => h.runtime.call f args
+      else h.runtime.call f args
+    else h.runtime.call f args
+  else h.runtime.call f args
 
 /-- What Python does with the function while nobody traces when it starts. -/
 def Prog.python (p : Prog) (h : Host X S) (args : List Value) : M X S Value :=
-  p.run h.runtime (fun k args => match p.callees[k]? with
-    | some c => h.calls c args
+  p.run h.runtime (fun k f args => match p.callees[k]? with
+    | some c => h.calls c f args
     | none => pure .none) args
 
 /-- The hypothesis on the interpreter: where nobody traces, it runs the function as `Prog.python` says. -/
@@ -349,11 +382,13 @@ theorem givens_run (h : Host X S) (ts : List Kind) (vs : List Value) (w : World 
 
 /-- A pure region is the call: the same integer, and the cells as they were. -/
 theorem region_sound (h : Host X S) {c : Callee} (hc : c.pure = true) {code : List Given → Int}
-    (right : Right c.fn code) (args : List Value) :
-    h.runtime.region c.name c.uses c.kinds code args = h.calls c args := by
+    (right : Right c.fn code) (f : Value) (args : List Value) :
+    h.runtime.region f c.name c.uses c.kinds code args = h.calls c f args := by
   simp only [Callee.pure, Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_iff, beq_iff_eq] at hc
   obtain ⟨⟨⟨⟨types, check⟩, pushes⟩, news⟩, -⟩ := hc
   unfold Runtime.region Host.calls
+  refine congrArg (Bind.bind _) (funext fun q => ?_)
+  split <;> [skip; rfl]
   refine congrArg (Bind.bind _) (funext fun q => ?_)
   split <;> [skip; rfl]
   refine congrArg (Bind.bind _) (funext fun q => ?_)
@@ -395,7 +430,8 @@ theorem split_sound (p : Prog) (h : Host X S) (faithful : h.Faithful p) (codes :
   · next q =>
     change _ = (h.whole args).run w
     rw [faithful args w q]
-    refine congrArg (fun c => EStateM.run (p.run h.runtime c args) w) (funext fun k => funext fun args => ?_)
+    refine congrArg (fun c => EStateM.run (p.run h.runtime c args) w) 
+      (funext fun k => funext fun f => funext fun args => ?_)
     rcases hk : p.callees[k]? with _ | c
     · rfl
     · obtain ⟨code, hc, hp, right⟩ : ∃ code, codes[k]? = some code ∧ c.pure = true ∧ Right c.fn code := by
@@ -411,26 +447,39 @@ theorem split_sound (p : Prog) (h : Host X S) (faithful : h.Faithful p) (codes :
           | zero => cases hk; exact ⟨_, rfl, one⟩
           | succ k => exact ih k hk
       simp only [hc, Option.getD_some]
-      exact region_sound h hp right args
+      exact region_sound h hp right f args
   · rfl
 
-theorem Exp.run_whole (h : Host X S) (whole : List Value → M X S Value) (callee : Nat → List Value → M X S Value)
-    (s : Slots Value) (e : Exp) :
-    e.run ({ h with whole } : Host X S).runtime callee s = e.run h.runtime callee s := by
-  induction e <;> simp only [Exp.run, *] <;> rfl
+section
+variable (h : Host X S) (whole : List Value → M X S Value) (names : List String)
+  (callee : Nat → Value → List Value → M X S Value) (s : Slots Value)
 
-theorem Test.run_whole (h : Host X S) (whole : List Value → M X S Value) (callee : Nat → List Value → M X S Value)
-    (s : Slots Value) (t : Test) :
-    t.run ({ h with whole } : Host X S).runtime callee s = t.run h.runtime callee s := by
+mutual
+theorem Exp.run_whole : (e : Exp) →
+    e.run ({ h with whole } : Host X S).runtime names callee s = e.run h.runtime names callee s
+  | .atom _ => rfl
+  | .call _ args => by simp only [Exp.run, Args.run_whole args]; rfl
+  | .attr e _ | .item e _ | .len e => by simp only [Exp.run, Exp.run_whole e]; rfl
+  | .bin _ a b | .same a b => by simp only [Exp.run, Exp.run_whole a, Exp.run_whole b]; rfl
+theorem Args.run_whole : (as : Args) →
+    as.run ({ h with whole } : Host X S).runtime names callee s = as.run h.runtime names callee s
+  | .nil => rfl
+  | .cons a rest => by simp only [Args.run, Exp.run_whole a, Args.run_whole rest]
+end
+
+theorem Test.run_whole (t : Test) :
+    t.run ({ h with whole } : Host X S).runtime names callee s = t.run h.runtime names callee s := by
   induction t <;> simp only [Test.run, Exp.run_whole, *] <;> rfl
+end
 
-theorem Block.run_whole (h : Host X S) (whole : List Value → M X S Value) (callee : Nat → List Value → M X S Value)
-    (b : Block) (s : Slots Value) (next : Slots Value → M X S Value) :
-    b.run ({ h with whole } : Host X S).runtime callee s next = b.run h.runtime callee s next := by
+theorem Block.run_whole (h : Host X S) (whole : List Value → M X S Value) (names : List String)
+    (callee : Nat → Value → List Value → M X S Value)
+    (fr : Value) (b : Block) (s : Slots Value) (next : Slots Value → M X S Value) :
+    b.run ({ h with whole } : Host X S).runtime names callee fr s next = b.run h.runtime names callee fr s next := by
   induction b generalizing s next <;> simp only [Block.run, Exp.run_whole, Test.run_whole, *] <;> rfl
 
-theorem calls_whole (h : Host X S) (whole : List Value → M X S Value) (c : Callee) (args : List Value) :
-    ({ h with whole } : Host X S).calls c args = h.calls c args := by
+theorem calls_whole (h : Host X S) (whole : List Value → M X S Value) (c : Callee) (f : Value)
+    (args : List Value) : ({ h with whole } : Host X S).calls c f args = h.calls c f args := by
   have stills : ∀ ns, ({ h with whole } : Host X S).runtime.stills ns = h.runtime.stills ns := fun ns => by
     induction ns with
     | nil => rfl
@@ -447,13 +496,14 @@ theorem faithful_met (p : Prog) (h : Host X S) : ({ h with whole := p.python h }
   intro args w _
   refine congrArg (EStateM.run · w) ?_
   simp only [Prog.python, Prog.run, calls_whole]
-  exact (Block.run_whole h _ _ p.body _ _).symm
+  exact congrArg (h.frame args) (funext fun fr => (Block.run_whole h _ _ _ fr p.body _ _).symm)
 
 /-- An operation that raises ends the function: `next` does not run. -/
-theorem stops (rt : Runtime (M X S) Value) (callee : Nat → List Value → M X S Value) (e : Exp) (x : Nat)
+theorem stops (rt : Runtime (M X S) Value) (names : List String) (callee : Nat → Value → List Value → M X S Value)
+    (fr : Value) (e : Exp) (x : Nat)
     (rest : Block) (s : Slots Value) (next : Slots Value → M X S Value) {w w' : World S} {err : X}
-    (h : (e.run rt callee s).run w = .error err w') :
-    ((Block.set x e rest).run rt callee s next).run w = .error err w' := by
+    (h : (e.run rt names callee s).run w = .error err w') :
+    ((Block.set x e rest).run rt names callee fr s next).run w = .error err w' := by
   simp only [Block.run]
   rw [run_bind, h]
 

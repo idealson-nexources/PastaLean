@@ -16,15 +16,20 @@ gives
 
 ```lean
 def mixed {m : Type → Type} [Monad m] {V : Type} (rt : PastaLean.Split.Runtime m V) (v0 v1 v2 : V) : m V := do
-  if ← rt.quiet then
-    -- pure
-    let t1 ← rt.region "weighted" ["len"] [.ints] (fun gs => weighted_array (PastaLean.Split.intsAt gs 0)) [v0]
-    let mut v3 := t1
+  if ← rt.quiet then rt.frame [v0, v1, v2] fun fr => do
     -- state
-    let t2 ← rt.item v1 "a"
-    rt.append t2 v3
+    let t1 ← rt.load "weighted"
+    -- pure
+    let t2 ← rt.region t1 "weighted" ["len"] [.ints] (fun gs => weighted_array (PastaLean.Split.intsAt gs 0)) [v0]
+    let mut v3 := t2
+    rt.put fr 3 v3
+    -- state
+    let t3 ← rt.item v1 "a"
+    rt.append t3 v3
     -- interpreted
-    let t3 ← rt.attr v2 "value"
+    let t4 ← rt.attr v2 "value"
+    let mut v4 := t4
+    rt.put fr 4 v4
     ...
   else rt.whole [v0, v1, v2]
 ```
@@ -37,18 +42,36 @@ monad and on the objects of the interpreter. PastaLean has no implementation of 
 | Region | What it holds | Where it runs |
 |---|---|---|
 | pure | the call of a function defined once at the top of the module, annotated with `int` and `list[int]`, that the rules for lists admit in value mode ([strict-rules.md](strict-rules.md)) and that makes no list | the emitted definition, on an `Array Int` |
-| state | `d["k"]`, `len`, `.append`, `is`, `+ - *`, comparisons, `if` | the operations of `Runtime` |
+| state | the read of a global name, `d["k"]`, `len`, `.append`, `is`, `+ - *`, comparisons, `if` | the operations of `Runtime` |
 | interpreted | the read of an attribute | the interpreter |
 
 A state operation on an object of another kind, or on a key that is not there, is the interpreter's too: the region
 says what is expected, not what is assumed.
 
+## The order
+
+Python looks the name `f` up, then evaluates the arguments, then calls the object that it found first. An argument may
+bind the name again: in `weighted(gate.value)` or `len(d["b"])`, where `d` is of a class with its own `__getitem__`. So
+the program has `rt.load "len"` before the argument, and `rt.call` and `rt.region` take the object, not the name. The
+operands of an operation go from left to right. `append` is looked up on the list before its argument, which is
+therefore a name or a constant: it runs no code. The names that a pure function reads itself are looked up while it
+runs, when no other code does: they are looked at where it begins.
+
+## The locals
+
+The end of an object may run code (`__del__`, a weak reference), and a local keeps its object alive in Python, also when
+nothing reads it any more. The compiler of Lean lets a value go after its last use. So the program opens a frame with the
+arguments (`rt.frame`) and gives it each local where it is bound (`rt.put`, with the index of `co_varnames`). The
+interpreter lets the old object go where a local is bound again, and the others in the order of the frame, after the
+result is computed. When an exception goes out, its traceback holds the frame: the locals go with the exception, not
+before.
+
 ## What is looked at when the program runs
 
 - At the entry: nobody traces (`quiet`). Else the interpreter runs the whole function, before any effect.
-- Where each pure region begins, `region`: nobody traces; the name `weighted`, and the builtins that it reads, give
-  what the module says (`still`); the arguments are exact integers and exact lists of exact integers (`given`). Else the
-  interpreter makes that call.
+- Where each pure region begins, `region`: nobody traces; the object that is called is the `weighted` of the module,
+  with its code (`kept`); the builtins that it reads are what they were (`still`); the arguments are exact integers and
+  exact lists of exact integers (`given`). Else the interpreter makes that call.
 
 **The name bound again, a list changed.** The property may bind `weighted` again, put a text in `xs`, or begin to
 trace. A pure region before it has run already, as in Python. One after it looks again: it then sees the new list, or
@@ -84,9 +107,13 @@ again from the IR, computes them again and refuses any difference (`Strict/Split
 ## What is not proved
 
 - `runtime-laws`: that the `Runtime` of a real interpreter does what `Host.runtime` says, in particular that `quiet`,
-  `still` and `given` run no Python code and say the truth. That is for the interpreter to prove or to test.
-- `faithful-interpreter`: `Faithful` itself. It leaves out the frame: an interpreted region that looks at the frame of
-  its caller, or sets a trace on it, sees that `mixed` has none.
+  `kept`, `still` and `given` run no Python code and say the truth. That is for the interpreter to prove or to test.
+- `faithful-interpreter`: `Faithful` itself. It leaves out what the frame shows besides its locals: the program does not
+  say which line runs, and a trace that an interpreted region sets on the frame, or a tool of `sys.monitoring`, sees
+  nothing of the rest of `mixed`.
+- When a value that no local receives is let go: the object that `gate.value` gives as a statement, or the argument of a
+  call. Python and Lean both do it after its only use, but nothing in the model says so. Between several such values that
+  an exception leaves, the order is not known. Other threads and signals are not in the model either.
 - That the compiler of Lean gives what the term says, and that memory suffices.
 
 ## The cost
@@ -99,10 +126,14 @@ the loop does more than that. A pure function without a loop costs more than it 
 ## Refused
 
 The called function writes, makes a list, reads an attribute, has an index or a loop that is not proved; it is
-decorated, defined twice or bound again by the module; its name is a parameter or a local; the argument of a call or of
-`append` is more than a name or a constant (Python looks `append` up before it evaluates the argument); `d["k"] = v`,
-`del`, `+=`, other methods, loops, `try`, `yield`, `and`/`or`, a condition that is not one comparison; a name that a path
-leaves unbound; no pure call at all.
+decorated, defined twice or bound again by the module; its name is a parameter or a local; the argument of `append` is
+more than a name or a constant; `d["k"] = v`, `del`, `+=`, other methods, loops, also one over a list whose body holds a
+pure region, `try`, `yield`, `and`/`or`, a condition that is not one comparison; a name that a path leaves unbound; no
+pure call at all.
+
+A function of the module that is not called as a pure region is given to the backend by its name only: what the front
+end does not read there (`global`, `yield`) refuses that function, and no other.
 
 Tests: `tests/test_split.py`. The programs run with an interpreter written in Lean for the test, whose property
-does all of the above, against CPython.
+does all of the above, against CPython. Programs made at random run on objects that note each operation, the reads of
+global names included: the split does the same operations in the same order.

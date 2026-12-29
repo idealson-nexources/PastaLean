@@ -334,6 +334,8 @@ def resolve_call_only_aliases(tree):
             if uses_ok:
                 # Every load of the alias must be the CALLEE of a call, never an argument.
                 called = {id(c.func) for c in ast.walk(scope) if isinstance(c, ast.Call)}
+                # Without a call it is no alias: `y = o.attr` reads the attribute.
+                uses_ok = any(isinstance(n, ast.Name) and n.id == alias and id(n) in called for n in ast.walk(scope))
                 for n in ast.walk(scope):
                     if isinstance(n, ast.Name) and n.id == alias and isinstance(n.ctx, ast.Load) \
                             and id(n) not in called:

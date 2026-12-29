@@ -35,6 +35,16 @@ def function(module, name):
     return found[0]
 
 
+def outline(module, kept):
+    """The module, with the names only of its functions and classes that are not in `kept`: what the backend looks at.
+    So a statement of another function that the front end does not read is no reason to refuse this one."""
+    defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    stub = "def {}():\n    pass\n"
+    body = [ast.parse(stub.format(n.name)).body[0] if isinstance(n, defs) and n.name not in kept else n
+            for n in module.body]
+    return ast.unparse(ast.Module(body, module.type_ignores))
+
+
 def propose(module, name):
     """The certificate for `name`, the lines of its program, and the pure functions."""
     fn = function(module, name)
@@ -104,12 +114,14 @@ def propose(module, name):
                 a, b = expr(a, depth), expr(b, depth)
                 text = f"({a[0]} is {b[0]})"
                 return text, f"(rt.bool {op('state', text, depth, f'rt.same {a[1]} {b[1]}')})"
-            case ast.Call(ast.Name("len"), [x], []):
+            case ast.Call(ast.Name("len"), [x], []) if "len" not in names:
+                f = op("state", "len", depth, 'rt.load "len"')  # before the argument, as Python does
                 text, term = expr(x, depth)
-                return f"len({text})", op("state", f"len({text})", depth, f"rt.len {term}")
+                return f"len({text})", op("state", f"len({text})", depth, f"rt.call {f} [{term}]")
             case ast.Call(ast.Name(f), args, []) if f not in names:
                 c = callee(f)
-                args = [atom(a) for a in args]
+                found = op("state", f, depth, f"rt.load {json.dumps(f)}")
+                args = [expr(a, depth) for a in args]
                 if len(args) != len(c["kinds"]):
                     raise Outside("number of arguments")
                 calls.append((f, [a for a, _ in args]))
@@ -117,7 +129,7 @@ def propose(module, name):
                 code = " ".join([f + "_array"] + [f"(PastaLean.Split.{k}At gs {i})" for i, k in enumerate(kinds)])
                 text = f"{f}({', '.join(a for a, _ in args)})"
                 return text, op("pure", text, depth, (
-                    f"rt.region {json.dumps(f)} [{', '.join(map(json.dumps, c['uses']))}] "
+                    f"rt.region {found} {json.dumps(f)} [{', '.join(map(json.dumps, c['uses']))}] "
                     f"[{', '.join('.' + k for k in kinds)}] (fun gs => {code}) [{', '.join(t for _, t in args)}]"))
         return atom(node)
 
@@ -175,6 +187,7 @@ def propose(module, name):
                         lines.insert(before, f"    let mut {v} := rt.unit")
                         new = False
                     emit(depth, f"let mut {v} := {term}" if new else f"{v} := {term}")
+                    emit(depth, f"rt.put fr {names.index(x)} {v}")
                 case ast.Expr(ast.Call(ast.Attribute(x, "append"), [a], [])):
                     text, term = expr(x, depth)
                     a, value = atom(a)
@@ -216,7 +229,7 @@ def propose(module, name):
     checks = [["quiet"]]
     for f, args in calls:
         c = callees[f]
-        checks += [["quiet"], ["still", f, *c["uses"]]]
+        checks += [["quiet"], ["kept", f], ["still", *c["uses"]]]
         checks += [["exact-int" if k == "exact-int" else "list-of-exact-ints", a] for k, a in zip(c["kinds"], args)]
     loops = [f for f, c in callees.items() if any(isinstance(n, (ast.For, ast.While)) for n in ast.walk(c["node"]))]
     certificate = dict(
@@ -230,7 +243,7 @@ def propose(module, name):
     program = "\n".join([
         "-- " + ", ".join(f"v{i}: {n}" for i, n in enumerate(names)),
         f"def {name} {{m : Type → Type}} [Monad m] {{V : Type}} (rt : PastaLean.Split.Runtime m V)"
-        + f" ({' '.join(vs)} : V)" * bool(vs) + " : m V := do", "  if ← rt.quiet then",
+        + f" ({' '.join(vs)} : V)" * bool(vs) + " : m V := do", f"  if ← rt.quiet then rt.frame [{', '.join(vs)}] fun fr => do",
         *[f"    let mut {v} := {v}" for v in vs if v[1:].isdigit() and names[int(v[1:])] in bound(fn.body)],
         *lines, f"  else rt.whole [{', '.join(vs)}]", ""])
     return certificate, program, callees
@@ -288,7 +301,11 @@ def split(session, source: bytes, name: str):
         return dict(info, reason="outside", detail=str(why)), None
     code = "\n".join([*parts, program, "end PastaLean.User.Root\n"])
     info.update(certificate=certificate, remark=remark(certificate["cost"]))
-    verdict = session.certify(session.to_json_ir(source.decode("utf-8")), certificate, code)
+    try:
+        ir = session.to_json_ir(outline(module, {name, *callees}))
+    except NotImplementedError as why:
+        return dict(info, reason="outside", detail=f"the module: {why}"), None
+    verdict = session.certify(ir, certificate, code)
     if not verdict.get("accepted"):
         info["error"] = {k: verdict.get(k) for k in ("stage", "why", "error") if verdict.get(k)}
         return dict(info, reason="certificate-refused"), None

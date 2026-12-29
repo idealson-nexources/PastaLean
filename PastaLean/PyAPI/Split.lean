@@ -37,21 +37,30 @@ structure Runtime (m : Type → Type) (V : Type) where
   unit : V
   /-- Nobody traces, profiles or monitors. -/
   quiet : m Bool
-  /-- The name gives what the module that was translated says: its function, with the code that its text has, or the
-  builtin of that name. -/
+  /-- What a global or builtin name gives now. Python looks it up before it evaluates the arguments of the call. -/
+  load : String → m V
+  /-- The object is what the module that was translated says of the name: its function, with the code that its text has,
+  or the builtin of that name. Runs no Python code. -/
+  kept : String → V → m Bool
+  /-- The name gives such an object now. Runs no Python code, and does not raise. -/
   still : String → m Bool
   /-- An exact integer, or the content of an exact list that holds only these. Runs no Python code. -/
   given : V → m (Option Given)
+  /-- `frame args body`: opens the frame of the function with its arguments, runs the body, and ends the frame, by the
+  result or by an exception. The frame holds the locals as long as Python does, when nothing reads them any more too: the
+  end of an object may run code. The body gets the frame, to give it to `put`. -/
+  frame : List V → (V → m V) → m V
+  /-- `put fr i v`: from here on the local `i` of the frame is `v`, and what it was before is let go. The parameters come
+  first, then the other locals in the order in which they are first bound, as in `co_varnames`. -/
+  put : V → Nat → V → m Unit
   /-- The whole function by the interpreter. -/
   whole : List V → m V
-  /-- `f(…)`, by the interpreter. -/
-  call : String → List V → m V
+  /-- `f(…)`, for the object `f`, by the interpreter. -/
+  call : V → List V → m V
   /-- `o.name`, by the interpreter. -/
   attr : V → String → m V
   /-- `d["k"]`. -/
   item : V → String → m V
-  /-- `len(v)`, whatever the name `len` gives. -/
-  len : V → m V
   /-- `l.append(v)`, its result dropped. -/
   append : V → V → m Unit
   /-- `a is b`. -/
@@ -77,16 +86,19 @@ def Runtime.givens (rt : Runtime m V) : List Kind → List V → m (Option (List
     | none => return none
   | _, _ => pure none
 
-/-- A pure region: `code` in place of `f(args)`, if nobody traces, the names still give what they gave, and the
-arguments are what `types` says; else the interpreter makes the call. Looked at where the region begins, so that
-what an interpreted region has done before, to the lists or to the name `f`, is seen. -/
-def Runtime.region (rt : Runtime m V) (f : String) (uses : List String) (types : List Kind) (code : List Given → Int)
-    (args : List V) : m V := do
+/-- A pure region: `code` in place of `f(args)`, if nobody traces, the object `f` is the function that `name` was, the
+names that it reads give what they gave, and the arguments are what `types` says; else the interpreter calls `f`.
+Looked at where the call begins, when `f` and the arguments are there, so that what Python code has done before, to the
+lists or to the names, is seen. -/
+def Runtime.region (rt : Runtime m V) (f : V) (name : String) (uses : List String) (types : List Kind)
+    (code : List Given → Int) (args : List V) : m V := do
   if ← rt.quiet then
-    if ← rt.stills (f :: uses) then
-      match ← rt.givens types args with
-      | some gs => return rt.int (code gs)
-      | none => rt.call f args
+    if ← rt.kept name f then
+      if ← rt.stills uses then
+        match ← rt.givens types args with
+        | some gs => return rt.int (code gs)
+        | none => rt.call f args
+      else rt.call f args
     else rt.call f args
   else rt.call f args
 end
