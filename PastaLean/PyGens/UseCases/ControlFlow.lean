@@ -447,8 +447,10 @@ def forTargetBinder (targetJson : Json) (bodyElems : Array Json := #[]) :
       let pairIdent := mkIdent (← freshName `_pair)
       -- When the inference pass marked the iterable's element a *list* (`for a,b in edges` with
       -- `edges : list[list[int]]`), unpack by list index; otherwise it is a tuple, unpacked via `Prod`.
-      let listUnpack := targetJson.getObjValAs? Bool "_list_unpack" == .ok true
+      let listUnpack := targetJson.getObjValAs? Bool "_list_unpack" == .ok true || mayFail targetJson
       let mut prelude : Array (TSyntax `doElem) := #[]
+      if mayFail targetJson then
+        prelude := prelude.push (← `(doElem| let $pairIdent:ident := $(← checkedUnpackTerm targetJson pairIdent)))
       for i in List.range n do
         let acc ←
           if listUnpack then

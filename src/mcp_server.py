@@ -256,6 +256,7 @@ def build_server():
             "python_path": str(py_path),
             "degraded": result.degraded,
             "unsupported": result.unsupported,
+            "float_decides": result.float_decides,
             "definitions": [q for k, q, _ in decls if k in ("def", "abbrev")],
             # Proofs left to the `taste?` search (or `sorry`); the search sometimes closes them on its
             # own, so verify_theorems is what says which still need a proof.

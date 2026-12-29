@@ -152,24 +152,43 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   and escapes), and a check of the facts where the function is called.
 - **Split functions** ([docs/split.md](docs/split.md)). `split` finds the pure calls of one function and leaves the rest
   to an interpreter. Missing: loops, `try` and `d[k] = v` around the regions, a pure loop written in the function itself
-  rather than called, arguments of `append` with effects, an implementation of `Runtime`.
-- **Texts made before this version** lack a statement `y = o.attr` or `y = x` when `y` is bound once in the function and
-  never read: the front end took `y` for a second name of a function (`resolve_call_only_aliases`) and dropped it, so a
-  property or a missing attribute went unseen. It now does so only for a name that is called. Of the 1282 Python files of
-  the examples, the tests and PastaBench, two had such a local: `example_scripts/libraries_py/scipy_members.py`
-  (`p = constants.pi`) and one of our own. A name that is called is still replaced: `f = o.attr; …; f(x)` reads `o.attr`
-  at the call, not before.
-- **An operation that fails gives a default.** `--heap` raises for an index, a key, `%`, `//`, `/`, `**`,
-  `divmod`, a `range` of step 0 and `assert` (`Heap/Items.lean`, `Heap/Checked.lean`; the driver stamps
-  `_may_fail` unless the divisor is a constant other than 0). What still goes on in heap mode, with the name of
-  the exception printed: `remove`, `min`/`max` of an empty list, `int()`/`float()` of a text, `s[k]`,
-  `str.index`, `chr`, `ord`, a slice of step 0. Give them a stamp and an operation of the same kind.
-  Value mode goes on for all of these, and says nothing for `%`, `divmod`, `0 ** -1`, `range` of step 0,
-  `assert`, `pop` and `del`; `while a[i] != k` never ends there when `k` is not in `a`. The strict rules admit
-  none of them (`FAILING` in `tests/test_strict_rules.py`).
+  rather than called, arguments of `append` with effects, an implementation of `Runtime` here, the line that runs.
+- **Texts made before this version** lack a statement `y = o.attr` or `y = x` when `y` is bound once in the function
+  and never read: the front end took `y` for a second name of a function (`resolve_call_only_aliases`) and dropped it,
+  so a property or a missing attribute went unseen. It now does so only for a name that is called. Of the 1282 Python
+  files of the examples, the tests and PastaBench, two had such a local:
+  `example_scripts/libraries_py/scipy_members.py` (`p = constants.pi`) and one of our own. A name that is called is
+  still replaced: `f = o.attr; …; f(x)` reads `o.attr` at the call, not before.
+- **An operation that fails gives a default.** `--heap` raises as Python does, or the program is refused, for an
+  index, a key, `%`, `//`, `/`, `**`, `<<`, `>>`, `divmod`, `range` and slices of step 0, `assert`, `int`, `float`,
+  `chr`, `ord`, `min`/`max`/`next` of nothing, `index`, `remove`, `split("")`, and `v[i]` on a text, a tuple or a new
+  list (`Heap/Items.lean`, `Heap/Checked.lean`, `Heap/CheckedCalls.lean`; the driver stamps `_may_fail` unless
+  constants show that it cannot fail), and for `math.sqrt(-1)` and the like, `reduce` of nothing, `pow` with a
+  modulus, `round` of what is no number and `a, b = v` of a list of another length. What still goes on in heap mode: a
+  float and an integer that no float holds, in `+ - * // %` or a comparison (0.0 is taken, with a message on the error
+  stream). A digit or space outside of ASCII in a number, `int(s, 0)` and `chr` of a surrogate end with `Unsupported`,
+  which is no exception of Python. Value mode, without `--heap`, goes on for all of these, and says nothing for `%`,
+  `divmod`, `0 ** -1`, `range` of step 0, `assert`, `pop` and `del`; `while a[i] != k` never ends there when `k` is
+  not in `a`. The strict rules admit none of them (`FAILING` in `tests/test_strict_rules.py`).
+- **Heap mode loses writes to locals made in a `try` that raises**: `t = 0`, then `try: t = 1; t = int(s)`: the handler
+  sees 0. The body of `try` is one action, whose state the exception does not carry.
 - **Heap mode, refused around operations that may fail**: in a `lambda`, in a generator given to `any`, `all` or
-  `next` (Python stops at the first answer), in both the test and the element of a comprehension, at module level;
-  `2 ** -1`, a float in Python, ends with `Unsupported`. `**` of negative exponents needs a result type.
+  `next` (Python stops at the first answer), in both the test and the element of a comprehension, in a statement of
+  the module itself; `int` and the like given to another function than `list`, `tuple`, `set`, `sorted`, `sum`, `min`
+  or `max` of a `map`; `2 ** -1`, a float in Python, ends with `Unsupported`. `**` of negative exponents needs a
+  result type.
+- **Where a float decides** (`TranslationResult.float_decides`, `docs/trust.md`), the mark is made by a rough reading of
+  the text (`src/transpile/float_decides.py`): function by function, from above, and no float of a class or of a
+  library other than `math` is known. It is no part of the theorems.
+- **A list that holds itself** is refused with its line when the names of one function show it
+  (`src/transpile/self_holding.py`); through a call, an attribute or an item, Lean refuses the text.
+- **Messages of errors that are not Python's**: `pop` and `popleft` of an empty `deque` speak of a list, and
+  `sum([]) / 0` of a float; the kind of the exception is right.
+- **A field of a field** in heap mode (`t.b.items.append(2)`, `b.rows[0].append(5)`): only a name before the field is
+  followed, and Lean refuses the text.
+- **Effects at the top of a module**: a `print` outside of the main guard is a definition that `main` does not run, and
+  an error raised there is lost (`docs/trust.md`).
+- **`math.fmod`** is `x - y * trunc(x / y)` in floats, not the exact remainder that C gives.
 - **A dict in value mode has no order.** It is a `Std.HashMap`: `for k in d`, `keys`, `values` and `items` come in
   another order than in Python, without a word. Heap mode uses `PyOrdDict`; see whether value mode can.
 - **Heap mode, not translated**: `items`/`keys`/`values`/`update`/`copy`/`print`/truth of a dict, `**` in a dict

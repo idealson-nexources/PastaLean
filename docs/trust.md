@@ -110,6 +110,44 @@ theorems. A pair that fails is reported and is never an error.
 | `@cache` memo (`f'rn = (f'memo'rn ·).run' ∅`) | the runnable twin memoises | **Trusted** (`memo`); callers are proved modulo the memo pair's equation |
 | `while` over `Array` state | core `while` is the opaque `Loop.forIn` | **Not provable** (`while`): an opaque loop cannot be conjugated. A `while` over identical state types *is* proved, by congruence |
 
+## Where a float decides, a theorem is not about Python
+
+The provable twin reads a float as a rational or a real. As long as floats only flow into floats, the two twins
+differ by rounding. Once a float leaves the floats, through `int`, `round`, `//`, `%`, a comparison, a branch or a
+text, they can differ by anything: another integer, another branch. `int((10**16 - 1) ** 0.5)` is 100000000 in
+Python and in the runnable twin, 99999999 in the provable one; `0.1 + 0.2 == 0.3` is false in the first two and
+true in the last. **A theorem on the provable twin says nothing of Python there**, even one that is proved, and no
+error is shown.
+
+`TranslationResult.float_decides` names the functions where this may happen, with what decides
+(`"f: int, a comparison"`), and the command line warns. It is a rough reading of the text from above, not a proof:
+a function that it names may well agree with Python. The twin check does not show it either when the types of the
+function hold no float. `pastalean refute` looks for inputs that show such a difference (`ROUNDING_SENSITIVE`).
+The strict rules admit no float at all, and neither do the regions that `split` takes out of a function.
+
+## Statements that become nothing
+
+Some statements are translated to nothing. Each is right for a reason, and refused, with its line, where the reason
+does not hold:
+
+| Statement | Why nothing is right | Refused |
+|---|---|---|
+| `del x` | only a later read of `x` could tell | a later read may see it, `x` has no value or belongs to another scope (`src/transpile/unbound.py`) |
+| `x: int` | the annotation of a local is not evaluated | `x` never has a value in the function, which reads it |
+| `global x` | a module variable is a definition | the function changes `x` |
+| `nonlocal x` | the variable is passed to the helper and back | `del x` in the helper |
+| `import m` | **supposed**: the import succeeds and shows nothing | `m` is not known, and the import is in a function or a `try` |
+| `pass`, a text alone | no effect | |
+| `f(x)` at the top of a module | its result is not used; an error that it raises is lost | it changes a module variable |
+
+A `print` or another effect at the top of a module, outside of `if __name__ == "__main__":`, is a definition of its
+own (`pyStmt_…`), which `main` does not run. A default value that is a list or a dictionary is made again for each
+call: a function that changes it is refused.
+
+`del x` also ends a reference: the end of an object is not modelled, and a class with `__del__` is refused.
+`del a[i]` and `del name[a:b]` change the container; `del x.attr`, a slice with a step, and `del a[i]` at the top of a module are
+refused.
+
 ## Measured coverage
 
 PALC (`lake exe palc`, 186 programs, value semantics; the `--heap` examples are not checked yet). A
@@ -134,8 +172,9 @@ Out of the 364 pairs whose types are related by `TwinRel`, 321 (88%) are proved 
 including those modulo `partial` callees, and 360 (99%) when step-equivalent `partial` pairs are
 counted. The 4 remaining in-scope failures: `cube_fill` (a 3-D `Array (Array (Array Int))`, where the
 nested-instance normal forms do not meet); `scalar_defaults` (a `float` default inside a
-`defaultdict`: an internal float that the type signatures do not show); `sqrt_floor_plus_one` (an
-internal ℝ/`Float` callee); `days_until` (a `datetime` library class).
+`defaultdict`: an internal float that the type signatures do not show); `days_until` (a `datetime`
+library class); and `sqrt_floor_plus_one` (`int(a ** 0.5) + 1`), whose equation is **false**: see the
+next section.
 
 Baseline, before this work: appending `example : @f = @f'rn := by first | rfl | (funext; simp
 [f, f'rn]) | (simp only [f, f'rn]; decide)` proves 289 of the 466 pairs in the reviewed

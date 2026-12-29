@@ -56,6 +56,23 @@ def pyPowError? [PyNumKind α] [PyNumKind β] (a : α) (b : β) : Option PyExcep
   else if PyNumKind.isFloat a || PyNumKind.isFloat b then none
   else some (.Raise "Unsupported" "an integer to a negative power is a float")
 
+/-- From half a step above the largest double on, `float(n)` has no value. -/
+def pyFloatIntError? (n : Int) : Option PyException :=
+  if n.natAbs < 2 ^ 1024 - 2 ^ 970 then none
+  else some (.Raise "OverflowError" "int too large to convert to float")
+
+/-- The error of `a / b` that is not about zero: a number that no float holds. -/
+class PyDivOverflow (α β : Type) where
+  error? : α → β → Option PyException
+
+instance (priority := low) : PyDivOverflow α β := ⟨fun _ _ => none⟩
+instance : PyDivOverflow Int Float := ⟨fun a _ => pyFloatIntError? a⟩
+instance : PyDivOverflow Float Int := ⟨fun _ b => pyFloatIntError? b⟩
+instance : PyDivOverflow Int Int where
+  -- the quotient is no larger than `a`
+  error? a b := if b == 0 || (pyFloatIntError? a).isNone || !(ratToFloatRound ((a : ℚ) / b)).isInf then none
+    else some (.Raise "OverflowError" "integer division result too large for a float")
+
 section
 variable {m : Type → Type} [Monad m] [MonadExceptOf PyException m]
 
@@ -79,9 +96,22 @@ def pyDivM [PyHDiv α β γ] (a : α) (b : β) : m γ := do
   orRaiseM (pyDivError? .div a b) ()
   return a /ₚ b
 
-def pyTrueDivM [PyTrueDiv α β] (a : α) (b : β) : m Float := do
+def pyTrueDivM [PyTrueDiv α β] [PyDivOverflow α β] (a : α) (b : β) : m Float := do
+  orRaiseM (PyDivOverflow.error? a b) ()
   orRaiseM (pyDivError? .div a b) ()
   return pyTrueDiv a b
+
+/-- The error of `a << b` and `a >> b`. -/
+def pyShiftError? (b : β) : Option PyException :=
+  if PyNumKind.isNeg b then some (.Raise "ValueError" "negative shift count") else none
+
+def pyShiftLeftM [PyShiftLeft α β γ] (a : α) (b : β) : m γ := do
+  orRaiseM (pyShiftError? b) ()
+  return pyShiftLeft a b
+
+def pyShiftRightM [PyShiftRight α β γ] (a : α) (b : β) : m γ := do
+  orRaiseM (pyShiftError? b) ()
+  return pyShiftRight a b
 
 def pyPowM [PyHPow α β γ] (a : α) (b : β) : m γ := do
   orRaiseM (pyPowError? a b) ()

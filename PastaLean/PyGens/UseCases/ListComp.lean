@@ -66,6 +66,8 @@ def compAccessTerm (listUnpack : Bool) (pairIdent : TSyntax `ident) (i n : Nat) 
 value to a fresh pair name so projections aren't recomputed, then unpacks each position. -/
 partial def destructureCompTarget (targetJson : Json) (source : TSyntax `term) (body : TSyntax `term) :
     PygenM (TSyntax `term) := do
+  if mayFail targetJson then
+    throwError "heap mode: a comprehension that unpacks the items of a list is not supported; write a loop"
   match jsonNodeType? targetJson with
   | some "Name" =>
       let ident ← getCode targetJson `ident
@@ -90,6 +92,8 @@ partial def destructureCompTarget (targetJson : Json) (source : TSyntax `term) (
 intermediate pair bindings so later clauses can use the unpacked names. -/
 def listCompTargetLambda (targetJson : Json) (body : TSyntax `term) :
     PygenM (TSyntax `term) := do
+  if mayFail targetJson then
+    throwError "heap mode: a comprehension that unpacks the items of a list is not supported; write a loop"
   match jsonNodeType? targetJson with
   | some "Name" =>
       let targetIdent ← getCode targetJson `ident

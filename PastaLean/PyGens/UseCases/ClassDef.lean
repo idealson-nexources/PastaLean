@@ -521,6 +521,7 @@ def classInitConstructorHeap (className : String) (initJson : Json)
   let argInfos := (← heapArgInfos initJson).drop 1
   let bodyElems ← functionBodyElems initJson
   let defaults := functionParamDefaults initJson
+  let refParams ← functionHeapRefParams initJson
   let mkLambda (body : TSyntax `term) : PygenM (TSyntax `term) := do
     let mut result := body
     for (argIdent, ty?) in argInfos.toList.reverse do
@@ -535,17 +536,38 @@ def classInitConstructorHeap (className : String) (initJson : Json)
       match ← functionArrowTypeSyntax? argInfos refCod with
       | some fullTy => `(command| def $mkIdentC : $fullTy := $result)
       | none => `(command| def $mkIdentC := $result)
+  let withParams {α : Type} (act : PygenM α) : PygenM α := withFreshVariables do
+    registerHeapRefParams refParams
+    act
+  -- With defaults, they are the binders of `C.new`.
+  let mkDef (body : TSyntax `term) : PygenM (TSyntax `command) := do
+    if defaults.isEmpty then return ← mkArrowDef body
+    let offset := argInfos.size - defaults.size
+    let binders ← (Array.range argInfos.size).mapM fun i => do
+      let (argIdent, ty?) := argInfos[i]!
+      let d? := if i ≥ offset then some defaults[i - offset]! else none
+      let tyStx ← match ty? with
+        | some t => pure t
+        | none => if d?.any (fun d => d.getObjValAs? String "node_type" == .ok "Constant"
+                                      && (d.getObjVal? "value").toOption == some Json.null)
+                  then `(Option (PastaLean.Ref $classTy)) else `(_)
+      match d? with
+      | some d => let dCode ← getCode d `term
+                  `(Lean.Parser.Term.bracketedBinderF| ($argIdent : $tyStx := $dCode))
+      | none => `(Lean.Parser.Term.bracketedBinderF| ($argIdent : $tyStx))
+    `(command| def $mkIdentC $binders* : $refCod := $body)
   match initFieldAssignments? bodyElems with
   | some pairs =>
-      withFreshVariables do
+      withParams do
         let fields2 ← pairs.mapM fun (attr, valJson, isReal) => do
           let v ← if isReal then withRealContext true (getCode valJson `term) else getCode valJson `term
           -- A CONTAINER field's heap type is `Ref (container)`, so its `__init__` value must become a
           -- `Ref` with its element type pinned (so a `[None]*k`/`[None,None]` init's bare `none`
           -- resolves to `Option (Ref Node)` rather than a stuck metavariable). A LITERAL (`[None,None]`)
           -- was already `(← allocM …)`-wrapped by `allocIfHeap`, so only ASCRIBE the full `Ref` type;
-          -- a raw container (`[x]*n`, a comprehension) is wrapped once. Object/scalar/`Option` fields
-          -- keep their init (a `C()` call already yields a `Ref`).
+          -- a raw container (`[x]*n`, a comprehension) is wrapped once. What is a reference already (a
+          -- parameter, the result of a call) is the field: no copy. Object/scalar/`Option` fields keep their
+          -- init (a `C()` call already yields a `Ref`).
           let v ← match classFields.find? (·.getObjValAs? String "name" == .ok attr) with
             | some fj =>
                 let fieldTy := classFieldPyType className noneParams fj
@@ -556,7 +578,7 @@ def classInitConstructorHeap (className : String) (initJson : Json)
                 match inner? with
                 | some inner =>
                     if jsonNodeType? valJson == some "List" || jsonNodeType? valJson == some "Dict"
-                        || jsonNodeType? valJson == some "Set" then
+                        || jsonNodeType? valJson == some "Set" || (← heapContainerRef? valJson).isSome then
                       `(($v : PastaLean.Ref $inner))
                     else `((← PastaLean.allocM ($v : $inner)))
                 | none => pure v
@@ -567,27 +589,26 @@ def classInitConstructorHeap (className : String) (initJson : Json)
         -- lift out of the record; the ascription pins `alloc`'s universe `V` to `Val` even when the
         -- `def` has no explicit arrow type (untyped constructor args).
         let allocBody ← `(((do PastaLean.alloc $recordBody) : $refCod))
-        if defaults.isEmpty then mkArrowDef allocBody
-        else
-          let offset := argInfos.size - defaults.size
-          let binders ← (Array.range argInfos.size).mapM fun i => do
-            let (argIdent, ty?) := argInfos[i]!
-            let d? := if i ≥ offset then some defaults[i - offset]! else none
-            let tyStx ← match ty? with
-              | some t => pure t
-              | none => if d?.any (fun d => d.getObjValAs? String "node_type" == .ok "Constant"
-                                            && (d.getObjVal? "value").toOption == some Json.null)
-                        then `(Option (PastaLean.Ref $classTy)) else `(_)
-            match d? with
-            | some d => let dCode ← getCode d `term
-                        `(Lean.Parser.Term.bracketedBinderF| ($argIdent : $tyStx := $dCode))
-            | none => `(Lean.Parser.Term.bracketedBinderF| ($argIdent : $tyStx))
-          `(command| def $mkIdentC $binders* : $refCod := $allocBody)
+        mkDef allocBody
   | none =>
-      let coreVal ← withFreshVariables do
-        withCurrentClass className [] do
-          classSelfThreadingValue #[] classTy bodyElems (selfIsParam := false)
-      mkArrowDef (← `(((PastaLean.alloc $coreVal) : $refCod)))
+      -- An empty object first, then the body as that of a method: other statements may read `self`, change what a
+      -- field refers to, or leave with `return`.
+      let selfId := mkIdent `self
+      let mut bodyStx ← withParams do withCurrentClass className [] do withHeapSelfRef do
+        registerHeapVarClass `self className
+        let mut shadows : Array (TSyntax `doElem) := #[]
+        for (argIdent, _) in argInfos do
+          let name := argIdent.getId
+          if !refParams.any (·.1 == name) && bodyElems.any (jsonMutatesName · name.toString) then
+            addVar name
+            shadows := shadows.push (← `(doElem| let mut $argIdent:ident := $argIdent))
+        return shadows ++ (← monadicFunctionBodySyntax bodyElems)
+      if bodyStx.isEmpty then bodyStx := #[← `(doElem| pure ())]
+      withFreshVariables do mkDef (← `((do
+        let $selfId ← PastaLean.alloc (default : $classTy)
+        ((do
+          $[$bodyStx:doElem]*) : PastaLean.HeapM $heapVal Unit)
+        return $selfId : $refCod)))
 
 /-- Whether a statement contains a value-yielding `return e` (a bare `return` yields `Unit`), scanning
 the owned control-flow branches (`if`/`for`/`while`/`try`) but NOT nested `FunctionDef`/`Lambda`
@@ -644,14 +665,8 @@ def classMethodDefHeap (className : String) (info : ClassInfo) (m : Json) :
   let rawArgs := (((m.getObjVal? "args").toOption.bind
       (fun a => (a.getObjValAs? (Array Json) "args").toOption)).getD #[]).drop 1
   let mut bodyStx ← withFreshVariables do withCurrentClass className info.mutators do withHeapSelfRef do
+    registerHeapRefParams (← functionHeapRefParams m)
     registerHeapVarClass `self className
-    for arg in rawArgs do
-      if let .ok argName := arg.getObjValAs? String "arg" then
-        match (arg.getObjVal? "annotation").toOption with
-        | some ann => match TypeInfer.ofAnnotation ann with
-                      | .cls c => registerHeapVarClass argName.toName c
-                      | _ => pure ()
-        | none => pure ()
     if dunderOps.contains mName then
       if let some firstArg := rawArgs[0]? then
         if let .ok argName := firstArg.getObjValAs? String "arg" then

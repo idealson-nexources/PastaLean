@@ -453,10 +453,11 @@ instance (priority := low) {α} [PyToValue α] : PyShiftRight α PyAny PyAny whe
 
 /-- `float(x)` / the `/`-in-run-twin cast on a boxed value: read its numeric tag as a `Float`. -/
 instance : PyFloatCast PyAny where
-  pyFloat v := match PyAny.asNum v with
-    | some (.inl n) => Float.ofInt n
-    | some (.inr q) => q.toFloat
-    | Option.none => 0.0
+  pyFloat v := match v, PyAny.asNum v with
+    | .str s, _ => (pyParseFloat? s).getD 0.0
+    | _, some (.inl n) => Float.ofInt n
+    | _, some (.inr q) => q.toFloat
+    | _, Option.none => 0.0
 
 /-! ### Container protocols — delegate to the boxed value's own instance
 
@@ -605,7 +606,7 @@ instance : PyIntCast PyAny where
     | .int n => n
     | .bool b => if b then 1 else 0
     | .float q => q.num.tdiv (q.den : Int)
-    | .str s => (s.trimAscii.toInt?).getD 0
+    | .str s => (pyParseIntLiteral? s).getD 0
     | _ => 0
 
 /-- `needle in x` on a boxed container: list membership (element equality) or substring test.

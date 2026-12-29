@@ -165,6 +165,8 @@ def constantSyntax : (kind : SyntaxNodeKind) → Json →
   | _, _ => throwError s!"Unsupported syntax category for Constant node"
 
 def jsonLibraryMappedName? (json : Json) : PygenM (Option Lean.Name) := do
+  if json.getObjValAs? Bool "_may_fail" == .ok true && (json.getObjValAs? String "library_member").isOk then
+    throwError "heap mode: a library function that may fail, as a value, is not supported"
   match json.getObjValAs? String "library_module", json.getObjValAs? String "library_member" with
   | .ok moduleName, .ok memberName =>
       -- Proof mode (`PyProofM`) needs the pure, state-threaded twin of an IO-effectful library member
@@ -500,6 +502,8 @@ def binOpRaisingTerm (op : String) (leftCode rightCode : TSyntax `term) (trueDiv
       if trueDiv then `((← PastaLean.pyTrueDivM $leftCode $rightCode))
       else `((← PastaLean.pyDivM $leftCode $rightCode))
   | "pow" => `((← PastaLean.pyPowM $leftCode $rightCode))
+  | "lshift" => `((← PastaLean.pyShiftLeftM $leftCode $rightCode))
+  | "rshift" => `((← PastaLean.pyShiftRightM $leftCode $rightCode))
   | _ => throwError s!"no raising operation for: {op}"
 
 /-- Apply a Python unary operator to an already-lowered operand term. -/

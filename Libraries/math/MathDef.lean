@@ -183,6 +183,7 @@ def pyMathCopysign {α β : Type} [PyMathFloatArg α] [PyMathFloatArg β] (x : �
 def pyMathFmod {α β : Type} [PyMathFloatArg α] [PyMathFloatArg β] (x : α) (y : β) : Float :=
   let xf := toFloat x
   let yf := toFloat y
+  if yf.isInf && xf.isFinite then xf else
   let q := xf / yf
   let qt := if q < 0.0 then Float.ceil q else Float.floor q
   xf - yf * qt

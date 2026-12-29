@@ -2,6 +2,8 @@ import copy
 import json
 import ast
 import atexit
+import builtins
+import math
 import re
 from pathlib import Path
 import subprocess
@@ -18,6 +20,8 @@ from .toplevel_state import (
     _MUTATING_METHODS,
 )
 from .contract_passta import CONTRACT_FUNCS as PASSTA_STAR_MEMBERS
+from .float_decides import float_decides
+from .self_holding import self_holding
 from .stateful_iter import rewrite_stateful_iterators, resolve_call_only_aliases
 from ..backend import LeanBackendClient
 from ..paths import LIBRARIES_DIR, REPO_ROOT
@@ -76,6 +80,8 @@ _LIBRARY_NAMESPACE = None
 
 # Statements the most recent `translate_to_json` degraded to `pyUnsupported(...)` under best-effort.
 _LAST_UNSUPPORTED = []
+# What `float_decides` found in the last translated module, in the modes with a provable twin.
+_LAST_FLOAT_DECIDES = []
 
 # Submodules of a supported library that act as nested namespaces (e.g. `scipy.special`). Their
 # members all flatten into the top-level library's registry, so importing the submodule (e.g.
@@ -799,18 +805,206 @@ def _number(node, constants):
     return None
 
 
+# Fields of a node that hold types, not code.
+_TYPE_FIELDS = {"annotation", "returns", "type_comment"}
+_TYPE_NAMES = {"list", "dict", "set", "tuple", "frozenset", "type", "List", "Dict", "Set", "Tuple", "Optional",
+               "Union", "Callable", "Iterable", "Iterator", "Sequence", "Deque", "Literal", "Final", "Annotated",
+               "Generic", "Protocol"}
+_FAILING_FUNCTIONS = {"int", "float", "chr", "ord"}
+# Callers that go through all the items of a `map` at once, before anything else happens.
+_WHOLE_READERS = {"list", "tuple", "set", "sorted", "sum", "min", "max"}
+
+
+# Functions of a library that raise for some arguments.
+_FAILING_MEMBERS = {
+    "math": {"sqrt", "sin", "cos", "tan", "asin", "acos", "log", "log2", "log10", "log1p", "exp", "expm1", "sinh",
+             "cosh", "pow", "fmod", "floor", "ceil", "trunc", "dist", "factorial", "isqrt", "comb", "perm"},
+    "functools": {"reduce"},
+}
+
+
+def _failing_member(func):
+    return isinstance(func, dict) and func.get("library_member") in _FAILING_MEMBERS.get(func.get("library_module"), ())
+
+
+def _code_nodes(node):
+    """The nodes of `node` that are code, each with its parent."""
+    todo = [(node, None)]
+    while todo:
+        node, parent = todo.pop()
+        if isinstance(node, list):
+            todo.extend((item, parent) for item in reversed(node))
+        elif isinstance(node, dict):
+            if "node_type" in node:
+                yield node, parent
+                parent = node
+            todo.extend((value, parent) for key, value in node.items()
+                        if key not in _TYPE_FIELDS and not key.startswith("_"))
+
+
+def _bound_names(target):
+    """The names that an assignment to `target` binds: not those that it only reads (`i` in `a[i]`)."""
+    if isinstance(target, list):
+        return [name for part in target for name in _bound_names(part)]
+    if not isinstance(target, dict):
+        return []
+    if target.get("node_type") == "Name":
+        return [target.get("id")]
+    return _bound_names([target.get("elts"), target.get("value") if target.get("node_type") == "Starred" else None])
+
+
+def _tuple_arity(ty):
+    """The number of items of a type `tuple[a, b]`, None for another type."""
+    if isinstance(ty, dict) and ty.get("node_type") == "Subscript" and (ty.get("value") or {}).get("id") == "tuple":
+        parts = ty.get("slice") or {}
+        if parts.get("node_type") == "Tuple" and all(p.get("value") is not Ellipsis for p in parts.get("elts", [])):
+            return len(parts["elts"])
+    return None
+
+
+def _call_may_fail(node, constants):
+    """Whether a call of a builtin function, or of a method of a builtin type, may raise for its arguments."""
+    func, args, keywords = node.get("func") or {}, node.get("args") or [], node.get("keywords") or {}
+    first = args[0] if args else None
+    if _failing_member(func):
+        if func["library_member"] == "reduce":
+            return len(args) == 2
+        values = [_number(arg, constants) for arg in args]
+        if None in values:
+            return True
+        try:
+            getattr(math, func["library_member"])(*values)
+            return False
+        except (ValueError, TypeError, OverflowError):
+            return True
+    literal = first.get("value") if isinstance(first, dict) and first.get("node_type") == "Constant" else None
+    if func.get("node_type") == "Name":
+        name = func.get("id")
+        if name in _FAILING_FUNCTIONS and args:
+            value = literal if literal is not None else _number(first, constants)
+            if len(args) == 1 and value is not None:
+                try:
+                    getattr(builtins, name)(value)
+                    return name == "chr" and 0xD800 <= value <= 0xDFFF
+                except (ValueError, TypeError, OverflowError):
+                    return True
+            return True
+        if name in ("min", "max"):
+            return len(args) == 1 and "default" not in keywords and first.get("node_type") != "Starred" \
+                and not (first.get("node_type") in ("List", "Tuple", "Set") and first.get("elts"))
+        if name == "pow":
+            values = [_number(arg, constants) for arg in args]
+            return len(args) == 3 and not values[2] or values[1] is None or values[1] < 0
+        if name == "round":
+            return len(args) == 1 and _number(first, constants) is None
+        if name in ("next", "__pl_first"):
+            return len(args) == 1
+    if func.get("node_type") == "Attribute" and node.get("_receiver_class") is None \
+            and func.get("library_member") is None:
+        attr = func.get("attr")
+        if attr in ("center", "ljust", "rjust"):
+            fill = args[1].get("value") if len(args) == 2 else " "
+            return not (isinstance(fill, str) and len(fill) == 1)
+        return attr in ("index", "remove") and bool(args) \
+            or attr in ("split", "partition") and bool(args) and not literal
+    return False
+
+
+def _stamp_items_and_calls(module_json, constants, stores):
+    """The part of `annotate_failing_operations` on items, slices and calls."""
+    nodes = list(_code_nodes(module_json))
+    user_names = {node.get("name") for node, _ in nodes if node.get("node_type") in ("FunctionDef", "ClassDef")}
+    user_names |= set(stores)
+    arities = {}
+    for node, _ in nodes:
+        name = node.get("id") if node.get("node_type") == "Name" else node.get("arg")
+        if isinstance(name, str) and node.get("_ty") is not None:
+            arities.setdefault(name, set()).add(_tuple_arity(node["_ty"]))
+    written = {id(target) for node, _ in nodes
+               for target in [node.get("target"), *(node.get("targets") or [])] if isinstance(target, dict)}
+
+    def item_may_fail(node):
+        value, index = node.get("value") or {}, node.get("slice") or {}
+        if index.get("node_type") == "Slice":
+            step = index.get("step")
+            return isinstance(step, dict) and not (step.get("node_type") == "Constant" and step.get("value") is None) \
+                and not _number(step, constants)
+        if value.get("node_type") == "Name" and value.get("id") in _TYPE_NAMES - user_names:
+            return False
+        arity = value.get("_PastaLean_tuple_arity")
+        if value.get("node_type") == "Tuple":
+            arity = len(value.get("elts") or [])
+        elif arity is None and value.get("node_type") == "Name":
+            known = arities.get(value.get("id"), {None})
+            arity = min(known) if None not in known else None
+        k = _number(index, constants)
+        return not (arity is not None and type(k) is int and 0 <= k < arity)
+
+    found = False
+    for node, parent in nodes:
+        nt = node.get("node_type")
+        if node.get("effect_mode") is not None:
+            continue
+        if nt == "Subscript":
+            failing = id(node) not in written and item_may_fail(node)
+        elif nt == "Call":
+            func = node.get("func") or {}
+            failing = not (func.get("node_type") == "Name" and func.get("id") in user_names) \
+                and _call_may_fail(node, constants)
+            args = node.get("args") or []
+            if func.get("id") == "map" and len(args) == 2 \
+                    and (args[0].get("id") in _FAILING_FUNCTIONS - user_names or _failing_member(args[0])):
+                # `map(int, xs)` fails where an item is read: there and then only for these callers
+                outer = ((parent or {}).get("func") or {}).get("id")
+                failing = outer in _WHOLE_READERS - user_names and (parent or {}).get("node_type") == "Call" \
+                    or (parent or {}).get("node_type") == "Assign" and parent.get("value") is node \
+                    and (parent.get("target") or {}).get("_list_unpack") is True
+                if failing:
+                    args[0]["_checked_function"] = True
+        elif nt == "Tuple" and node.get("_pair_ty") is not None:
+            # the target of an assignment or of a loop, stamped by the type inference
+            failing = node.get("_list_unpack") is True or (node["_pair_ty"] or {}).get("id") == "str"
+        elif nt in ("Name", "Attribute") and _failing_member(node):
+            func = (parent or {}).get("func")
+            failing = func is not node and not node.get("_checked_function")
+        elif nt == "Name" and node.get("id") in _FAILING_FUNCTIONS | {"min", "max"} - user_names:
+            # a function that may fail, as a value that will be called: codegen refuses it
+            func = (parent or {}).get("func")
+            caller = func.get("id") if isinstance(func, dict) else None
+            passed = func is not node and caller in (
+                {"map", "filter"} if node["id"] in ("min", "max") else {"map", "filter", "reduce"} | user_names) \
+                or caller in ("sorted", "min", "max") and (parent.get("keywords") or {}).get("key") is node
+            bound = node["id"] in _FAILING_FUNCTIONS and (parent or {}).get("node_type") in ("Assign", "Return") \
+                and parent.get("value") is node
+            failing = not node.get("_checked_function") and (passed or bound)
+        else:
+            continue
+        if failing:
+            node["_may_fail"] = found = True
+    return found
+
+
+def _failing_at_top(module_json):
+    """The first statement of the module itself with an operation that may fail: it becomes a Lean constant or an `IO`
+    action, where no operation raises Python's exceptions."""
+    for stmt in module_json.get("body") or []:
+        if stmt.get("node_type") not in ("FunctionDef", "ClassDef") and not stmt.get("is_main_guard") \
+                and any(node.get("_may_fail") for node, _ in _code_nodes(stmt)):
+            return stmt["node_type"]
+    return None
+
+
 def annotate_failing_operations(module_json):
     """Under `--heap`, stamp `_may_fail` on what raises in Python and has a default in the pure runtime:
     a division by what is not known to be other than 0, `**` with an exponent that may be negative, `divmod`,
-    `range` with such a step, `assert`. Codegen then emits the operation of `PyAPI/Heap/Checked.lean`.
+    `range` with such a step, `assert`, an item, a slice whose step may be 0, and the calls of `_call_may_fail`.
+    Codegen then emits the operation of `PyAPI/Heap/Checked.lean` or `CheckedCalls.lean`.
     Returns whether there is one."""
     nodes = [n for n in _walk_json_nodes(module_json) if isinstance(n, dict)]
     stores = {}
     for node in nodes:
-        for target in (node.get("target"), node.get("targets")):
-            for part in _walk_json_nodes(target):
-                if isinstance(part, dict) and part.get("node_type") == "Name":
-                    stores[part.get("id")] = stores.get(part.get("id"), 0) + 1
+        for name in _bound_names([node.get("target"), node.get("targets")]):
+            stores[name] = stores.get(name, 0) + 1
         if node.get("node_type") == "FunctionDef":
             for name in _function_arg_names(node):
                 stores[name] = stores.get(name, 0) + 1
@@ -827,8 +1021,10 @@ def annotate_failing_operations(module_json):
         b = _number(right, constants)
         if op == "pow":
             return not (b is not None and b >= 0)
+        if op in ("lshift", "rshift"):
+            return b is None or b < 0
         return op in ("mod", "floordiv", "div") and not b
-    found = False
+    found = _stamp_items_and_calls(module_json, constants, stores)
     for node in nodes:
         nt = node.get("node_type")
         if node.get("effect_mode") is not None:
@@ -1975,6 +2171,7 @@ def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=
     rename_reserved_shadows(data)
     annotate_library_imports(data)          # inference reads library_module/member
     annotate_threaded_params(data)          # a top-level mutator hands its parameter back
+    refuse_lost_changes(data)
     if not infer_only:
         annotate_exception_effects(data)    # codegen effects only — the inferTypes task ignores them
         annotate_io_effects(data)
@@ -2461,6 +2658,20 @@ def _clear_callee_positions(module_json):
             node.pop("_callee_position", None)
 
 
+def refuse_lost_changes(module_json):
+    """`fill(a)` at the top of a module, where `fill` changes its parameter: `a` is a definition and would not change.
+    The methods of a container are refused by the visitor (`_refuse_lost_change`)."""
+    for stmt in module_json.get("body", []) if isinstance(module_json, dict) else []:
+        call = stmt.get("value") if stmt.get("node_type") == "Expr" else None
+        if isinstance(call, dict) and call.get("_threaded_params"):
+            text = (f"`{(call.get('func') or {}).get('id')}` at the top of the module changes "
+                    f"{', '.join(map(str, call['_threaded_params']))}: a module variable is a constant here, "
+                    "this would change nothing")
+            if not _BEST_EFFORT:
+                raise NotImplementedError(text)
+            logger.warning(text)
+
+
 def annotate_threaded_params(module_json):
     """Thread a TOP-LEVEL function's mutated parameters back to its callers.
 
@@ -2695,6 +2906,14 @@ def annotate_list_edges(module):
                     node["_heap_dict_item"] = True
                 return shape[1:]
             return ""
+        if kind == "Call" and (node.get("func") or {}).get("attr") in ("pop", "popleft") \
+                and node["func"].get("node_type") == "Attribute" and len(node.get("args") or []) <= 1:
+            shape = visit(node["func"].get("value"), shapes)
+            visit(node.get("args"), shapes)
+            if len(shape) >= 2:
+                # the reference that was among the items, not a new list
+                node["_returns_container"] = True
+            return shape[1:]
         if kind in {"Assign", "AnnAssign"} and (node.get("target") or {}).get("node_type") == "Name":
             target = node["target"]
             shape = visit(node.get("value"), shapes)
@@ -2833,6 +3052,7 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
     if cyclic:
         from .cyclic import lower
         _LAST_UNSUPPORTED.clear()
+        _LAST_FLOAT_DECIDES.clear()
         if (target != "command" or mode != "run" or not heap or best_effort or not imports_add
                 or generic_element or library_namespace or prove_asserts):
             return {"result": False, "error": "cyclic requires strict heap command mode run"}
@@ -2843,6 +3063,10 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
         if trace is not None:
             trace["cyclic"] = ir
         return client.cyclic_program(ir) or {"result": False, "error": "cyclic backend unavailable"}
+    if heap and not best_effort and (found := self_holding(source_code)):
+        return {"result": False, "error": f"heap mode: line {found[0]}: `{found[1]}` would hold itself, directly or "
+                                          "through another container; its type would have no end"}
+    _LAST_FLOAT_DECIDES.clear()
     # Library facts (raising / IO members) drive the effect passes inside `translate_to_json`.
     refresh_library_info(client)
     json_ir = translate_to_json(source_code, filepath, best_effort=best_effort)
@@ -2862,6 +3086,8 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
     # inference logic lives in Lean (`TypeInfer.inferModule`). On any failure the AST is unchanged.
     if ast_json.get("node_type") == "Module":
         ast_json = client.infer_types(ast_json)
+        if mode != "run":
+            _LAST_FLOAT_DECIDES.extend(float_decides(ast_json))
         # Inference stamps operators that dispatch to a raising dunder; propagate those effects.
         annotate_class_exception_effects(ast_json)
         if heap:
@@ -2870,6 +3096,9 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
             # object is seen, matching the Lean side's ref-typing. Stamps `_heap_call` on calls to
             # heap-effectful user functions so they are awaited.
             may_fail = annotate_failing_operations(ast_json)
+            if (lost := _failing_at_top(ast_json)) and not best_effort:
+                return {"result": False, "error": f"heap mode: a {lost} at the top of the module holds an operation that "
+                                                  "may raise, and nothing there can; put it in a function"}
             annotate_heap_effects(ast_json)
             # Post-inference (so inferred `_ret_ty` is available): stamp calls whose callee returns a
             # mutable container, so the caller dereferences the returned object-ref.

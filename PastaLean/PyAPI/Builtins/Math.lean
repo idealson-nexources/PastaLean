@@ -27,16 +27,21 @@ def pyPowModNat (base exp m : Nat) : Nat :=
 
 /-- Python `pow(base, exp, m)` modular exponentiation on integers, normalizing the result into
 `[0, m)` like Python. A zero modulus falls back to plain `base ^ exp` (the 2-arg form passes
-`m = 0`). Negative exponents are not supported (Python would return a float / modular inverse);
-they are clamped via `toNat`, matching competitive-programming use. -/
+`m = 0`), and there a negative exponent, a float in Python, is clamped via `toNat`. With a modulus it takes the
+inverse of the base, which must exist. The result has the sign of the modulus. -/
 def pyPow (base exp : Int) (m : Int := 0) : Int :=
   if m == 0 then
     base ^ exp.toNat
   else
     let mn := m.natAbs
     -- reduce the base into [0, m) first so `toNat` is faithful for negative bases
-    let b := ((base % m) + m) % m
-    (pyPowModNat b.toNat exp.toNat mn : Int)
+    let b := base % mn
+    let r : Int :=
+      if exp < 0 then
+        if Int.gcd base m != 1 then pyPanic "ValueError: base is not invertible for the given modulus"
+        else pyPowModNat ((Nat.gcdA b.toNat mn) % mn).toNat exp.natAbs mn
+      else pyPowModNat b.toNat exp.toNat mn
+    if m < 0 && r != 0 then r + m else r
 
 /-! ### `abs` -/
 

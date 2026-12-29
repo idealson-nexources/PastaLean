@@ -90,6 +90,10 @@ def _session_from(args, **overrides) -> Session:
 
 
 def _warn_if_degraded(result: TranslationResult) -> None:
+    if result.ok and result.float_decides:
+        logger.warning(
+            "a float decides in %s: there the theorems on the exact twin may not be about Python (docs/trust.md)",
+            "; ".join(result.float_decides))
     if result.ok and result.unsupported:
         logger.warning(
             "%d statement(s) degraded to pyUnsupported placeholders; the Lean compiles but does "

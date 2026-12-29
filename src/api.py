@@ -55,6 +55,9 @@ class TranslationResult:
     #: Source lines that best-effort replaced with `pyUnsupported(...)` placeholders. Non-empty
     #: means the Lean compiles but does not faithfully implement the Python.
     unsupported: list[str] = field(default_factory=list)
+    #: Functions where a float decides an integer, a branch or a text (`"f: int, a comparison"`), when the text holds
+    #: the provable twin: that one reads floats as exact numbers, and may differ from Python there (docs/trust.md).
+    float_decides: list[str] = field(default_factory=list)
     #: Goals `taste?` refuted instead of proving (only with `prove_asserts`): each has the theorem
     #: (`decl`), the witness as Python (`python`) and the kernel-checked `refute_at` proof.
     counterexamples: list[dict] = field(default_factory=list)
@@ -225,6 +228,7 @@ class Session:
             )
             # Set by the front end during the call above; read under the same lock.
             unsupported = list(driver._LAST_UNSUPPORTED)
+            float_decides = list(driver._LAST_FLOAT_DECIDES)
 
         if not isinstance(raw, dict) or raw.get("result") is False:
             error = raw.get("error", "translation failed") if isinstance(raw, dict) else str(raw)
@@ -248,6 +252,7 @@ class Session:
             mode=opts["mode"],
             source_path=path,
             unsupported=unsupported,
+            float_decides=float_decides,
             counterexamples=list(raw.get("counterexamples") or []),
         )
 

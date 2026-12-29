@@ -7,6 +7,7 @@ from pathlib import Path
 import tokenize
 
 from .toplevel_state import _MUTATING_METHODS, _MUTATING_LIBRARY_MEMBER_NAMES
+from .unbound import unbound
 
 BINOP_MAP = {
     ast.Add: "add",
@@ -124,6 +125,9 @@ class ASTToJsonLeanVisitorBase:
         self.unsupported_log = []       # original source of every dropped/degraded statement
         self._next_unsup_id = 0         # for naming top-level placeholder defs
         self._hoisted_classes = []      # nested classes lifted to module level with dotted names
+        self._module_values = set()     # the names that the statements of the module give a value
+        self._imports_inside = set()    # the imports whose failure a program can see: in a function or a `try`
+        self._unbound = {}              # statements that translate to nothing and may not (see `unbound`)
         self.shadowed_builtins = set()  # builtins a top-level user `def` overrides (`def max(...)`)
 
     def _is_foreign_module(self, module_name):
@@ -252,6 +256,8 @@ class ASTToJsonLeanVisitorBase:
                     "value": self._unsupported_call("pyUnsupported", src)}
         return {"node_type": "Expr", "value": self._unsupported_call("pyUnsupported", src)}
 
+    _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
     # Statements whose sub-bodies are themselves translated through `visit_body_statements`; we
     # must NOT degrade these wholesale on foreign use, or a single foreign line would swallow a
     # whole function/loop. They recurse so their inner statements degrade individually.
@@ -266,8 +272,12 @@ class ASTToJsonLeanVisitorBase:
         """Translate one statement, applying the best-effort fallback when enabled. Returns the
         IR node, or None to drop the statement (foreign imports)."""
         if not self.best_effort:
+            if top_level:
+                self._refuse_lost_change(stmt)
             return self.visit(stmt)
         if self._import_is_foreign(stmt):
+            if stmt in self._imports_inside and not self.infer_only:
+                return self._make_unsupported_node(stmt, top_level=top_level)
             return None  # foreign import contributes nothing; drop it
         if not isinstance(stmt, self._SCOPE_OR_BODY_STMTS) and self._stmt_uses_foreign(stmt):
             # For inference, keep ANY statement whose only problem is a referenced foreign name — the
@@ -278,9 +288,54 @@ class ASTToJsonLeanVisitorBase:
             if not self.infer_only:
                 return self._make_unsupported_node(stmt, top_level=top_level)
         try:
+            if top_level and not self.infer_only:
+                self._refuse_lost_change(stmt)
             return self.visit(stmt)
         except NotImplementedError:
             return self._make_unsupported_node(stmt, top_level=top_level)
+
+    def _refuse_lost_change(self, stmt):
+        """A module variable is a definition, so `a.append(1)` at the top of a module would change nothing."""
+        call = stmt.value if isinstance(stmt, ast.Expr) else None
+        if not isinstance(call, ast.Call):
+            return
+        name = getattr(call.func, "attr", getattr(call.func, "id", None))
+        changed = call.args[:1] if name in _MUTATING_LIBRARY_MEMBER_NAMES else []
+        if isinstance(call.func, ast.Attribute) and name in _MUTATING_METHODS:
+            changed = [call.func.value]
+        for target in changed:
+            if self._store_base_names(target) & self._module_values:
+                raise NotImplementedError(f"line {stmt.lineno}: `{ast.unparse(stmt)}`: a module variable is a "
+                                          "constant here, this would change nothing")
+
+    @classmethod
+    def _refuse_kept_default(cls, node):
+        """`def f(a=[])` keeps one list for all calls; here each call has a new one, which tells once `a` changes."""
+        given = node.args.posonlyargs + node.args.args
+        pairs = list(zip(given[len(given) - len(node.args.defaults):], node.args.defaults))
+        pairs += [(a, d) for a, d in zip(node.args.kwonlyargs, node.args.kw_defaults) if d is not None]
+        kept = {a.arg for a, d in pairs if isinstance(
+            d, (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp, ast.Call))}
+        for stmt in node.body if kept else ():
+            for n in ast.walk(stmt):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in _MUTATING_METHODS:
+                    changed = cls._store_base_names(n.func.value)
+                elif isinstance(n, ast.Call) and n.args and getattr(
+                        n.func, "attr", getattr(n.func, "id", None)) in _MUTATING_LIBRARY_MEMBER_NAMES:
+                    changed = cls._store_base_names(n.args[0])
+                elif isinstance(n, (ast.Subscript, ast.Attribute)) and not isinstance(n.ctx, ast.Load):
+                    changed = cls._store_base_names(n)
+                elif isinstance(n, ast.AugAssign):
+                    changed = cls._store_base_names(n.target)
+                else:
+                    continue
+                if changed & kept:
+                    raise NotImplementedError(
+                        f"line {n.lineno}: `{ast.unparse(n)}` changes the default value of `{min(changed & kept)}`, "
+                        "which Python keeps for the next calls")
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and getattr(stmt, "value", None) is not None:
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                kept -= {t.id for t in targets if isinstance(t, ast.Name)}
 
     def _new_comment_id(self):
         comment_id = str(self._next_comment_id)
@@ -370,7 +425,7 @@ class ASTToJsonLeanVisitorBase:
         for stmt in statements[start_idx:]:
             stmt_line = getattr(stmt, "lineno", cursor_line)
             result.extend(self._body_comments_between(cursor_line, stmt_line - 1, body_indent))
-            if isinstance(stmt, ast.AnnAssign) and stmt.value is None:
+            if isinstance(stmt, ast.AnnAssign) and stmt.value is None and stmt not in self._unbound:
                 cursor_line = getattr(stmt, "end_lineno", stmt_line) + 1
                 continue
             translated = self._translate_body_stmt(stmt, top_level=top_level)
@@ -823,6 +878,13 @@ class ASTToJsonLeanVisitorBase:
 
     def visit_Module(self, node):
         """Translates ast.Module to a JSON IR node."""
+        self._unbound = unbound(node)
+        self._module_values = {n.id for s in node.body if not isinstance(s, self._SCOPES) for n in ast.walk(s)
+                               if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        self._imports_inside = {
+            n for outer in ast.walk(node)
+            if isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Try))
+            for n in ast.walk(outer) if isinstance(n, (ast.Import, ast.ImportFrom)) and n.names[0].name != "*"}
         if self.best_effort:
             self.foreign_names = self._compute_foreign_names(node)
         self._hoisted_classes = []
@@ -844,12 +906,34 @@ class ASTToJsonLeanVisitorBase:
         return {"node_type": "Module", "body": self._hoisted_classes + body}
 
     def visit_Delete(self, node):
-        """Translates ast.Delete (e.g., del x) to a JSON IR node."""
-        return {
-            "node_type": "Delete",
-            "targets": [self.visit(target) for target in node.targets]
-        }
+        """Translates ast.Delete (e.g., del x) to a JSON IR node. `del x` becomes nothing, so it is refused where a
+        later read would tell (`unbound`); a field cannot be taken away from a structure."""
+        if node in self._unbound:
+            raise NotImplementedError(self._unbound[node])
+        targets, todo = [], list(node.targets)
+        while todo:
+            target = todo.pop(0)
+            if isinstance(target, (ast.Tuple, ast.List)):
+                todo[:0] = target.elts
+                continue
+            what = None
+            if isinstance(target, ast.Attribute):
+                what = "an attribute cannot be taken away from an object"
+            elif isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Slice) and (
+                    target.slice.step is not None or not isinstance(target.value, ast.Name)):
+                what = "only `del name[a:b]` is translated for slices"
+            if what:
+                raise NotImplementedError(f"line {node.lineno}: `{ast.unparse(node)}`: {what}")
+            targets.append(self.visit(target))
+        return {"node_type": "Delete", "targets": targets}
 
+
+    def _refuse_foreign_inside(self, node):
+        """An import becomes nothing: that it succeeds and shows nothing is supposed at the top of a module
+        (docs/trust.md). In a function or a `try`, a program can see that it fails."""
+        if node in self._imports_inside and self._import_is_foreign(node):
+            raise NotImplementedError(f"line {node.lineno}: `{ast.unparse(node)}`: the module is not known, and the "
+                                      "program could see that its import fails")
 
     def visit_Import(self, node):
         """Translate `import ...` statements into a lightweight IR node.
@@ -857,6 +941,7 @@ class ASTToJsonLeanVisitorBase:
         Each alias is tagged `foreign` (see `_is_foreign_module`), so the Lean header emitter can
         skip it: `import random` has no Lean module, while `import helper` (a sibling `.py`) does.
         """
+        self._refuse_foreign_inside(node)
         names = []
         for alias in node.names:
             alias_json = self.visit(alias)
@@ -870,6 +955,7 @@ class ASTToJsonLeanVisitorBase:
 
     def visit_ImportFrom(self, node):
         """Translate `from ... import ...` statements into a lightweight IR node."""
+        self._refuse_foreign_inside(node)
         return {
             "node_type": "ImportFrom",
             "module": node.module,
@@ -932,6 +1018,7 @@ class ASTToJsonLeanVisitorBase:
 
     def visit_FunctionDef(self, node):
         """Translates ast.FunctionDef to a JSON IR node."""
+        self._refuse_kept_default(node)
         mutated_globals = self._global_mutated_names(node)
         if mutated_globals:
             raise NotImplementedError(
@@ -1139,6 +1226,10 @@ class ASTToJsonLeanVisitorBase:
         """
         if node.keywords:
             raise NotImplementedError("Class keyword arguments (e.g. metaclass=) are not supported.")
+        for stmt in node.body:
+            if isinstance(stmt, ast.FunctionDef) and stmt.name == "__del__":
+                raise NotImplementedError(f"line {stmt.lineno}: `__del__`: the end of an object is not modelled, "
+                                          "nothing would call it")
         # Multiple inheritance is supported: Lean's `structure C extends B1, B2` resolves an inherited
         # method / conflicting field by MRO order (first base wins), matching Python.
         bases = []
@@ -1224,11 +1315,12 @@ class ASTToJsonLeanVisitorBase:
                 nested = self.visit(stmt)
                 nested["name"] = f"{node.name}.{stmt.name}"
                 self._hoisted_classes.append(nested)
-            elif isinstance(stmt, (ast.Pass, ast.Expr)):
+            elif isinstance(stmt, ast.Pass) or (
+                    isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)):
                 continue  # docstring or `pass`
             else:
                 raise NotImplementedError(
-                    f"Unsupported statement in class body: {type(stmt).__name__}"
+                    f"line {stmt.lineno}: unsupported statement in class body: {type(stmt).__name__}"
                 )
 
         return {
@@ -1351,6 +1443,8 @@ class ASTToJsonLeanVisitorBase:
         # regardless of target shape — including attribute targets like `self.x: int = v`
         # inside class methods (these are non-`simple`). Field types
         # are recovered separately from the raw AST in `visit_ClassDef`.
+        if node in self._unbound:
+            raise NotImplementedError(self._unbound[node])
         if node.value is not None:
             out = {
                 "node_type": "Assign",

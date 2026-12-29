@@ -1,4 +1,5 @@
 import Libraries.functools.FunctoolsDef
+import Libraries.functools.Checked
 import Libraries.Behaviour
 
 namespace Libraries.functools

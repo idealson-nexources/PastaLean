@@ -372,6 +372,23 @@ partial def nestedSubscriptSetDoElem? (target : Json) (value : TSyntax `term) :
       throwError "Subscript assignment requires the base container to be a variable \
         (`a[i]…[k] = v`); got an unsupported container expression."
 
+/-- Under `--heap`, `source` as `targetJson` (`a, b`, or with a starred name) goes through it: the list of its items,
+awaited, once there are as many as names. -/
+partial def checkedUnpackTerm (targetJson : Json) (source : TSyntax `term) : PygenM (TSyntax `term) := do
+  let elts := (targetJson.getObjValAs? (Array Json) "elts").toOption.getD #[]
+  let starred := (elts.filter (jsonNodeType? · == some "Starred")).size
+  let n := Syntax.mkNumLit (toString (elts.size - starred))
+  let star := mkIdent (if starred == 0 then ``false else ``true)
+  match source with
+  | `(($inner:term)) => checkedUnpackTerm targetJson inner
+  -- the count of what a `map` gives is known before all its calls are made
+  | `(← $call:term) =>
+    if call.raw.isOfKind ``Lean.Parser.Term.app && call.raw[0].getId == ``PastaLean.pyMapM then
+      let args : Array (TSyntax `term) := call.raw[1].getArgs.map (⟨·⟩)
+      `((← PastaLean.pyUnpackMapM $n $star $args*))
+    else `((← PastaLean.pyUnpackM $n $star $source))
+  | _ => `((← PastaLean.pyUnpackM $n $star $source))
+
 /-- Assign one element of a tuple target from `acc`, which reads it out of the already-evaluated
 RHS temp. `Subscript` elements rebuild their container, so the swap `a[i], a[j] = a[j], a[i]`
 works: the temp is evaluated before any write-back. -/
@@ -404,6 +421,9 @@ partial def tupleElementAssignDoElem (isTuple : Bool) (elt : Json) (acc : TSynta
     | some "Tuple" | some "List" =>
       let subElts := (elt.getObjValAs? (Array Json) "elts").toOption.getD #[]
       let tmp := mkIdent (← freshName `__unpack_nested)
+      let checked := mayFail elt
+      let isTuple := isTuple && !checked
+      let acc ← if checked then checkedUnpackTerm elt acc else pure acc
       let mut binds := #[← `(doElem| let $tmp:ident := $acc)]
       for i in [0:subElts.size] do
         binds := binds.push (← tupleElementAssignDoElem isTuple subElts[i]! (← unpackAccessTerm isTuple tmp i subElts.size))
@@ -622,8 +642,11 @@ def assignSyntax : (kind : SyntaxNodeKind) → Json →
               -- The popped value may be a tuple (`d, node = heappop(h)`) OR a list element
               -- (`_, i, j = heappop(q)` on a list-of-lists) — a `_list_unpack` stamp forces list access;
               -- otherwise default to a `Prod` (the popped element is usually a tuple).
-              let isTuple := target.getObjValAs? Bool "_list_unpack" != .ok true
+              let isTuple := target.getObjValAs? Bool "_list_unpack" != .ok true && !mayFail target
               let mut binds : Array (TSyntax `doElem) := #[bindValueTmp, update]
+              if mayFail target then
+                binds := binds.push
+                  (← `(doElem| let $valueTmpIdent:ident := $(← checkedUnpackTerm target valueTmpIdent)))
               for i in List.range n do
                 let acc ← unpackAccessTerm isTuple valueTmpIdent i n
                 binds := binds.push (← tupleElementAssignDoElem nestedIsTuple elts[i]! acc)
@@ -631,12 +654,16 @@ def assignSyntax : (kind : SyntaxNodeKind) → Json →
             let valueStx ← getCode value `term
             let valueTmpIdent := mkIdent (← freshName `__unpack_value)
             let unpackTmpIdent := mkIdent (← freshName `__unpack_pair)
+            let mapped := mayFail target && mayFail value
+            let valueStx ← if mapped then checkedUnpackTerm target valueStx else pure valueStx
             let bindValueTmp ←
-              if jsonUsesIOEffect value || jsonUsesMonadicEffect value then
+              if mapped then `(doElem| let $valueTmpIdent:ident := $valueStx)
+              else if jsonUsesIOEffect value || jsonUsesMonadicEffect value then
                 `(doElem| let $valueTmpIdent:ident ← $valueStx:term)
               else
                 `(doElem| let $valueTmpIdent:ident := $valueStx)
-            let bindUnpackTmp ← `(doElem| let $unpackTmpIdent:ident := $valueTmpIdent)
+            let unpacked ← if mayFail target && !mapped then checkedUnpackTerm target valueTmpIdent else pure valueTmpIdent
+            let bindUnpackTmp ← `(doElem| let $unpackTmpIdent:ident := $unpacked)
             -- `a, *b, c = src`: the `*` target collects a list slice, so `src` is list-accessed
             -- (never a `Prod`), and elements after the star index from the end.
             if let some k := starredTargetIndex? elts then
@@ -657,7 +684,7 @@ def assignSyntax : (kind : SyntaxNodeKind) → Json →
             -- `Behaviour` so it is stamped `_list_unpack` instead). To fix a mis-shaped case, extend
             -- inference, not this fallback.
             let isTuple :=
-              if target.getObjValAs? Bool "_list_unpack" == .ok true then false
+              if target.getObjValAs? Bool "_list_unpack" == .ok true || mayFail target then false
               else if target.getObjValAs? Bool "_tuple_unpack" == .ok true then true
               else jsonNodeType? value == some "Tuple" || jsonNodeType? value == some "Call"
             -- Under `--heap`, a tuple-unpack of a function returning a tuple-of-containers binds each
@@ -997,60 +1024,50 @@ partial def assignBackToReceiver (recvJson : Json) (newVal : TSyntax `term) :
       throwError "A mutating method needs a variable, subscript, or attribute receiver (`xs.append(v)`, \
         `g[i].append(v)`, `self.h.append(v)`) under value semantics."
 
-/- map to noop-/
+/-- `del`. A name is taken away without any effect: what would see it is refused in `unbound.py`. An item is taken out
+of its container, which is stored back; anything else is refused. -/
 @[pygen "Delete"]
 def deleteSyntax : (kind : SyntaxNodeKind) → Json →
     PygenM (TSyntax kind)
-  | `term, json => do
-    let .ok targetsJson := json.getObjValAs? Json "targets" | throwError
-      s!"Delete node does not have a 'targets' field or it is not a JSON value: {json}"
-    let _ ← match targetsJson with
-      | .arr arr => arr.mapM (fun targetJson => getCode targetJson `term)
-      | _ => throwError s!"Delete node 'targets' field is not an array: {targetsJson}"
-    -- We currently do not support deletion semantics, so we simply return `()`.
-    `(())
   | `doElem, json => do
-    let .ok targetsJson := json.getObjValAs? Json "targets" | throwError
-      s!"Delete node does not have a 'targets' field or it is not a JSON value: {json}"
-    let .ok targets := targetsJson.getArr? | throwError
-      s!"Delete node 'targets' field is not an array: {targetsJson}"
-    -- `del container[i]` removes an element: rebuild and reassign the container lvalue.
-    -- `del x` on a plain name is a binding removal with no runtime effect here. Other targets
-    -- (slices, attributes) are not supported and stay no-ops.
+    let .ok targets := json.getObjValAs? (Array Json) "targets" | throwError
+      s!"Delete node does not have an array of 'targets': {json}"
     let mut elems : Array (TSyntax `doElem) := #[]
     for target in targets do
-      if target.getObjValAs? String "node_type" == .ok "Subscript" then
-        let .ok containerJson := target.getObjValAs? Json "value" | throwError
-          s!"del target Subscript is missing a 'value' field: {target}"
-        let .ok sliceJson := target.getObjValAs? Json "slice" | throwError
-          s!"del target Subscript is missing a 'slice' field: {target}"
-        if (← heapContainerRef? containerJson).isSome && jsonNodeType? sliceJson == some "Slice" then
+      if jsonNodeType? target == some "Name" then
+        elems := elems.push (← noopDoElemSyntax)
+        continue
+      unless jsonNodeType? target == some "Subscript" do
+        throwError "`del` of this target is not supported: {target.compress}"
+      let .ok containerJson := target.getObjValAs? Json "value" | throwError
+        s!"del target Subscript is missing a 'value' field: {target}"
+      let .ok sliceJson := target.getObjValAs? Json "slice" | throwError
+        s!"del target Subscript is missing a 'slice' field: {target}"
+      if jsonNodeType? sliceJson == some "Slice" then
+        if (← heapContainerRef? containerJson).isSome then
           throwError "heap mode: `del` of a slice is not supported: {target.compress}"
-        if let some refCode ← heapContainerRef? containerJson then
-          let index ← heapIndexTerm sliceJson
-          elems := elems.push (← heapActionDoElem refCode #[] #[index] fun target _ index =>
-            `(doElem| PastaLean.delItemM $target $(index[0]!)))
-        else if sliceJson.getObjValAs? String "node_type" != .ok "Slice" then
-          let containerTerm ← getCode containerJson `term
-          let indexCode ← getCode sliceJson `term
-          let delIdent := mkIdent ``PastaLean.pyDelItem
-          -- The container may itself be an lvalue (`del self.q[0]`, `del g[k][0]`), so store the
-          -- shortened container back the same way an in-place method does.
-          elems := elems.push
-            (← assignBackToReceiver containerJson (← `($delIdent $containerTerm $indexCode)))
-        else
-          elems := elems.push (← `(doElem| let _ := ()))
+        let some (container, lower, upper, none) ← sliceTargetParts? target
+          | throwError "`del` of a slice with a step is not supported: {target.compress}"
+        elems := elems.push (← `(doElem| $container:ident := PastaLean.pySliceSet $container $lower $upper []))
+      else if let some refCode ← heapContainerRef? containerJson then
+        let index ← heapIndexTerm sliceJson
+        elems := elems.push (← heapActionDoElem refCode #[] #[index] fun target _ index =>
+          `(doElem| PastaLean.delItemM $target $(index[0]!)))
       else
-        elems := elems.push (← `(doElem| let _ := ()))
+        let containerTerm ← getCode containerJson `term
+        let indexCode ← getCode sliceJson `term
+        -- The container may itself be an lvalue (`del self.q[0]`, `del g[k][0]`), so store the
+        -- shortened container back the same way an in-place method does.
+        elems := elems.push (← assignBackToReceiver containerJson
+          (← `($(mkIdent ``PastaLean.pyDelItem) $containerTerm $indexCode)))
     pure ⟨mkNullNode (elems.map TSyntax.raw)⟩
   | `command, json => do
-    let .ok targetsJson := json.getObjValAs? Json "targets" | throwError
-      s!"Delete node does not have a 'targets' field or it is not a JSON value: {json}"
-    let _ ← match targetsJson with
-      | .arr arr => arr.mapM (fun targetJson => getCode targetJson `term)
-      | _ => throwError s!"Delete node 'targets' field is not an array: {targetsJson}"
-    -- We currently do not support deletion semantics, so we simply return `()`.
-    `(command| def del := ())
+    let .ok targets := json.getObjValAs? (Array Json) "targets" | throwError
+      s!"Delete node does not have an array of 'targets': {json}"
+    for target in targets do
+      unless jsonNodeType? target == some "Name" do
+        throwError "`del` of an item at the top of a module is not supported: a module variable is a constant here"
+    pure ⟨mkNullNode #[]⟩
   | _, _ => throwError s!"Unsupported syntax category for Delete node"
 
 end PastaLean

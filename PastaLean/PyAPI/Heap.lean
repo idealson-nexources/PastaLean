@@ -5,4 +5,5 @@ import PastaLean.PyAPI.Heap.Notation
 import PastaLean.PyAPI.Heap.Items
 import PastaLean.PyAPI.Heap.Dict
 import PastaLean.PyAPI.Heap.Checked
+import PastaLean.PyAPI.Heap.CheckedCalls
 import PastaLean.PyAPI.Heap.Monad

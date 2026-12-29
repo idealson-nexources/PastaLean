@@ -347,6 +347,69 @@ partial def anyMayFail (json : Json) : Bool :=
     | .obj fields => fields.toList.any (fun (_, value) => anyMayFail value)
     | _ => false
 
+/-- The functions of `Libraries/math/Checked.lean`. -/
+def raisingMath : List String :=
+  ["pyMathSqrt", "pyMathSin", "pyMathCos", "pyMathTan", "pyMathAsin", "pyMathAcos", "pyMathLog", "pyMathLog2",
+   "pyMathLog10", "pyMathLog1p", "pyMathExp", "pyMathExpm1", "pyMathSinh", "pyMathCosh", "pyMathPow", "pyMathFmod",
+   "pyMathFloor", "pyMathCeil", "pyMathTrunc", "pyMathDist", "pyMathFactorial", "pyMathIsqrt", "pyMathComb",
+   "pyMathPerm", "pyMathPowExact", "pyMathSqrtR", "pyMathLogR"]
+
+/-- Those of exact mode that fail for no real number. -/
+def totalMath : List Name :=
+  [`Libraries.math.pyMathSinR, `Libraries.math.pyMathCosR, `Libraries.math.pyMathTanR, `Libraries.math.pyMathExpR]
+
+/-- The runtime functions with a default where Python raises, and the operations that raise. -/
+def raisingFunction? : Name → Option Name
+  | ``PastaLean.pyInt => some ``PastaLean.pyIntM
+  | ``PastaLean.pyIntBase => some ``PastaLean.pyIntBaseM
+  | ``PastaLean.pyFloat => some ``PastaLean.pyFloatM
+  | ``PastaLean.pyRat => some ``PastaLean.pyRatM
+  | ``PastaLean.pyRound => some ``PastaLean.pyRoundM
+  | ``PastaLean.pyChr => some ``PastaLean.pyChrM
+  | ``PastaLean.pyOrd => some ``PastaLean.pyOrdM
+  | ``PastaLean.pyMin => some ``PastaLean.pyMinM
+  | ``PastaLean.pyMax => some ``PastaLean.pyMaxM
+  | ``PastaLean.pyMinBy => some ``PastaLean.pyMinByM
+  | ``PastaLean.pyMaxBy => some ``PastaLean.pyMaxByM
+  | ``PastaLean.pyFirst => some ``PastaLean.pyFirstM
+  | ``PastaLean.pyMap => some ``PastaLean.pyMapM
+  | ``PastaLean.pyIndex => some ``PastaLean.pyIndexM
+  | ``PastaLean.pyStringSplit => some ``PastaLean.pyStringSplitM
+  | ``PastaLean.pyPartition => some ``PastaLean.pyPartitionM
+  | ``PastaLean.pyStringCenter => some ``PastaLean.pyStringCenterM
+  | ``PastaLean.pyStringLjust => some ``PastaLean.pyStringLjustM
+  | ``PastaLean.pyStringRjust => some ``PastaLean.pyStringRjustM
+  | ``PastaLean.pySlice => some ``PastaLean.pySliceM
+  | ``PastaLean.pyStringSliceStep => some ``PastaLean.pyStringSliceStepM
+  | `Libraries.functools.pyReduce => some `Libraries.functools.pyReduceM
+  | .str `Libraries.math f =>
+    if raisingMath.contains f then some (`Libraries.math ++ Name.mkSimple (f ++ "M")) else none
+  | _ => none
+
+/-- `code`, the lowering of an expression stamped `_may_fail`, with its outer operation replaced by the one that
+raises, awaited. Another shape is refused: its default would go unseen. -/
+partial def raisingTerm (code : TSyntax `term) : PygenM (TSyntax `term) := do
+  match code with
+  | `(($inner:term)) => raisingTerm inner
+  | `(show $ty from $inner) => `((show $ty from $(← raisingTerm inner)))
+  | `($c⦋$i⦌) | `(PastaLean.pyStringGetItemStr $c $i) => `((← PastaLean.pyItemM $c $i))
+  | _ =>
+    if code.raw.isOfKind ``Lean.Parser.Term.app then
+      let f := code.raw[0].getId.eraseMacroScopes
+      if totalMath.contains f then return code
+      let raising? := if f == ``PastaLean.pyPow then
+          some (if code.raw[1].getNumArgs == 3 then ``PastaLean.pyPowModM else ``PastaLean.pyPowM)
+        else raisingFunction? f
+      if let some raising := raising? then
+        let mut args := code.raw[1]
+        if f == ``PastaLean.pyMap then
+          let some g := raisingFunction? args[0].getId.eraseMacroScopes
+            | throwError "heap mode: this `map` of a function that may fail is not supported"
+          args := args.setArg 0 (mkIdent g)
+        let call : TSyntax `term := ⟨code.raw.setArgs #[mkIdent raising, args]⟩
+        return ← `((← $call:term))
+    throwError "heap mode: no raising operation for this lowering of an operation that may fail"
+
 /-- Recursively check whether a JSON subtree uses the heap (`--heap`): a class instantiation
 (`_class_ctor`), an instance-method call (`_receiver_class`), a heap-effectful call (`_heap_call`),
 or a mutable-container literal (`List`/`Dict`/`Set`). Such code must run in `HeapM`. -/

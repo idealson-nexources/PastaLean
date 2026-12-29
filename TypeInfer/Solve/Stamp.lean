@@ -932,6 +932,8 @@ partial def listUsePorted (v : String) (allowAppend : Bool) (json : Json) : Bool
   -- A `Lambda` (usually an inlined `map`/`filter` callback, taking `v` at its own type) only needs the
   -- mutate guard.
   | some "FunctionDef" | some "ClassDef" => !(refsListName v json)
+  -- `del v[i]` and `del v[a:b]` exist for `List` alone.
+  | some "Delete" => !(refsListName v json)
   | some "Lambda" => !(mutatesNameWithin v json)
   | some "Subscript" =>
       let val := (getField json "value").getD Json.null
@@ -1556,7 +1558,11 @@ partial def stampUnpackShape (target : Json) (ty : PyType) : Json :=
         -- otherwise Lean infers it from the body (`c*ₚv` → `ℤ×ℤ`) and clashes with the real element.
         let t := match toAnnotation? ty with | some ann => t.setObjVal! "_pair_ty" ann | none => t
         match ty with
-        | .list _ => return t.setObjVal! "_list_unpack" (Json.bool true)
+        | .list e =>
+            let t := if e.isContainer then
+                t.setObjVal! "_unpack_container_mask" (Json.arr (elts.map fun _ => Json.bool true))
+              else t
+            return t.setObjVal! "_list_unpack" (Json.bool true)
         | .tuple _ =>
             -- Under `--heap` each container element unpacks to its object-ref (`Ref (List …)`); record a
             -- per-element mask so codegen registers those targets as container-refs (later len/[]/iter deref).

@@ -15,7 +15,4 @@ namespace PastaLean.User.Root
 def v :=
   "t"
 
-def del :=
-  ()
-
 end PastaLean.User.Root

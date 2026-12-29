@@ -245,6 +245,13 @@ def functionHeapRefParams (json : Json) : PygenM (Array (Name × Option String))
       | _ => pure ()
   return refs
 
+/-- Tell the lowering of a body which parameters are references. -/
+def registerHeapRefParams (refs : Array (Name × Option String)) : PygenM Unit := do
+  for (name, cls?) in refs do
+    match cls? with
+    | some cls => registerHeapVarClass name cls
+    | none => registerHeapVarContainer name
+
 /-- Whether the JSON references a library member that lowers to a `noncomputable` `ℝ`
 transcendental (`math.exp`, `math.sqrt`, …). Used to mark a generated `def` as `noncomputable`
 in exact mode — Lean rejects an unmarked `def` whose body transitively uses `Real.*`. -/
@@ -587,10 +594,7 @@ def functionValueSyntax (argInfos : Array (TSyntax `ident × Option (TSyntax `te
   -- Container/object reference params (`--heap`): a container is a `Ref (List …)` (register so
   -- `.append`/`len`/`[]`/iteration dereference), an object is a `Ref C` (register its class so `p.x`
   -- reads dereference). Function-scoped via `withFreshVariables`.
-  for (nm, cls?) in heapRefParams do
-    match cls? with
-    | some cls => registerHeapVarClass nm cls
-    | none => registerHeapVarContainer nm
+  registerHeapRefParams heapRefParams
   let usesExceptions := bodyNeedsExceptionMonad bodyElems
   let usesRealIO := bodyNeedsIOMonad bodyElems
   let useProofMonad ← shouldUseProofMonad

@@ -8,6 +8,7 @@
    the same operations in the same order as CPython.
 4. The programs of `REFUSED` are refused.
 """
+import ast
 import copy
 import itertools
 import random
@@ -17,7 +18,7 @@ from pathlib import Path
 
 from pastalean import Session
 from pastalean.backend.lean import run_program
-from pastalean.split import split
+from pastalean.split import outline, split
 
 MODULE = '''
 def weighted(xs: list[int]) -> int:
@@ -609,7 +610,9 @@ def main():
             assert "compiled Lean" in info["remark"]
             count += runs(name, code)
             altered = {"mixed": ALTERED, "early": ALTERED_EARLY}.get(name, {})
-            ir = s.to_json_ir(MODULE + source) if altered else None
+            module = ast.parse(MODULE + source)
+            kept = {n.name for n in module.body if isinstance(n, ast.FunctionDef)}
+            ir = s.to_json_ir(outline(module, kept)) if altered else None  # as `split` gives it to the backend
             for what, changes in altered.items():
                 wrong = code
                 for old, new in changes:

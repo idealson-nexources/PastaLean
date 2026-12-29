@@ -209,6 +209,8 @@ def foldBinaryOverArgs (fn : TSyntax `term) (dir : BuiltinFoldDir) (args : Array
 
 /-- Map a bare Python builtin function name to the Lean runtime symbol when it is used as a value. -/
 def mappedCallableValueCode (json : Json) : PygenM (TSyntax `term) := do
+  if mayFail json then
+    throwError "heap mode: a function that may fail, given to another, is not supported"
   match ← jsonLibraryMappedName? json with
   | some leanName =>
       pure (mkIdent leanName : TSyntax `term)
@@ -476,7 +478,7 @@ def writesIntoBoxedContainer (json : Json) : PygenM Bool := do
   | .ok name => isPyAnyElemVar (← applyRename name.toName)
   | _ => return false
 
-def callSyntaxTerm (json : Json) : PygenM (TSyntax `term) := do
+partial def callSyntaxTerm (json : Json) : PygenM (TSyntax `term) := do
     let .ok funcJson := json.getObjValAs? Json "func" | throwError
       s!"Call node does not have a 'func' field or it is not a JSON value: {json}"
     let .ok argsJson := json.getObjValAs? Json "args" | throwError
@@ -484,10 +486,15 @@ def callSyntaxTerm (json : Json) : PygenM (TSyntax `term) := do
     let argsArray ← match argsJson with
       | .arr arr => pure arr
       | _ => throwError s!"Call node 'args' field is not an array: {argsJson}"
+    let calledName := (funcJson.getObjValAs? String "id").toOption.getD ""
     if mayFail json then
-      let #[a, b] := argsArray | throwError "divmod takes two arguments"
-      return ← `((← PastaLean.pyDivmodM $(← getCode a `term) $(← getCode b `term)))
-    if ["any", "all", "next"].contains ((funcJson.getObjValAs? String "id").toOption.getD "") && (← getHeapMode) then
+      if calledName == "divmod" then
+        let #[a, b] := argsArray | throwError "divmod takes two arguments"
+        return ← `((← PastaLean.pyDivmodM $(← getCode a `term) $(← getCode b `term)))
+      -- An argument that waits for the input is awaited in place, not in a block of its own.
+      return ← raisingTerm (← (if basicJsonUsesMonadicEffect json then inlineEffectfulTerm else callSyntaxTerm)
+        (json.setObjVal! "_may_fail" (.bool false)))
+    if ["any", "all", "next"].contains calledName && (← getHeapMode) then
       -- The items are made one at a time, and those after the answer never: here all are.
       if argsArray.any fun a => jsonNodeType? a == some "GeneratorExp" && anyMayFail a then
         throwError "heap mode: `any`, `all` or `next` on a generator that may fail is not supported"
@@ -509,6 +516,11 @@ def callSyntaxTerm (json : Json) : PygenM (TSyntax `term) := do
     let mut argsCodes ←
       withBoxReturnContext ((← getBoxReturnContext) || (← writesIntoBoxedContainer json)) <|
         argsArray.mapM codeOf
+
+    -- These go through a container, and keep no reference to it.
+    if ["collections", "functools", "math"].contains
+        ((funcJson.getObjValAs? String "library_module").toOption.getD "") then
+      argsCodes ← derefBuiltinArgCodes argsArray argsCodes
 
     let .ok keyWordsJson := json.getObjVal? "keywords" | throwError
       s!"Call node does not have a 'keywords' field or it is not json pairs: {json}"
@@ -636,7 +648,9 @@ def callSyntaxTerm (json : Json) : PygenM (TSyntax `term) := do
           throwError "pop() returns a value *and* mutates its receiver; it is only supported as \
             a direct assignment `x = container.pop(...)`, not as a sub-expression."
 
-        let valCode ← getCode valueJson `term
+        let valCode ← match ← (if attr == "index" then heapContainerDeref? valueJson else pure none) with
+          | some deref => pure deref
+          | none => getCode valueJson `term
         allArgs := allArgs.push valCode
         allArgJsons := allArgJsons.push valueJson
 
@@ -844,7 +858,7 @@ def callSyntaxTerm (json : Json) : PygenM (TSyntax `term) := do
               let iter ← `($(mkIdent ``PastaLean.pyIter) $(r[0]!))
               match r[1]? with
               | some d => `(($iter).headD $d)
-              | none   => `(($iter).headD default)
+              | none   => if ← getHeapMode then `($(mkIdent ``PastaLean.pyFirst) $(r[0]!)) else `(($iter).headD default)
         | .ok "Name", .ok funcName =>
             -- `any`/`all` test each element's TRUTHINESS, so lower the iterable argument in a
             -- truthiness context — a `BoolOp` element (`x and y` on mixed-type operands) then stays a
@@ -979,6 +993,9 @@ def callSyntaxDoElem (json : Json) : PygenM (TSyntax `doElem) := do
       s!"Call node does not have a 'keywords' field or it is not json pairs: {json}"
     let .ok keyWordsMap := keyWordsJson.getObj? | throwError
       s!"Call node 'keywords' field is not a JSON object: {keyWordsJson}"
+
+    if mayFail json && funcJson.getObjValAs? String "attr" != .ok "remove" then
+      return ← `(doElem| let _ := $(← callSyntaxTerm json))
 
     let mut argsCodes ← argsArray.mapM fun j =>
       if basicJsonUsesMonadicEffect j && !basicJsonUsesIOEffect j && !basicJsonUsesIOEffect json then
@@ -1118,6 +1135,11 @@ def callSyntaxDoElem (json : Json) : PygenM (TSyntax `doElem) := do
               else pure rebuildFn
             if attr == "pop" || attr == "popleft" then
               if let some pop ← heapPopTerm? json then return ← `(doElem| let _ ← $pop:term)
+            if mayFail json then
+              let some refCode ← (if rebuildFn == ``pyRemove then heapContainerRef? valueJson else pure none)
+                | throwError "heap mode: `remove` is supported on a list or a set held by reference"
+              return ← heapActionDoElem refCode #[] argCodes fun r _ args =>
+                `(doElem| PastaLean.removeM $r $args*)
             let rebuildFn := if attr == "setdefault" && (← getHeapMode) then ``pyOrdSetdefault else rebuildFn
             let fnIdent := mkIdent rebuildFn
             return ← mutatingMethodDoElem valueJson fun recv => `($fnIdent $recv $argCodes*)

@@ -1,6 +1,7 @@
 import TypeInfer.PyType
 import PastaLean.Imports
 import Libraries.math.MathDef
+import Libraries.math.Checked
 import Libraries.Behaviour
 
 namespace Libraries.math

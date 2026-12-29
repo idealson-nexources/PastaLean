@@ -128,6 +128,8 @@ in a value position becomes a value. A sub-expression with no effect falls throu
 partial def inlineEffectfulTerm (json : Json) : PygenM (TSyntax `term) := do
   if !basicJsonUsesMonadicEffect json then
     return ← getCode json `term
+  if mayFail json && ["Call", "Subscript"].contains ((jsonNodeType? json).getD "") then
+    return ← raisingTerm (← inlineEffectfulTerm (json.setObjVal! "_may_fail" (.bool false)))
   let some nodeType := json.getObjValAs? String "node_type" |>.toOption
     | return ← getCode json `term
   match nodeType with

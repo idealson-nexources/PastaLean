@@ -217,7 +217,11 @@ def subscriptSyntax : (kind : SyntaxNodeKind) → Json →
     let valueCode ← match ← heapContainerDeref? valueJson with
       | some deref => pure deref
       | none => getCode valueJson `term
-    subscriptTermFromValue valueJson sliceJson valueCode
+    let code ← subscriptTermFromValue valueJson sliceJson valueCode
+    -- An item of a tuple whose place is known is a projection, which cannot fail.
+    let projects := code.raw.isOfKind ``Lean.Parser.Term.app
+      && [``Prod.fst, ``Prod.snd].contains code.raw[0].getId.eraseMacroScopes
+    if mayFail json && !projects then raisingTerm code else return code
   | _, _ => throwError s!"Unsupported syntax category for Subscript node"
 
 end PastaLean
