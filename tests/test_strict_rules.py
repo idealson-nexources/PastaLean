@@ -105,6 +105,154 @@ FLOW = [
             ("return a", "return b -ₚ a")]),
 ]
 
+#: Functions with lists besides: (mode, source, changes of the emitted Lean to refuse).
+LISTS = [
+    ("value", """def local(x: int) -> int:
+    xs = [x]
+    xs.append(x + 1)
+    return xs[1]
+""", [("(1 : Int)⦌", "(0 : Int)⦌"), ("(1 : Int)⦌", "(2 : Int)⦌"), ("#[x]", "#[]"), ("x +ₚ (1", "x +ₚ (2")]),
+    ("value", """def squares(n: int) -> int:
+    xs: list[int] = []
+    for i in range(n):
+        xs.append(i * i)
+    total = 0
+    for x in xs:
+        total += x
+    return total + len(xs)
+""", [("pyArrayAppend xs (i *ₚ i)", "pyArrayAppend xs i"), ("pyRange n", "pyRange (n +ₚ (1 : Int))"), ("total +ₚ x", "total -ₚ x"), ("PastaLean.pyLen xs", "n")]),
+    ("value", """def byindex(n: int) -> int:
+    xs: list[int] = []
+    for i in range(n):
+        xs.append(i * i)
+    total = 0
+    for i in range(len(xs)):
+        total += xs[i]
+    return total
+""", [("xs⦋i⦌", "xs⦋(0 : Int)⦌"), ("pyRange (PastaLean.pyLen xs)", "pyRange n +ₚ [n]"), ("xs⦋i⦌", "xs⦋-i⦌")]),
+    ("value", """def guarded(xs: list[int], k: int) -> int:
+    if k >= 0:
+        if k < len(xs):
+            return xs[k]
+    return 0
+""", [("k ≥ (0", "k > (0"), ("xs⦋k⦌", "xs⦋-k⦌"), ("k < Past", "k ≤ Past")]),
+    ("value", """def branches(a: int, b: int) -> int:
+    xs = [a, b]
+    if a < b:
+        xs.append(a)
+    else:
+        xs.append(b)
+        xs.append(a)
+    return xs[2] + len(xs) + xs[-1]
+""", [("a < b", "b < a"), ("xs := PastaLean.pyArrayAppend xs b\n", ""), ("(-1 : Int)⦌", "(1 : Int)⦌")]),
+    ("value", """def weighted_sum(xs: list[int]) -> int:
+    total = 0
+    i = 0
+    for x in xs:
+        total += i * x
+        i += 1
+    return total
+""", [("i *ₚ x", "x"), ("i +ₚ (1", "i +ₚ (2"), ("i : Int := (0", "i : Int := (1")]),
+    ("value", """def filtered(xs: list[int], low: int) -> int:
+    kept: list[int] = []
+    for x in xs:
+        if x > low:
+            kept.append(x)
+    return len(kept)
+""", [("x > low", "x ≥ low"), ("pyLen kept", "pyLen xs"), ("#[]", "#[low]")]),
+    ("value", """def two(n: int) -> int:
+    a: list[int] = []
+    b = [1]
+    for i in range(n):
+        a.append(i)
+        b.append(i)
+    s = 0
+    for i in range(len(a)):
+        s += a[i] * b[i + 1]
+    return s
+""", [("pyArrayAppend b i", "pyArrayAppend b (i +ₚ (1 : Int))"), ("b⦋i +ₚ (1 : Int)⦌", "b⦋i⦌"), ("#[(1 : Int)]", "#[]")]),
+    ("heap", """def inbranch(xs: list[int], x: int) -> int:
+    if x > 0:
+        xs.append(x)
+    return len(xs)
+""", [("x > (0", "x < (0"), ("__hc_l x", "__hc_l (0 : Int)"), ("readRefM xs", "allocM [x]")]),
+    ("heap", """def both(xs: list[int], ys: list[int], x: int) -> int:
+    n = len(xs)
+    if n < x:
+        xs.append(x)
+        n = n + 1
+    else:
+        ys.append(n)
+    return n + len(ys)
+""", [("n < x", "x < n"), ("modifyRefM ys", "modifyRefM xs"), ("n := n +ₚ (1 : Int)", "pure ()"), ("readRefM ys)\n", "readRefM xs)\n")]),
+    ("heap", """def withlocal(xs: list[int], x: int) -> int:
+    tmp = [x]
+    if x > 0:
+        tmp.append(x)
+        xs.append(len(tmp))
+    return len(tmp)
+""", [("allocM [x]", "allocM []"), ("modifyRefM tmp", "modifyRefM xs"), ("p'_hc_r_1 := xs", "p'_hc_r_1 := tmp"), ("(← PastaLean.allocM [x])", "xs")]),
+    ("heap", """def nothing(xs: list[int], x: int) -> None:
+    y = x * 2
+    if y > 0:
+        xs.append(y)
+    else:
+        xs.append(0)
+""", [("y > (0", "y ≥ (0"), ("__hc_l y", "__hc_l x")]),
+    ("value", """def remade(n: int) -> int:
+    total = 0
+    for i in range(n):
+        row = [i, n]
+        row.append(total)
+        total = row[0] + row[-1]
+    return total
+""", [("#[i, n]", "#[n, i]")]),
+]
+
+#: Lists refused, with the reason of the decision and a part of its detail or of the backend's answer.
+KEPT_OUT = [
+    # An index that may be outside: an `IndexError` that the emitted total index would hide.
+    ("def f(n: int) -> int:\n    xs = [n]\n    return xs[1]\n", "certificate-refused", "an index is not proved"),
+    ("def f(n: int) -> int:\n    xs = [n]\n    return xs[n]\n", "certificate-refused", "an index is not proved"),
+    ("def f(xs: list[int]) -> int:\n    return xs[0]\n", "certificate-refused", "an index is not proved"),
+    ("def f(xs: list[int], k: int) -> int:\n    if k <= len(xs):\n        return xs[k]\n    return 0\n",
+     "certificate-refused", "an index is not proved"),
+    ("def f(n: int) -> int:\n    xs: list[int] = []\n    for i in range(n):\n        xs.append(i)\n    return xs[0]\n",
+     "certificate-refused", "an index is not proved"),
+    ("def f(n: int) -> int:\n    xs = [n]\n    t = 0\n    for i in range(n):\n        t += xs[i]\n    return t\n",
+     "certificate-refused", "is not proved to be the one"),
+    # Another name reaches the list.
+    ("def f(n: int) -> int:\n    xs = [n]\n    ys = xs\n    ys.append(1)\n    return len(xs)\n",
+     "local-list-escapes", "xs is given a second name"),
+    ("def f(n: int) -> list[int]:\n    xs = [n]\n    return xs\n", "local-list-escapes", "xs is returned"),
+    ("def f(n: int, sink: list[list[int]]) -> int:\n    xs: list[int] = []\n    sink.append(xs)\n    xs.append(n)\n    return len(xs)\n",
+     "local-list-escapes", "xs is stored"),
+    ("def f(n: int) -> int:\n    xs = [n]\n    g(xs)\n    return len(xs)\n", "local-list-escapes", "xs is passed"),
+    ("def f(n: int) -> int:\n    xs = [n]\n    return sum(xs)\n", "local-list-escapes", "xs is passed"),
+    ("def f(n: int) -> int:\n    xs = [n]\n    ys = [xs]\n    return len(ys)\n", "local-list-escapes", "xs is stored"),
+    ("def f(n: int) -> int:\n    xs = [n]\n    def g() -> None:\n        xs.append(1)\n    g()\n    return len(xs)\n",
+     "local-list-escapes", "xs is captured"),
+    ("def f(a: list[int], b: list[list[int]]) -> None:\n    b.append(a)\n", "unsupported-effects-or-types", ""),
+    ("def f(n: int) -> int:\n    xs = [n]\n    print(len(xs), xs[0])\n    return n\n", "unsupported-effects-or-types", "Call"),
+    # The list that a loop goes through is changed in it.
+    ("def f(n: int) -> int:\n    xs = [n]\n    for x in xs:\n        if x < 5:\n            xs.append(x + 1)\n    return len(xs)\n",
+     "certificate-refused", "unbound-name"),
+    # Bound on some paths alone.
+    ("def f(n: int) -> int:\n    if n > 0:\n        xs = [n]\n    return len(xs)\n", "certificate-refused", "unbound-name"),
+    ("def f(n: int) -> int:\n    for i in range(n):\n        xs = [n]\n    return len(xs)\n", "certificate-refused", "unbound-name"),
+    # In heap mode the emitted index is total and the loops are not proved.
+    ("def f(xs: list[int], n: int) -> int:\n    xs.append(n)\n    return xs[0]\n", "unsupported-effects-or-types", "index-in-heap-mode"),
+    ("def f(xs: list[int], n: int) -> None:\n    for i in range(n):\n        xs.append(i)\n",
+     "unsupported-effects-or-types", "loop-in-heap-mode"),
+    ("def f(n: int) -> int:\n    xs = [n]\n    xs[0] = 1\n    return len(xs)\n", "unsupported-effects-or-types", ""),
+    ("def f(n: int) -> int:\n    xs = [n]\n    xs += [1]\n    return len(xs)\n", "unsupported-effects-or-types", ""),
+    ("def f(n: int) -> int:\n    xs = [n]\n    xs.pop()\n    return len(xs)\n", "unsupported-effects-or-types", ""),
+    ("def f(n: int) -> int:\n    xs = [n]\n    return len(xs[0:1])\n", "unsupported-effects-or-types", ""),
+    ("def f(n: int) -> int:\n    xs = [n]\n    xs = 3\n    return xs\n", "unsupported-effects-or-types", ""),
+    ("def f(xs: list[int]) -> int:\n    xs = [1]\n    return len(xs)\n", "unsupported-effects-or-types", ""),
+    ("def f(n: int) -> int:\n    xs = [True]\n    return len(xs)\n", "unsupported-effects-or-types", ""),
+]
+
 #: Inside of the grammar, refused by the check on paths.
 PATHS = [
     "def f(n: int) -> int:\n    if n > 0:\n        c = 1\n    return c\n",
@@ -136,7 +284,6 @@ OUTSIDE = [
     "def f(n: int) -> int:\n    n //= 2\n    return n\n",
     "def f(n: int) -> int:\n    if n > 0:\n        t = u\n        u = 1\n    return 0\n",
     "def f(n: int) -> int:\n    if n > 0:\n        print(n)\n    return 0\n",
-    "def f(a: list[int], n: int) -> int:\n    if n > 0:\n        a.append(n)\n    return 0\n",
     # A name of the fragment captured by the function or by a parameter, or used twice.
     "def len(xs: list[int]) -> int:\n    return len(xs)\n",
     "def f(xs: list[int], len: int) -> int:\n    return len(xs)\n",
@@ -147,7 +294,6 @@ OUTSIDE = [
     "def f(x: int) -> int:\n    print(x)\n    return x\n",
     "def f(x: int) -> int:\n    global y\n    return x\n",
     "def f(a: list[int]) -> list[int]:\n    return a\n",
-    "def f(a: list[int], b: list[list[int]]) -> None:\n    b.append(a)\n",
     "def f(a: list[int], x: int) -> int:\n    a.append(x)\n    return x\n    a.append(x)\n",
     "def f(x: int) -> int:\n    return True\n",
     "def f(x: int) -> int:\n    return 1.0\n",
@@ -211,6 +357,52 @@ def flows(s):
     ir = copy.deepcopy(info["trace"]["frontend"])
     ir["body"][0]["body"][2]["iter"]["args"][0]["value"] = 4
     refused(s, ir, info["certificate"], result.lean_code.replace("pyRange (3", "pyRange (4"), "certificate", "body")
+    return count
+
+
+def lists(s):
+    count = 0
+    for mode, source, changes in LISTS:
+        info, result = s.strict_candidate(source.encode())
+        assert result is not None, info
+        cert, code, ir = info["certificate"], result.lean_code, info["trace"]["frontend"]
+        assert info["rule"] == "lists" and info["mode"] == mode, info
+        assert (["allocation-unobserved"] in cert["facts"]) == (" = [" in source)
+        assert set(info["proved"]["axioms"]) <= {"propext", "Classical.choice", "Quot.sound"}
+        other, again = s.strict_candidate(rename(source).encode())
+        assert again is not None, other
+        assert other["proved"]["function"] == info["proved"]["function"] and other["certificate"] == cert
+        assert again.lean_code != code
+        for old, new in changes:
+            assert old in code, (old, code)
+            refused(s, ir, cert, code.replace(old, new, 1), "emitted")
+            count += 1
+        for i in range(len(cert["facts"])):
+            refused(s, ir, {**cert, "facts": cert["facts"][:i] + cert["facts"][i + 1:]}, code, "certificate", "facts")
+        if cert["reads"]:
+            refused(s, ir, {**cert, "reads": cert["reads"][1:]}, code, "certificate", "reads")
+        if cert["writes"]:
+            refused(s, ir, {**cert, "writes": cert["writes"][1:]}, code, "certificate", "writes")
+            refused(s, ir, {**cert, "mode": "value"}, code, "certificate", "observable-state-requires-heap")
+        refused(s, ir, {**cert, "body": cert["body"].replace("v0", "v1")}, code, "certificate", "body")
+    for source, reason, part in KEPT_OUT:
+        info, result = s.strict_candidate(source.encode())
+        assert result is None and info["reason"] == reason, (source, info)
+        assert part in info.get("detail", "") + str(info.get("error")), (source, info)
+    # The proposer is not trusted: a list stored in another, a second name, an index in heap mode.
+    source = "def f(a: list[int], b: list[list[int]]) -> None:\n    b.append(a)\n"
+    refused(s, s.to_json_ir(source), dict(
+        mode="heap", facts=[["live-int-list", 0], ["live-list-of-int-lists", 1], ["append-succeeds"]], reads=[],
+        writes=[[1]], body="v1.append(v0); "), "", "certificate", "unbound-name")
+    for source, mode, body, writes in [
+            ("def f(n: int) -> int:\n    xs = [n]\n    ys = xs\n    ys.append(1)\n    return len(xs)\n",
+             "value", "v1 = [v0]; v2 = v1; v2.append(1); return len(v1); ", []),
+            ("def f(xs: list[int], n: int) -> int:\n    xs.append(n)\n    return xs[0]\n",
+             "heap", "v0.append(v1); return v0[0]; ", [[0]])]:
+        facts = [["exact-int", 0], ["builtin-len"], ["append-succeeds"], ["allocation-unobserved"]] if mode == "value" \
+            else [["live-int-list", 0], ["exact-int", 1], ["append-succeeds"]]
+        refused(s, s.to_json_ir(source), dict(mode=mode, facts=facts, reads=writes, writes=writes, body=body), "",
+                "certificate", "index-in-heap-mode" if mode == "heap" else "unbound-name")
     return count
 
 
@@ -285,6 +477,7 @@ def main():
                        "Int → PastaLean.HeapM Val Int\n\nend ", result.lean_code, flags=re.S), "emitted")
 
         changed = flows(s)
+        told = lists(s)
 
         # The proposer is not trusted: the backend reads the IR and refuses by itself.
         pure = dict(mode="value", facts=[["exact-int", 0]], reads=[], writes=[])
@@ -301,6 +494,7 @@ def main():
         pass
     print(f"strict rules passed: {checks} functions and their renamed variants; "
           f"{len(FLOW)} with branches or loops, {changed} wrong translations of them; "
+          f"{len(LISTS)} with lists, {told} wrong translations of them, {len(KEPT_OUT)} refused; "
           f"{len(PATHS)} paths and {len(OUTSIDE)} forms refused")
 
 

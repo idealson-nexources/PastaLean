@@ -628,6 +628,12 @@ def hoistEscapingDecls (json : Json) (namesKey typesKey : String) :
     let nmName := nm.toName
     unless (← hasVar nmName) do
       let nmIdent := mkIdent nmName
+      -- A reference parameter (`--heap`) is bound already: `default` would hide the caller's object.
+      if (← getHeapMode) && ((← isHeapVarContainer nmName) || (← heapVarClassOf? nmName).isSome) then
+        decls := decls.push (← `(doElem| let mut $nmIdent:ident := $nmIdent))
+        addVar nmName
+        setMutVar nmName
+        continue
       let ann? := (jsonFieldOption json typesKey).bind (·.getObjVal? nm |>.toOption)
       let tyStx? ← match ann? with
         | some ann => stampedTypeSyntax? (Json.mkObj [("_ty", ann)])

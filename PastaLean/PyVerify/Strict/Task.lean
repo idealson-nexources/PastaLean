@@ -1,5 +1,5 @@
 import Lean
-import PastaLean.PyVerify.Strict.Flow
+import PastaLean.PyVerify.Strict.Lists
 
 /-!
 # Strict translation — the task `certify`
@@ -9,7 +9,8 @@ Takes the IR of a module, a certificate and the emitted Lean. Accepts only if
 2. the certificate passes `check`;
 3. the emitted text elaborates, and the kernel accepts, for its own definition `f`,
    `∀ x₀ …, f x₀ … = Fn.run fn [x₀, …]` (heap), `Fn.value fn [x₀, …]` (value) or `Flow.value fn [x₀, …]`
-   (integer function with branches, locals or loops).
+   (integer function with branches, locals or loops); with lists besides, `Lists.Prog.value fn [x₀, …] =
+   .ok (f x₀ …)` (value: no index is outside of its list) or `f x₀ … = Lists.Prog.run fn [x₀, …]` (heap).
 The caller (`src/strict.py`) only proposes: what it says wrong is refused.
 -/
 set_option autoImplicit false
@@ -29,6 +30,11 @@ deriving instance Lean.ToExpr for Rel
 deriving instance Lean.ToExpr for Cond
 deriving instance Lean.ToExpr for Block
 deriving instance Lean.ToExpr for Flow
+deriving instance Lean.ToExpr for Lists.Term
+deriving instance Lean.ToExpr for Lists.Test
+deriving instance Lean.ToExpr for Lists.Source
+deriving instance Lean.ToExpr for Lists.Block
+deriving instance Lean.ToExpr for Lists.Prog
 
 /-! ## The function in the IR -/
 
@@ -185,10 +191,10 @@ where readOp (j : Json) : Bind Op := match text j "op" with
 
 def readCond (j : Json) : Bind Cond := do
   unless kind j == "Compare" do throw s!"condition {kind j}"
-  let rel ← match text j "op" with
-    | "lt" => pure Rel.lt | "le" => pure .le | "gt" => pure .gt | "ge" => pure .ge
-    | "eq" => pure .eq | "ne" => pure .ne | o => throw s!"comparison {o}"
-  return ⟨rel, ← readArith (field j "left"), ← readArith (field j "right")⟩
+  return ⟨← readRel j, ← readArith (field j "left"), ← readArith (field j "right")⟩
+where readRel (j : Json) : Bind Rel := match text j "op" with
+  | "lt" => pure .lt | "le" => pure .le | "gt" => pure .gt | "ge" => pure .ge
+  | "eq" => pure .eq | "ne" => pure .ne | o => throw s!"comparison {o}"
 
 /-- The slot of a target; `f` is the name of the function. -/
 def bindSlot (f : String) (j : Json) : Bind Nat := do
@@ -238,6 +244,87 @@ def readFlow (h : Head) : Read Flow := do
   let (body, _) ← (readBlock h.name h.body).run h.names
   return ⟨h.types.size, body⟩
 
+/-! ### Lists with branches, locals and loops -/
+
+def slotOf (j : Json) : Bind Nat := do
+  unless kind j == "Name" do throw s!"a name where {kind j} is"
+  match (← get).idxOf? (text j "id") with
+  | some x => return x
+  | none => throw s!"unbound name {text j "id"}"
+
+partial def readTerm (j : Json) : Bind Lists.Term := do
+  match kind j with
+  | "Constant" => return .lit (← readNat j)
+  | "Name" => return .var (← slotOf j)
+  | "UnaryOp" =>
+    unless text j "op" == "neg" do throw s!"operator {text j "op"}"
+    return .neg (← readTerm (field j "operand"))
+  | "BinOp" => return .bin (← readArith.readOp j) (← readTerm (field j "left")) (← readTerm (field j "right"))
+  | "Call" =>
+    let a ← plainCall j
+    unless kind (field j "func") == "Name" && text (field j "func") "id" == "len" do throw "call"
+    return .len (← slotOf a)
+  | "Subscript" => return .item (← slotOf (field j "value")) (← readTerm (field j "slice"))
+  | k => throw s!"expression {k}"
+
+def isInts (j : Json) : Bool := match readTy j with | .ok .ints => true | _ => false
+
+partial def readListBlock (f : String) : List Json → Bind Lists.Block
+  | [] => return .done
+  | j :: rest => do
+    match kind j with
+    | "Pass" => readListBlock f rest
+    | "Return" =>
+      unless rest.isEmpty do throw "code after return"
+      return .ret (← readTerm (field j "value"))
+    | "Assign" =>
+      let v := field j "value"
+      let ty := field j "_decl_ty"
+      if kind v == "List" then
+        unless isEmpty ty || isInts ty do throw "type of a local"
+        let as ← (items v "elts").toList.mapM readTerm
+        return .new (← bindSlot f (field j "target")) as (← readListBlock f rest)
+      unless isEmpty ty || isInt ty do throw "type of a local"
+      let e ← readTerm v
+      return .set (← bindSlot f (field j "target")) e (← readListBlock f rest)
+    | "AugAssign" =>
+      let x ← slotOf (field j "target")
+      let e ← readTerm (field j "value")
+      return .set x (.bin (← readArith.readOp j) (.var x) e) (← readListBlock f rest)
+    | "Expr" =>
+      let call := field j "value"
+      let a ← plainCall call
+      let m := field call "func"
+      unless kind m == "Attribute" && text m "attr" == "append" do throw "method"
+      return .push (← slotOf (field m "value")) (← readTerm a) (← readListBlock f rest)
+    | "If" =>
+      let c ← readTest (field j "test")
+      let yes ← readListBlock f (items j "body").toList
+      let no ← readListBlock f (items j "orelse").toList
+      return .ite c yes no (← readListBlock f rest)
+    | "For" =>
+      unless isEmpty (field j "orelse") do throw "loop"
+      let src ← readSrc (field j "iter")
+      let i ← bindSlot f (field j "target")
+      let body ← readListBlock f (items j "body").toList
+      return .loop i src body (← readListBlock f rest)
+    | k => throw s!"statement {k}"
+where
+  readTest (j : Json) : Bind Lists.Test := do
+    unless kind j == "Compare" do throw s!"condition {kind j}"
+    return ⟨← readCond.readRel j, ← readTerm (field j "left"), ← readTerm (field j "right")⟩
+  readSrc (r : Json) : Bind Lists.Source := do
+    if kind r == "Name" then return .items (← slotOf r)
+    unless kind r == "Range" && text (field r "func") "id" == "range" && isEmpty (field r "keywords") do throw "loop"
+    let #[n] := items r "args" | throw "range with a start"
+    return .range (← readTerm n)
+
+def readProg (h : Head) : Read Lists.Prog := do
+  let unit := kind h.returns == "Constant" && isEmpty (field h.returns "value")
+  unless unit || isInt h.returns do throw "type"
+  let (body, _) ← (readListBlock h.name h.body).run h.names
+  return ⟨h.types.toList, body, unit⟩
+
 /-! ## The certificate, as JSON -/
 
 def Place.toJson : Place → Json | .param x => .arr #[x] | .edge x k => .arr #[x, k]
@@ -245,7 +332,7 @@ def Fact.toJson : Fact → Json
   | .exactInt x => .arr #["exact-int", x] | .intList x => .arr #["live-int-list", x]
   | .rowList x => .arr #["live-list-of-int-lists", x] | .edges x n => .arr #["at-least-edges", x, n]
   | .builtinRange => .arr #["builtin-range"] | .builtinLen => .arr #["builtin-len"] | .builtinValueError => .arr #["builtin-ValueError"]
-  | .appendSucceeds => .arr #["append-succeeds"]
+  | .appendSucceeds => .arr #["append-succeeds"] | .newUnobserved => .arr #["allocation-unobserved"]
 def Mode.toJson : Mode → Json | .value => "value" | .heap => "heap"
 
 def readPlaceJson : Json → Read Place
@@ -265,6 +352,7 @@ def readFact (j : Json) : Read Fact := do
     | "builtin-range", none, _ => pure .builtinRange
     | "builtin-ValueError", none, _ => pure .builtinValueError
     | "append-succeeds", none, _ => pure .appendSucceeds
+    | "allocation-unobserved", none, _ => pure .newUnobserved
     | _, _, _ => throw s!"unknown fact {j.compress}"
   return f
 
@@ -301,6 +389,40 @@ def Block.text : Block → String
   | .set x e rest => s!"v{x} = {e.text}; {rest.text}"
   | .ite c a b rest => s!"if {c.left.text} {c.rel.text} {c.right.text} [ {a.text}] else [ {b.text}]; {rest.text}"
   | .loop i n body rest => s!"for v{i} in range({n.text}) [ {body.text}]; {rest.text}"
+
+namespace Lists
+
+def Term.text : Term → String
+  | .lit n => toString n | .var x => s!"v{x}" | .neg a => s!"(-{a.text})"
+  | .bin o a b => s!"({a.text} {match o with | .add => "+" | .sub => "-" | .mul => "*"} {b.text})"
+  | .len x => s!"len(v{x})" | .item x k => s!"v{x}[{k.text}]"
+
+def Block.text : Block → String
+  | .done => ""
+  | .ret e => s!"return {e.text}; "
+  | .set x e rest => s!"v{x} = {e.text}; {rest.text}"
+  | .new x as rest => s!"v{x} = [{", ".intercalate (as.map Term.text)}]; {rest.text}"
+  | .push x e rest => s!"v{x}.append({e.text}); {rest.text}"
+  | .ite c a b rest => s!"if {c.left.text} {c.rel.text} {c.right.text} [ {a.text}] else [ {b.text}]; {rest.text}"
+  | .loop i src body rest =>
+    s!"for v{i} in {match src with | .range n => s!"range({n.text})" | .items x => s!"v{x}"} [ {body.text}]; {rest.text}"
+
+def Prog.refusal (fn : Prog) (c : Certificate) : Option String :=
+  if !fn.closed then some "unbound-name-or-end-without-return"
+  else if c.reads != fn.reads then some "reads"
+  else if c.writes != fn.writes then some "writes"
+  else if c.facts != fn.needs then some "facts"
+  else if c.mode == .value && !fn.pure then some "observable-state-requires-heap"
+  else if c.mode == .heap && fn.body.loops false then some "loop-in-heap-mode"
+  else if c.mode == .heap && fn.body.terms.any (·.indexes) then some "index-in-heap-mode"
+  else none
+
+theorem Prog.refusal_none {fn : Prog} {c : Certificate} (h : fn.refusal c = none) : fn.check c = true := by
+  simp only [Prog.refusal] at h
+  repeat (split at h; · simp at h)
+  rcases hm : c.mode <;> simp_all [Prog.check, Prog.plainHeap]
+
+end Lists
 
 /-- The first rule that the certificate breaks; `none` exactly when it passes (`refusal_none`). -/
 def refusal (fn : Fn) (c : Certificate) : Option String :=
@@ -497,29 +619,215 @@ partial def closeFlow (fn : Flow) (fuel : Nat) : TacticM Unit := do
   unless done do throwError "a loop of the emitted program is not the one of the source"
   closeFlow fn (fuel - 1)
 
+/-! ### Loops on lists -/
+
+namespace Lists
+
+/-- The slots that a block binds, integers and lists. -/
+def Block.binds : Block → List Nat × List Nat
+  | .done | .ret _ => ([], [])
+  | .set x _ rest => (rest.binds.1.insert x, rest.binds.2)
+  | .new x _ rest | .push x _ rest => (rest.binds.1, rest.binds.2.insert x)
+  | .ite _ a b rest => (a.binds.1 ∪ b.binds.1 ∪ rest.binds.1, a.binds.2 ∪ b.binds.2 ∪ rest.binds.2)
+  | .loop i _ body rest => ((body.binds.1 ∪ rest.binds.1).insert i, body.binds.2 ∪ rest.binds.2)
+
+/-- The least and the greatest number of `append` to `x`; none if the block makes the list again. -/
+def Block.grows (x : Nat) : Block → Option (Nat × Nat)
+  | .done | .ret _ => some (0, 0)
+  | .set _ _ rest => rest.grows x
+  | .new y _ rest => if x = y then none else rest.grows x
+  | .push y _ rest => (rest.grows x).map fun (a, b) => if x = y then (a + 1, b + 1) else (a, b)
+  | .ite _ yes no rest => do
+    let (a, b) ← yes.grows x
+    let (c, d) ← no.grows x
+    let (m, n) ← rest.grows x
+    return (min a c + m, max b d + n)
+  | .loop .. => none
+
+def Block.loopList : Block → List (Nat × Block)
+  | .done | .ret _ => []
+  | .set _ _ rest | .new _ _ rest | .push _ _ rest => rest.loopList
+  | .ite _ a b rest => a.loopList ++ b.loopList ++ rest.loopList
+  | .loop i _ body rest => (i, body) :: rest.loopList
+
+/-- The types in the state of a loop, in order; is it a list? -/
+private partial def shape (t : Lean.Expr) : List Bool :=
+  match t.getAppFnArgs with
+  | (``MProd, #[a, b]) | (``Prod, #[a, b]) => a.isAppOf ``Array :: shape b
+  | (``Array, _) => [true]
+  | (``PUnit, _) => []
+  | _ => [false]
+
+/-- The ways to give the components of a state a slot of their type, all different. -/
+private def guesses : List Bool → List Nat → List Nat → List (List Nat)
+  | [], _, _ => [[]]
+  | true :: s, xs, ls => ls.flatMap fun l => (guesses s xs (ls.erase l)).map (l :: ·)
+  | false :: s, xs, ls => xs.flatMap fun x => (guesses s (xs.erase x) ls).map (x :: ·)
+
+open Lean.Elab.Tactic in
+/-- As `Strict.replaceLoop`, for `turns` on lists. Besides, a list that grows in the loop has at most and at
+least as many items as the turns may add; `emitted = none` is a loop that the emitted program has lost. -/
+def replaceLoop (emitted : Option Lean.Expr) (source : Lean.Expr) (body : Block) (guess : List Nat) :
+    TacticM Unit := Term.withoutErrToSorry <| withoutRecover <| withMainContext do
+  let #[step, i, js, env, lenv] := source.getAppArgs | throwError "loop"
+  let quoteNat (n : Nat) := Syntax.mkNumLit (toString n)
+  let e := mkIdent `e
+  let l := mkIdent `l
+  let t := mkIdent `t
+  let env' ← Term.exprToSyntax env
+  let lenv' ← Term.exprToSyntax lenv
+  let one (c : TSyntax `term) (k : Nat) (isList : Bool) : TacticM (TSyntax `term) := do
+    let k' := quoteNat k
+    unless isList do return ← `($e $k' = $c)
+    match body.grows k with
+    | none => `($l $k' = ($c).toList)
+    | some (a, b) => `($l $k' = ($c).toList ∧ ($lenv' $k').length + $t * $(quoteNat a) ≤ ($c).toList.length ∧
+        ($c).toList.length ≤ ($lenv' $k').length + $t * $(quoteNat b))
+  let rec parts : TSyntax `term → List (Nat × Bool) → TacticM (TSyntax `term)
+    | _, [] => `(True)
+    | c, [(k, b)] => one c k b
+    | c, (k, b) :: rest => do `($(← one (← `(($c).1)) k b) ∧ $(← parts (← `(($c).2)) rest))
+  let some i' := i.nat? <|> i.rawNatLit? | throwError "slot"
+  let quoteList (ks : List Nat) : TacticM (TSyntax `term) := do
+    let ks : TSyntaxArray `term := (ks.map fun k => ⟨quoteNat k⟩).toArray
+    `(([$ks,*] : List Nat))
+  let slots ← quoteList (body.binds.1.insert i')
+  let lslots ← quoteList body.binds.2
+  let (type, start, f) ← match emitted with
+    | some loop => do
+      let args := loop.getAppArgs
+      let s := args[args.size - 2]!
+      pure (← inferType s, ← Term.exprToSyntax s, ← Term.exprToSyntax args[args.size - 1]!)
+    | none => do pure (mkConst ``Unit, ← `(()), ← `(fun _ _ => ForInStep.yield ()))
+  let st := mkIdent `s
+  let type' ← Term.exprToSyntax type
+  let all ← parts st (guess.zip (if emitted.isSome then shape type else []))
+  let now := mkIdent `now
+  let close ← `(tactic| (
+    (repeat' apply And.intro) <;> first | rfl | exact trivial | omega | (simp_all; done) | (simp_all; omega)))
+  evalTactic (← `(tactic| (
+    have key := loop_same (f := $f) (i := $(← Term.exprToSyntax i)) (s := $start) (e := $env') (l := $lenv')
+      (items := $(← Term.exprToSyntax js)) (step := $(← Term.exprToSyntax step))
+      (fun ($t : Nat) ($st : $type') ($e : Env) ($l : LEnv) =>
+        (∀ k, k ∉ $slots → $e k = $env' k) ∧ (∀ k, k ∉ $lslots → $l k = $lenv' k) ∧ $all)
+      (by
+        refine ⟨fun _ _ => rfl, fun _ _ => rfl, ?_⟩
+        try list_simp
+        all_goals first | done | $close:tactic)
+      (by
+        intro t j hj s e l ⟨same, sameL, now⟩
+        try replace hj := counted_get hj
+        try list_simp at now
+        try list_simp
+        try split_ifs
+        all_goals try list_simp
+        all_goals first
+          | (refine ⟨_, _, _, rfl, rfl, fun k hk => ?_, fun k hk => ?_, ?_⟩
+             · try simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hk
+               simp [Env.set_apply, ints, hk, same k]
+             · try simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hk
+               simp [LEnv.set_apply, lists, hk, sameL k]
+             · try list_simp
+               all_goals first | done | $close:tactic)
+          | (exfalso; omega)
+          | (exfalso; simp_all; done)
+          | (exfalso; simp_all; omega))
+    obtain ⟨e, l, ended, same, sameL, $now⟩ := key
+    simp only [ended])))
+  noError
+  if let some loop := emitted then
+    evalTactic (← `(tactic| generalize $(← Term.exprToSyntax loop) = s at $now:ident ⊢))
+  evalTactic (← `(tactic| ((try list_simp at $now:ident); (try list_simp))))
+
+open Lean.Elab.Tactic in
+/-- The goal is `Prog.value fn [x₀, …] = .ok (body of f)`, simplified. -/
+partial def closeValue (fn : Prog) (fuel : Nat) : TacticM Unit := do
+  if (← getUnsolvedGoals).isEmpty then return
+  let goal := (← instantiateMVars (← getMainTarget)).consumeMData
+  let known (e : Lean.Expr) := !e.containsConst fun c => c == ``turns || c == ``ForIn.forIn
+  if goal.isFalse || goal.eq?.any fun (_, left, _) => left.isAppOf ``Except.error then
+    try evalTactic (← `(tactic| (exfalso; first | omega | (simp_all; done) | (simp_all; omega))))
+    catch _ => throwError "an index is not proved to be within its list"
+    return
+  let sources := innermost ``turns 5 goal
+  if fuel = 0 then throwError "too many branches or loops"
+  if let some choice := goal.find? fun e =>
+      e.isAppOfArity ``ite 5 && !e.hasLooseBVars && known e.getAppArgs[1]! then
+    withMainContext do
+      let c ← Term.exprToSyntax choice.getAppArgs[1]!
+      evalTactic (← `(tactic| by_cases side : $c <;> try list_simp))
+      for g in (← getUnsolvedGoals) do
+        setGoals [g]
+        closeValue fn (fuel - 1)
+      setGoals []
+    return
+  if sources.isEmpty then
+    evalTactic (← `(tactic| first | done | rfl | (simp_all; done) | (simp_all; omega)))
+    return
+  let done ← withMainContext do
+    let loops := innermost ``ForIn.forIn (← getConstInfo ``ForIn.forIn).type.getForallArity goal
+    for source in sources do
+      for emitted in loops.map some |>.push none do
+        for (i, body) in fn.body.loopList.eraseDups do
+          unless (source.getAppArgs[1]!.nat? <|> source.getAppArgs[1]!.rawNatLit?) == some i do continue
+          let guess ← match emitted with
+            | none => pure [[]]
+            | some loop => pure (guesses (shape (← inferType loop.getAppArgs[loop.getAppNumArgs - 2]!))
+                body.binds.1 body.binds.2)
+          for kept in guess do
+            let saved ← saveState
+            try
+              replaceLoop emitted source body kept
+              return true
+            catch _ => saved.restore
+    return false
+  unless done do throwError "a loop of the emitted program is not proved to be the one of the source"
+  closeValue fn (fuel - 1)
+
+open Lean.Elab.Tactic in
+/-- The goal is `body of f = Prog.run fn [x₀, …]`, simplified: the same steps in the same order, a branch
+being split on both sides. -/
+partial def closeHeap (fuel : Nat) : TacticM Unit := do
+  for g in (← getUnsolvedGoals) do
+    setGoals [g]
+    if fuel = 0 then throwError "too many steps"
+    let saved ← saveState
+    try evalTactic (← `(tactic| with_reducible rfl)); continue catch _ => saved.restore
+    evalTactic (← `(tactic| first
+      | (split_ifs <;> try heap_simp)
+      | (refine congrArg (Bind.bind _) (funext fun _ => ?_))))
+    closeHeap (fuel - 1)
+  setGoals []
+
+end Lists
+
 /-! ## The theorem on the emitted definition -/
 
-inductive Source | line (fn : Fn) | flow (fn : Flow)
+inductive Source | line (fn : Fn) | flow (fn : Flow) | lists (fn : Lists.Prog)
 
-def Source.text : Source → String | .line fn => fn.text | .flow fn => fn.body.text
+def Source.text : Source → String | .line fn => fn.text | .flow fn => fn.body.text | .lists fn => fn.body.text
 def Source.refusal : Source → Certificate → Option String
-  | .line fn, c => Strict.refusal fn c | .flow fn, c => fn.refusal c
+  | .line fn, c => Strict.refusal fn c | .flow fn, c => fn.refusal c | .lists fn, c => fn.refusal c
 def Source.repr : Source → String
   | .line fn => (Repr.reprPrec fn 0).pretty | .flow fn => (Repr.reprPrec fn 0).pretty
+  | .lists fn => (Repr.reprPrec fn 0).pretty
 
-/-- Straight functions first; what is outside of them may be an integer function with a flow. -/
+/-- Straight functions first; what is outside of them may be an integer function with a flow, or one with lists. -/
 def readSource (ir : Json) : Read (String × Source) := do
   let h ← readHead ir
   match readFn h with
   | .ok fn => return (h.name, .line fn)
   | .error why => match readFlow h with
     | .ok fn => return (h.name, .flow fn)
-    | .error other => throw s!"{why} / {other}"
+    | .error other => match readProg h with
+      | .ok fn => return (h.name, .lists fn)
+      | .error last => throw s!"{why} / {other} / {last}"
 
 /-- States and proves `∀ xs, f xs = meaning of fn at xs`; gives the statement and the axioms used. -/
 def proveSame (f : Name) (source : Source) (mode : Mode) (val : Name) : MetaM (String × Array Name) := do
   let (fnE, params) := match source with
     | .line fn => (toExpr fn, fn.params) | .flow fn => (toExpr fn, List.replicate fn.arity .int)
+    | .lists fn => (toExpr fn, fn.params)
   let ints := mkApp (mkConst ``List [.zero]) (mkConst ``Int)
   let list (t : Lean.Expr) := mkApp (mkConst ``List [.zero]) t
   let ref (t : Lean.Expr) := mkApp (mkConst ``Ref) t
@@ -534,14 +842,21 @@ def proveSame (f : Name) (source : Source) (mode : Mode) (val : Name) : MetaM (S
   withLocalDeclsD decls fun xs => do
     let env ← if let .flow _ := source then mkListLit (mkConst ``Int) xs.toList else
       mkListLit (mkConst argTy) ((params.zip xs.toList).map fun (t, x) => mkApp (mkConst (ctor t)) x)
-    let left := mkAppN (mkConst f) xs
-    let right ← if mode == .heap then
+    let call := mkAppN (mkConst f) xs
+    let left ← match source, mode with
+      | .lists _, .value => mkAppM ``Lists.Prog.value #[fnE, env]
+      | _, _ => pure call
+    let right ← if let .lists fn := source then
+        if mode == .value then mkAppOptM ``Except.ok #[mkConst ``PyException, none, call]
+        else mkAppOptM (if fn.unit then ``Lists.Prog.act else ``Lists.Prog.run) #[mkConst val, none, fnE, env]
+      else if mode == .heap then
         let rows ← if params.contains .rows then pure none
           else some <$> mkAppOptM ``rowsAsInts #[mkConst val, none]
         mkAppOptM ``Fn.run #[mkConst val, none, rows, fnE, env]
       else if let .flow _ := source then mkAppM ``Flow.value #[fnE, env]
       else mkAppM ``Fn.value #[fnE, env]
     Meta.check left
+    Meta.check right
     let goalTy ← mkEq left right
     let goal ← mkFreshExprMVar goalTy
     let g ← goal.mvarId!.deltaTarget (· == f)
@@ -550,6 +865,13 @@ def proveSame (f : Name) (source : Source) (mode : Mode) (val : Name) : MetaM (S
       | .flow fn =>
         Lean.Elab.Tactic.evalTactic (← `(tactic| try flow_simp))
         closeFlow fn 32
+      | .lists fn =>
+        if mode == .value then
+          Lean.Elab.Tactic.evalTactic (← `(tactic| try list_simp))
+          Term.withoutErrToSorry <| Lean.Elab.Tactic.withoutRecover <| Lists.closeValue fn 64
+        else
+          Lean.Elab.Tactic.evalTactic (← `(tactic| try heap_simp))
+          Term.withoutErrToSorry <| Lean.Elab.Tactic.withoutRecover <| Lists.closeHeap 64
       | .line _ => Lean.Elab.Tactic.evalTactic (← `(tactic| strict_same)))).run'
     noError
     unless rest.isEmpty do throwError "open goals {rest}"

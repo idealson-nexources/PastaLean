@@ -8,7 +8,7 @@ consulted; the digests in the answer are there to trace a result back to its inp
    facts that the caller must establish (by position of the parameter), and the places read and written, in
    program order, and the body with the parameters numbered. It is not trusted.
 2. `PastaLean/PyVerify/Strict/Task.lean`, task `certify`: reads the function again, from the IR, into `Fn`, or into
-   `Flow` when it has branches, locals or loops.
+   `Flow` when it has branches, locals or loops, or into `Lists.Prog` when it has lists besides.
    Variables become positions, so a renamed function is the same `Fn`. A function or parameter called `len`,
    `int`, `list`, `range` or `ValueError`, or two equal names, are refused.
 3. `Rules.lean`, `check`: the certificate must have exactly the facts, reads and writes of the function, and
@@ -66,12 +66,64 @@ relates it to the loop of the emitted `do`. The certificate has mode `value`, no
 neither on what other slots hold nor on the default of `Flow.value`). Refused: a name that some path leaves
 unbound, a path without return, code after the return, `return` in a loop, a loop in a loop, a target that is
 already bound, assigned in the body or read after the loop. Outside of the fragment: `and`/`or`/`not`, chained
-comparisons, `//`, `%`, `while`, `break`, `range` with a start, lists together with branches or locals.
+comparisons, `//`, `%`, `while`, `break`, `range` with a start.
 
 The proof about the emitted definition is searched at each translation: one normal form for both sides, then
 for each loop a relation between the tuple and the slots, kept by one turn (`loop_same`) and so for every
 length. A search that fails is a refusal; one that succeeds is checked by the kernel. The front end removes a
 variable that is never read: such a function is refused, the IR being no longer the text that was read.
+
+## Lists with branches, locals and loops (`Lists.lean`)
+
+The parameters are integers and `list[int]`; the function returns an integer or `None`. Besides what `Flow`
+has: `xs = [a, b]` or `xs: list[int] = []` (a list made in the function), `xs.append(e)`, `len(xs)`, `xs[e]`,
+`for x in xs`. A slot is an integer or a list for the whole function. `Prog` is the one syntax, with two meanings:
+
+- `Prog.value` computes on the contents, in `Except PyException Int`; a list made in the function is a value.
+- `Prog.run` works on the heap, `Prog.act` the same for `None`: a list is a cell.
+
+**A list made in the function has one name.** The grammar gives it no way out: `ys = xs`, `return xs`,
+`sink.append(xs)`, `g(xs)`, `[xs]`, a closure on `xs` are refused with the reason `local-list-escapes`, and
+`detail` says which one. The backend refuses them by itself: a list where an integer is expected is an unbound
+name for it. A list parameter is never bound again, and a loop does not change the list that it goes through.
+
+**Mode.** `value` if the function returns an integer and appends to nothing but its own lists; `heap` if it
+appends to a parameter or returns `None`. The emitted value definition holds the list in an `Array Int`.
+
+**Theorem at each translation.** Value: `∀ x₀ …, Prog.value fn [x₀, …] = .ok (f x₀ …)`. Heap:
+`∀ x₀ …, f x₀ … = Prog.run fn [x₀, …]` (or `Prog.act`).
+
+**`IndexError`.** It is an outcome of both meanings. The emitted value definition has no exceptions, and its
+index is total: the `.ok` of the theorem says that no index of the function is outside, whatever the arguments.
+When this is not proved the function is refused (`an index is not proved to be within its list`, or the loop that
+has the index). What the search knows: the tests of the enclosing branches, the length of a literal, and for a
+list that grows in a loop the least and greatest number of `append` per turn. Under `--heap` the emitted index is
+total too, and what would say that it is inside depends on the heap: an index in heap mode is refused
+(`index-in-heap-mode`), and so are loops there (`loop-in-heap-mode`), whose proof is not written.
+
+**Facts.** `allocation-unobserved` when a list is made: making it succeeds, and nobody looks at memory, at the
+collector or at the frames. The others are those of the other rules.
+
+Proved once, for every accepted certificate:
+
+- `value_sound`: whatever the aliases between the arguments, the function on the heap ends with the integer or the
+  `IndexError` of `Prog.value` on the contents, and every cell that was there holds what it held (`Kept`): the
+  lists made in the function leave nothing that the caller can see. `value_sound_from`: no unbound name is read.
+- `writes_sound`: a cell of the caller that changes, even if the function raises, is that of a parameter named by a
+  write of the certificate.
+- `Prog.refusal_none` (`Task.lean`): the reasons given for a refusal cover `check`.
+
+What value mode saves, on the same functions translated both ways, for the same property (`f` returns this
+number; on the heap, also that the cells of the caller stay). Terms are counted as distinct nodes; three general
+lemmas on the heap (a cell made, an item added, a cell read) are not counted:
+
+| Function | Lines, value / heap | Term, value / heap | Hypotheses, value / heap |
+|---|---|---|---|
+| an `append`, then `len` | 1 / 6 | 8 / 888 | 0 / 0, and `∀ H, ∃ K` |
+| a literal, an `append` in each branch, `len` | 2 / 13 | 236 / 1407 | 0 / 0, and `∀ H, ∃ K` |
+| a list of squares made in a loop, summed in another | 13 / 31 | 745 / 2754 | 0 / 1 (the cell of the parameter), and `∀ H, ∃ K` |
+
+A property of an admitted value definition holds of `Prog.run` by `value_sound`, with no other proof on the heap.
 
 ## What is proved
 

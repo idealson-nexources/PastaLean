@@ -72,6 +72,37 @@ if __name__ == "__main__":
     print(test([a]))
     print(a)
 ''',
+    # a parameter changed or given again in a branch is the list of the caller until then
+    "branch": '''
+def test(a: list[int], n: int) -> int:
+    if n > len(a):
+        a.append(n)
+    else:
+        a = [n]
+    a.append(0)
+    return len(a)
+
+if __name__ == "__main__":
+    a = [1]
+    print(test(a, 1))
+    print(a)
+    print(test(a, 5))
+    print(a)
+''',
+    # a list made in the function has its own cell
+    "local": '''
+def test(a: list[int], n: int) -> int:
+    tmp = [n]
+    if n > 0:
+        tmp.append(n)
+        a.append(len(tmp))
+    return len(tmp) + tmp[0]
+
+if __name__ == "__main__":
+    a = [1]
+    print(test(a, 5))
+    print(a)
+''',
     # the variables of the program do not meet the names of the translation
     "names": '''
 def test(rows: list[list[int]], target: list[int]) -> int:

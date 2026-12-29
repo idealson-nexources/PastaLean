@@ -130,6 +130,8 @@ inductive Fact
   /-- The list has at least `n` elements. -/
   | edges (x n : Nat)
   | builtinLen | builtinValueError | builtinRange | appendSucceeds
+  /-- Making a list succeeds, and nobody looks at the memory in use, the collector or a stack frame. -/
+  | newUnobserved
   deriving Repr, DecidableEq, Inhabited
 
 inductive Mode | value | heap
@@ -230,6 +232,7 @@ inductive Shows (H : Heap V) : Arg → Plain → Prop
   | rows {r : Ref (List (Ref (List Int)))} {rs : List (Ref (List Int))} {xss : List (List Int)}
       (h : Cell H r rs) (all : List.Forall₂ (Cell H) rs xss) : Shows H (.rows r) (.rows xss)
 
+omit [Storable V (List Int)] [Storable V (List (Ref (List Int)))] in
 theorem runFrom_bind {α β : Type} {m : HeapM V α} {H K : Heap V} {a : α}
     (h : runFrom m H = (.ok a, K)) (f : α → HeapM V β) : runFrom (m >>= f) H = runFrom (f a) K := by
   change (match EStateM.bind m f H with | .ok a h => (Except.ok a, h) | .error e h => (.error e, h)) = _
@@ -238,8 +241,10 @@ theorem runFrom_bind {α β : Type} {m : HeapM V α} {H K : Heap V} {a : α}
   split at h <;> simp_all
   rfl
 
+omit [Storable V (List Int)] [Storable V (List (Ref (List Int)))] in
 theorem runFrom_pure {α : Type} (a : α) (H : Heap V) : runFrom (Pure.pure a : HeapM V α) H = (.ok a, H) := rfl
 
+omit [Storable V (List Int)] [Storable V (List (Ref (List Int)))] in
 theorem read_cell {α : Type} [Storable V α] {H : Heap V} {r : Ref α} {a : α} (h : Cell H r a) :
     runFrom (readRef r) H = (.ok a, H) := by
   obtain ⟨v, hv, ha⟩ := h
@@ -360,6 +365,7 @@ theorem value_sound {fn : Fn} {c : Certificate} (h : check fn c = true) (hv : c.
 /-- The heap is the same after `m`, however it ends. -/
 def Keeps {α : Type} (m : HeapM V α) : Prop := ∀ H, (runFrom m H).2 = H
 
+omit [Storable V (List Int)] [Storable V (List (Ref (List Int)))] in
 theorem runFrom_error {α β : Type} {m : HeapM V α} {H K : Heap V} {x : PyException}
     (h : runFrom m H = (.error x, K)) (f : α → HeapM V β) : runFrom (m >>= f) H = (.error x, K) := by
   change (match EStateM.bind m f H with | .ok a h => (Except.ok a, h) | .error e h => (.error e, h)) = _
@@ -367,6 +373,7 @@ theorem runFrom_error {α β : Type} {m : HeapM V α} {H K : Heap V} {x : PyExce
   unfold EStateM.bind
   split at h <;> simp_all
 
+omit [Storable V (List Int)] [Storable V (List (Ref (List Int)))] in
 theorem Keeps.bind {α β : Type} {m : HeapM V α} {f : α → HeapM V β} (hm : Keeps m) (hf : ∀ a, Keeps (f a)) :
     Keeps (m >>= f) := by
   intro H
@@ -375,9 +382,12 @@ theorem Keeps.bind {α β : Type} {m : HeapM V α} {f : α → HeapM V β} (hm :
   · rw [runFrom_error e]
   · rw [runFrom_bind e]; exact hf a K
 
+omit [Storable V (List Int)] [Storable V (List (Ref (List Int)))] in
 theorem keeps_pure {α : Type} (a : α) : Keeps (pure a : HeapM V α) := fun _ => rfl
+omit [Storable V (List Int)] [Storable V (List (Ref (List Int)))] in
 theorem keeps_throw {α : Type} (x : PyException) : Keeps (throw x : HeapM V α) := fun _ => rfl
 
+omit [Storable V (List Int)] [Storable V (List (Ref (List Int)))] in
 theorem keeps_read {α : Type} [Storable V α] (r : Ref α) : Keeps (readRef r : HeapM V α) := by
   intro H
   simp only [runFrom, readRef, HeapM.run, EStateM.run, bind, EStateM.bind, get, getThe, MonadStateOf.get,

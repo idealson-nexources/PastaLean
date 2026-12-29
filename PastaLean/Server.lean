@@ -29,6 +29,12 @@ def ensureTarget (jsonTask : Json) (target : String) : Json :=
   | .ok _ => jsonTask
   | .error _ => (Json.mkObj [("target", Json.str target)]).mergeObj jsonTask
 
+/-- The syntax tree without the marks `_seq: "array"` of the type inference. -/
+partial def withoutArrays : Json → Json
+  | .arr xs => .arr (xs.map withoutArrays)
+  | .obj fields => .mkObj ((fields.toList.filter (·.1 != "_seq")).map fun (k, v) => (k, withoutArrays v))
+  | j => j
+
 def runTranslateTask (jsonTask : Json) (ctx : Core.Context) (env : Environment) : IO Json := do
   let target := jsonTask.getObjValAs? String "target" |>.toOption.getD "term"
   let checkCode := jsonTask.getObjValAs? Bool "check" |>.toOption.getD true
@@ -48,6 +54,8 @@ def runTranslateTask (jsonTask : Json) (ctx : Core.Context) (env : Environment) 
     | return errorResponse "Invalid JSON: missing 'ast' field"
   -- Reference semantics (`--heap`): opt-in via the task flag only. Off keeps the value-semantics path.
   PastaLean.heapModeRef.set (jsonTask.getObjValAs? Bool "heap" |>.toOption.getD false)
+  -- `Array` backing is for lists that are values; under `--heap` a list is a reference.
+  let json := if ← PastaLean.heapModeRef.get then withoutArrays json else json
   -- Generic-element library conversion (`--generic-element α`): `PyAny` positions become `α`.
   PastaLean.genericElemRef.set (jsonTask.getObjValAs? String "genericElement" |>.toOption)
   -- The whole-module `inferTypes` pass (run by the driver) marks each statement `_inferred`; only fall

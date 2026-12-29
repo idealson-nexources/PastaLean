@@ -145,11 +145,12 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 
 - **Strict candidates** ([docs/strict-rules.md](docs/strict-rules.md)). The rules cover one straight
   function (exact integers with `+ - *`, `len`, `append` at a parameter or at a constant element of it,
-  `ValueError` with a literal) or one integer function with branches, locals and `for i in range(n)`.
-  Missing: branches, locals and loops over lists, nested loops, `return` in a loop, `and`/`or`/`not`, `//` and
-  `%`, calls between functions (their aliases and escapes), and a check of the facts where the function is called.
-- **`--heap`, `append` to a parameter in a branch.** For `if n > len(a): a.append(n)` the parameter `a` is
-  hoisted: the emitted `let mut a : List Int := default` hides the reference, and the Lean does not compile.
+  `ValueError` with a literal) or one function on integers and lists with branches, locals and loops over
+  `range(n)` or a list. Missing: nested loops, `return` in a loop, `and`/`or`/`not`, `//` and `%`, loops and
+  indexes in heap mode, two names for one list, an index inside its list for a reason that needs an invariant,
+  calls between functions (their aliases and escapes), and a check of the facts where the function is called.
+- **`--heap`, an index is total.** `xs[k]` is emitted as `(← readRefM xs)⦋k⦌`: outside of the list it gives the
+  default and not an `IndexError`. The strict rules refuse it; the ordinary translation does not say it.
 - **Heap exceptions.** An explicit None function ending in raise has a Unit codomain on the
   effectful lambda path. Default binders, nested functions and other unresolved throw-only
   codomains still need coverage.

@@ -33,6 +33,10 @@ class Outside(Exception):
     """The function is not in the fragment."""
 
 
+class Escapes(Outside):
+    """A list that the function made can be reached by another name than its own."""
+
+
 def propose(fn):
     """The certificate of one function, and the name of its rule. Only a proposal: the backend reads the
     function again, from the IR, and refuses any difference (`PastaLean/PyVerify/Strict`)."""
@@ -44,7 +48,10 @@ def propose(fn):
         try:
             return flow(fn), "flow"
         except Outside as other:
-            raise Outside(f"{why}, {other}") from None
+            try:
+                return lists(fn), "lists"
+            except Outside as last:
+                raise type(last)(f"{why}, {other}, {last}") from None
 
 
 SIGNS = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}
@@ -113,6 +120,146 @@ def flow(fn):
     said = block(fn.body)
     return dict(mode="value", facts=[["exact-int", x] for x in range(arity)] + [["builtin-range"]] * loops,
                 reads=[], writes=[], body=said)
+
+
+def lists(fn):
+    """A function with branches, integer locals and loops, whose lists are parameters or made in it. A list
+    has one name, never leaves by it, and grows by `append` alone. Numbered as `flow`."""
+    names = [a.arg for a in fn.args.args]
+    types = {a.arg: TYPES.get(ast.unparse(a.annotation)) if a.annotation else None for a in fn.args.args}
+    result = ast.unparse(fn.returns) if fn.returns else None
+    arity, reads, writes, seen = len(names), [], [], set()
+
+    def slot(node, kind):
+        if not isinstance(node, ast.Name) or types.get(node.id) != kind:
+            raise Outside("name-or-type")
+        return names.index(node.id)
+
+    def seq(node, into):
+        x = slot(node, "ints")
+        if x < arity:
+            into.append([x])
+        return f"v{x}"
+
+    def leaves(node, how):
+        """Refuses a list made here that `node` gives away; its length, an item and a method do not."""
+        match node:
+            case ast.Name(x) if types.get(x) == "ints" and names.index(x) >= arity:
+                raise Escapes(f"{x} is {how}")
+            case ast.Call(ast.Name("len"), [ast.Name()], []) | ast.Attribute(ast.Name()) if how != "captured":
+                return
+            case ast.Subscript(ast.Name(), k) if how != "captured" and not isinstance(k, ast.Slice):
+                return leaves(k, how)
+        for n in ast.iter_child_nodes(node):
+            leaves(n, how)
+
+    def expr(node):
+        match node:
+            case ast.Constant(value=n) if type(n) is int:
+                return str(n)
+            case ast.Name() if types.get(node.id) == "int":
+                return f"v{names.index(node.id)}"
+            case ast.UnaryOp(ast.USub(), x):
+                return f"(-{expr(x)})"
+            case ast.BinOp(x, op, y) if type(op) in SIGNS:
+                return f"({expr(x)} {SIGNS[type(op)]} {expr(y)})"
+            case ast.Call(ast.Name("len"), [xs], []):
+                seen.add("builtin-len")
+                return f"len({seq(xs, reads)})"
+            case ast.Subscript(xs, k) if not isinstance(k, ast.Slice):
+                seen.add("index")
+                k = expr(k)
+                return f"{seq(xs, reads)}[{k}]"
+            case ast.Call():
+                leaves(node, "passed")
+            case ast.List() | ast.Tuple() | ast.Dict() | ast.Set():
+                leaves(node, "stored")
+            case ast.Lambda():
+                leaves(node, "captured")
+        raise Outside(type(node).__name__)
+
+    def stored(node):
+        if isinstance(node, ast.Name):
+            leaves(node, "stored")
+        return expr(node)
+
+    def bind(node, kind):
+        if not isinstance(node, ast.Name) or node.id == fn.name or node.id in FIXED:
+            raise Outside("target")
+        if types.setdefault(node.id, kind) != kind or (kind == "ints" and node.id in names[:arity]):
+            raise Outside("type of a local")
+        if node.id not in names:
+            names.append(node.id)
+        return f"v{names.index(node.id)}"
+
+    def block(body):
+        said = ""
+        for i, node in enumerate(body):
+            match node:
+                case ast.Pass():
+                    pass
+                case ast.Return(x) if x is not None and i == len(body) - 1 and result == "int":
+                    if isinstance(x, ast.Name):
+                        leaves(x, "returned")
+                    said += f"return {expr(x)}; "
+                case ast.Return(x) if x is not None:
+                    leaves(x, "returned")
+                    raise Outside("Return")
+                case ast.Assign([x], ast.List(es)) | ast.AnnAssign(x, ast.Subscript(), ast.List(es), 1) \
+                        if isinstance(node, ast.Assign) or ast.unparse(node.annotation) == "list[int]":
+                    es = ", ".join(map(stored, es))
+                    said += f"{bind(x, 'ints')} = [{es}]; "
+                    seen.add("allocation-unobserved")
+                case ast.Assign([x], e) | ast.AnnAssign(x, ast.Name("int"), e, 1) if e is not None:
+                    if isinstance(e, ast.Name):
+                        leaves(e, "given a second name" if isinstance(x, ast.Name) else "stored")
+                    e = expr(e)
+                    said += f"{bind(x, 'int')} = {e}; "
+                case ast.AugAssign(x, op, e) if type(op) in SIGNS:
+                    x = f"v{slot(x, 'int')}"
+                    said += f"{x} = ({x} {SIGNS[type(op)]} {expr(e)}); "
+                case ast.Expr(ast.Call(ast.Attribute(xs, "append"), [e], [])):
+                    seen.add("append-succeeds")
+                    e = stored(e)
+                    said += f"{seq(xs, writes)}.append({e}); "
+                case ast.If(ast.Compare(a, [op], [b]), yes, no) if type(op) in RELATIONS:
+                    test = f"{expr(a)} {RELATIONS[type(op)]} {expr(b)}"
+                    yes = block(yes)
+                    said += f"if {test} [ {yes}] else [ {block(no)}]; "
+                case ast.For(x, src, inner, []):
+                    seen.add("loop")
+                    if isinstance(src, ast.Call):
+                        match src:
+                            case ast.Call(ast.Name("range"), [n], []):
+                                seen.add("builtin-range")
+                                src = f"range({expr(n)})"
+                            case _:
+                                leaves(src, "passed")
+                                raise Outside("loop")
+                    else:
+                        src = seq(src, reads)
+                    x = bind(x, "int")
+                    said += f"for {x} in {src} [ {block(inner)}]; "
+                case ast.Expr(ast.Call()):
+                    leaves(node.value, "passed")
+                    raise Outside("Call")
+                case ast.FunctionDef():
+                    leaves(node, "captured")
+                    raise Outside("FunctionDef")
+                case _:
+                    raise Outside(type(node).__name__)
+        return said
+
+    said = block(fn.body)  # first: an escape says more than the type of the sink
+    if not set(types.values()) <= {"int", "ints"} or result not in ("int", "None"):
+        raise Outside("type")
+    heap = result == "None" or bool(writes)
+    for what in ("loop", "index"):
+        if heap and what in seen:
+            raise Outside(f"{what}-in-heap-mode")
+    facts = [[{"int": "exact-int", "ints": "live-int-list"}[types[n]], x] for x, n in enumerate(names[:arity])]
+    facts += [[f] for f in ("builtin-len", "builtin-range", "append-succeeds", "allocation-unobserved") if f in seen]
+    return dict(mode="heap" if heap else "value", facts=facts, reads=reads, writes=writes, body=said)
 
 
 def straight(fn):
@@ -199,7 +346,7 @@ def straight(fn):
 def labels(facts):
     """The facts without the parameters, in the words of the first witnesses."""
     order = ["exact-int", "live-int-list", "live-list-of-int-lists", "at-least-edges", "builtin-len",
-             "builtin-range", "builtin-ValueError", "append-succeeds"]
+             "builtin-range", "builtin-ValueError", "append-succeeds", "allocation-unobserved"]
     result = []
     for fact in sorted(facts, key=lambda f: order.index(f[0])):
         name = {"live-int-list": "live-int-lists"}.get(fact[0], fact[0])
@@ -234,7 +381,7 @@ def candidate(session, source: bytes, requested="auto"):
         certificate, rule = propose(fn)
     except Outside as why:
         info["detail"] = str(why)
-        return reject("unsupported-effects-or-types")
+        return reject("local-list-escapes" if isinstance(why, Escapes) else "unsupported-effects-or-types")
     mode = certificate["mode"]
     info.update(rule=rule, mode=mode, facts=labels(certificate["facts"]), certificate=certificate)
     if requested not in ("auto", mode):
