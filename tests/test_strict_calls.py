@@ -13,6 +13,7 @@ import sys
 from pastalean import Session
 from pastalean.backend.lean import run_program
 from pastalean.strict import digest
+from bounded import watch
 from test_strict_rules import refused
 
 
@@ -68,6 +69,27 @@ ADMITTED = [
      [("a=[]", "a"), ("a=[1,2]", "a")], [("n *ₚ (2 : Int)", "n *ₚ (3 : Int)"), ("+ₚ k", "-ₚ k")]),
 ]
 
+#: A loop over a list whose body appends, in a function alone. The list may be the one that is written: Python then goes on
+#: over what was added.
+LOOPS = [
+    ("def put(xs: list[int], ys: list[int]) -> None:\n    for x in xs:\n        ys.append(x + 1)\n",
+     [("a=[1,2];b=[7]", "a, b"), ("a=[];b=[7]", "a, b"), ("a=[]", "a, a")],
+     [("x_1 := xs", "x_1 := ys"), ("(x +ₚ (1 : Int))", "(x +ₚ (2 : Int))"), ("p'_hc_at_x_1 + 1", "p'_hc_at_x_1 + 2"),
+      (": Nat := 0", ": Nat := 1"),
+      # The length of the list is the one before the first turn: wrong when both are one list.
+      ("PastaLean.iterStepM p'_hc_of_x_1 p'_hc_size_x_1 p'_hc_at_x_1",
+       "(if p'_hc_at_x_1 < p'_hc_size_x_1 then PastaLean.iterStepM p'_hc_of_x_1 p'_hc_size_x_1 p'_hc_at_x_1 else pure none)")]),
+    # The list grows during the loop, until an item is missing: 3 turns for a list of one item.
+    ("def chase(xs: list[int], next: list[int]) -> None:\n    for x in xs:\n        xs.append(next[x])\n",
+     [("a=[0];b=[1,2]", "a, b"), ("a=[0];b=[1,-3]", "a, b"), ("a=[-3]", "a, a"), ("a=[5];b=[]", "a, b")],
+     [("getItemM next x", "getItemM next (0 : Int)"), ("modifyRefM p'_hc_r_1", "modifyRefM next")]),
+    # A list made here, two loops with one target, two appends in a turn, a loop after a write.
+    ("def fold(xs: list[int], k: int) -> int:\n    ys = [k]\n    xs.append(k)\n    for x in xs:\n        # The last one.\n"
+     "        ys.append(ys[-1] + x)\n        ys.append(len(ys) * xs[0])\n    for x in ys:\n        xs.append(x)\n    return len(xs)\n",
+     [("a=[1,2]", "a, 3"), ("a=[]", "a, -1")],
+     [("(-1 : Int)", "(0 : Int)"), ("x_2 := ys", "x_2 := xs")]),
+]
+
 #: Near ones, refused: source, reason, a part of the detail or of the backend's answer.
 KEPT_OUT = [
     ("def f(n: int) -> int:\n    return g(n)\n\ndef g(n: int) -> int:\n    return f(n)\n", "entry-not-unique", ""),
@@ -93,6 +115,19 @@ KEPT_OUT = [
     (PUSH + "def f(a: list[int]) -> int:\n    return push(a, 1)\n", "unsupported-effects-or-types", "Return"),
     (NOTE + "def f(a: list[int]) -> int:\n    return note(a)\n", "", ""),
     (NOTE + "def f(a: list[int]) -> None:\n    x = note(a)\n", "unsupported-effects-or-types", ""),
+    # Nothing says that a loop ends: it calls nothing, and nothing calls it.
+    (NOTE + "def f(a: list[int], b: list[int]) -> None:\n    for x in a:\n        b.append(x)\n    note(b)\n",
+     "unsupported-effects-or-types", "loop-with-calls"),
+    (LOOPS[0][0] + "\ndef f(a: list[int], b: list[int]) -> None:\n    put(a, b)\n", "unsupported-effects-or-types", "call-of-a-loop"),
+    ("def f(a: list[int], b: list[int]) -> None:\n    for x in a:\n        b.append(x)\n    b.append(x)\n",
+     "unsupported-effects-or-types", "unbound name x"),
+    ("def f(a: list[int], x: int) -> None:\n    for x in a:\n        a.append(x)\n", "unsupported-effects-or-types", "target"),
+    ("def f(a: list[int], b: list[int]) -> None:\n    for x in a:\n        for y in b:\n            b.append(x)\n",
+     "unsupported-effects-or-types", "loop"),
+    ("def f(a: list[int], b: list[int]) -> None:\n    for x in a:\n        b.append(x)\n    else:\n        b.append(1)\n", "", ""),
+    ("def f(a: list[int], b: list[int]) -> None:\n    n = 0\n    for x in a:\n        b.append(n)\n        n += 1\n",
+     "unsupported-effects-or-types", "in a loop: AugAssign"),
+    ("def f(a: list[int], b: list[int]) -> None:\n    for x in [1, 2]:\n        b.append(x)\n", "", ""),
     # Outside of this fragment.
     (NOTE + "def f(a: list[int], n: int) -> None:\n    if n > 0:\n        note(a)\n", "unsupported-effects-or-types", "If"),
     (NOTE + "def f(a: list[int], n: int) -> None:\n    for i in range(n):\n        note(a)\n", "unsupported-effects-or-types", "For"),
@@ -120,7 +155,7 @@ def show_(f, names, args):
         lines.append(made or "pass")
         names = [m.split("=")[0] for m in made.split(";") if m]
         lines.append(f"show_({name}, [{', '.join(f'({n!r}, {n})' for n in names)}], [{args}])")
-    run = subprocess.run([CPYTHON, "-c", "\n".join(lines)], capture_output=True, text=True, encoding="utf-8")
+    run = subprocess.run([CPYTHON, "-c", "\n".join(lines)], capture_output=True, text=True, encoding="utf-8", timeout=20)
     assert not run.stderr, (source, run.stderr)
     return run.stdout
 
@@ -185,7 +220,7 @@ def compared(programs):
         texts.append(("namespace PastaLean.User.Root" + body).replace("PastaLean.User.Root", f"PastaLean.User.R{i}"))
         mains.append(f"  PastaLean.User.R{i}.main_")
         said.append(in_python(source, calls))
-    run = run_program(head + "\n".join(texts) + "\ndef main : IO Unit := do\n" + "\n".join(mains) + "\n", timeout=600)
+    run = run_program(head + "\n".join(texts) + "\ndef main : IO Unit := do\n" + "\n".join(mains) + "\n", timeout=240)
     want, got = "".join(said).splitlines(), run.stdout.splitlines()
     if want != got:
         at = next((i for i, (a, b) in enumerate(zip(want, got)) if a != b), min(len(want), len(got)))
@@ -341,10 +376,11 @@ def facts(s):
 
 
 def main():
+    watch()
     wrong = count = forged = 0
     with Session(mode="run", best_effort=False) as s:
         programs = []
-        for source, calls, changes in ADMITTED:
+        for source, calls, changes in ADMITTED + LOOPS:
             info, result = s.strict_candidate(source.encode())
             assert result is not None, (source, info)
             cert, code, ir = info["certificate"], result.lean_code, info["trace"]["frontend"]
@@ -369,7 +405,8 @@ def main():
                 forged += 1
             fs = cert["functions"]
             refused(s, ir, {**cert, "functions": fs[:-1]}, code, "function", "order")
-            refused(s, ir, {**cert, "functions": fs[::-1]}, code, "function")
+            if len(fs) > 1:
+                refused(s, ir, {**cert, "functions": fs[::-1]}, code, "function")
             refused(s, ir, {**cert, "functions": [[n, b + "return 0; ", w] for n, b, w in fs]}, code, "certificate", "body")
             refused(s, ir, {**cert, "mode": "value"}, code, "certificate", "observable-state-requires-heap")
             refused(s, ir, {**cert, "entry": "nobody"}, code, "certificate", "entry")
@@ -388,6 +425,15 @@ def main():
         source = "def g(n: int) -> int:\n    return f(n)\n\ndef f(n: int) -> int:\n    return g(n)\n"
         refused(s, s.to_json_ir(source), dict(rule="calls", mode="heap", entry="f", functions=[["g", "return f1(v0, ); ", []],
                 ["f", "return f0(v0, ); ", []]], facts=[], obligations=[]), "", "function", "no function read before")
+        # A loop with a call, hidden by the certificate: the check of the types refuses it.
+        ir = s.to_json_ir(source := KEPT_OUT[[k[2] for k in KEPT_OUT].index("loop-with-calls")][0])
+        body = "for v2 in v0: [v1.append(v2); ]; f0(v1, ); "
+        at = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call) and ast.unparse(n) == "note(b)")
+        refused(s, ir, dict(rule="calls", mode="heap", entry="f", functions=[["note", "v0.append(len(v0)); ", ["v0"]], ["f", body, ["v1"]]],
+                facts=[["live-int-list", 0], ["live-int-list", 1], ["builtin-len"], ["append-succeeds"], ["functions-kept"],
+                       ["calls-succeed"]],
+                obligations=[[f"f@{at.lineno}:{at.col_offset}/0", "note", "xs", "live-int-list", at.lineno, at.args[0].col_offset]]),
+                "", "certificate", "ill-typed")
         # The callee is another one in the IR and in the Lean: only CPython's tree tells.
         source = ADMITTED[2][0].replace("size(a, 0)", "size(b, 0)")
         info, result = s.strict_candidate(source.encode())
@@ -407,7 +453,7 @@ def main():
             taken += 1
             programs.append((source, result.lean_code, [("entry", *c) for c in calls]))
         count = sum(compared(programs[i:i + 12]) for i in range(0, len(programs), 12))
-    print(f"calls between functions passed: {len(ADMITTED)} files and their renamed variants, {taken} files at random of {tried}, "
+    print(f"calls between functions passed: {len(ADMITTED) + len(LOOPS)} files and their renamed variants, {taken} files at random of {tried}, "
           f"{count} calls as in Python, {wrong} wrong translations, {forged} forged certificates, {len(KEPT_OUT)} forms refused, "
           f"{asked} answers with facts")
 

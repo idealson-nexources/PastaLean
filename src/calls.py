@@ -65,7 +65,10 @@ class Reading:
         self.arguments = list(self.names)
         self.result = RESULTS[ast.unparse(fn.returns)]
         self.writes, self.obligations, self.seen = [], [], set()
+        self.loops = False
         self.body = self.steps(fn.body)
+        if self.loops and called(fn, before):
+            raise Outside("loop-with-calls")
 
     def kind(self, node):
         match node:
@@ -126,6 +129,8 @@ class Reading:
         if not isinstance(node.func, ast.Name) or node.func.id not in self.before or node.keywords:
             raise Outside("Call")
         g = self.before[node.func.id]
+        if g.loops:
+            raise Outside("call-of-a-loop")
         if len(node.args) != len(g.params):
             raise Outside("number of arguments")
         self.seen |= {"functions-kept", "calls-succeed"}
@@ -187,6 +192,26 @@ class Reading:
                     xs = self.list(xs)
                     self.writes.append(xs)
                     said += f"{xs}.append({self.integer(e)}); "
+                case ast.For(ast.Name(x) as target, ast.Name() | ast.Subscript() as xs, inside, [], None):
+                    # Nothing says that a loop ends: its function calls nothing and nothing calls it.
+                    if x in self.kinds:
+                        raise Outside("target")
+                    self.loops = True
+                    self.seen.add("append-succeeds")
+                    xs = self.list(xs)
+                    said += f"for {self.bind(target, 'int')} in {xs}: ["
+                    for turn in inside:
+                        match turn:
+                            case ast.Pass():
+                                pass
+                            case ast.Expr(ast.Call(ast.Attribute(ast.Name() | ast.Subscript() as ys, "append"), [e], [])):
+                                ys = self.list(ys)
+                                self.writes.append(ys)
+                                said += f"{ys}.append({self.integer(e)}); "
+                            case _:
+                                raise Outside(f"in a loop: {type(turn).__name__}")
+                    said += "]; "
+                    del self.kinds[x]  # Python may have bound it, or not.
                 case ast.Expr(ast.Call(ast.Name(f)) as call) if f in self.before:
                     said += f"{self.call(call)}; "
                 case _:
@@ -224,6 +249,7 @@ class Declared:
         self.arguments = [a.arg for a in fn.args.args]
         self.params = [TYPES.get(ast.unparse(a.annotation)) if a.annotation else None for a in fn.args.args]
         self.result = RESULTS.get(ast.unparse(fn.returns)) if fn.returns else None
+        self.loops = any(isinstance(n, ast.For) for n in ast.walk(fn))
 
 
 def refusals(tree):

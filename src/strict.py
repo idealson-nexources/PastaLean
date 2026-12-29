@@ -551,6 +551,8 @@ def candidate(session, source: bytes, requested="auto", facts=None, types="rules
         certificate, rule = propose(fn)
     except Outside as why:
         info["detail"] = str(why)
+        if "loop-in-heap-mode" in str(why):  # A loop that writes for the caller: only `calls.py` reads it.
+            return file_candidate(session, text, tree, info, reject, facts, types, entry)
         return reject("local-list-escapes" if isinstance(why, Escapes) else "unsupported-effects-or-types")
     mode = certificate["mode"]
     info.update(rule=rule, mode=mode, facts=labels(certificate["facts"]), certificate=certificate)
@@ -569,6 +571,7 @@ def file_candidate(session, text, tree, info, reject, facts, types, entry):
         fn = next(n for n in tree.body if n.name == certificate["entry"])
         info.update(name=fn.name, span=span(fn), mode="heap", certificate=certificate,
                     facts=labels(certificate["facts"]))
+        info.pop("detail", None)
         unmet = calls.settle(info["obligations"], facts, info["source"], types)
     except calls.Unjustified as why:
         info.update(detail=str(why), obligations=[dict(why.obligation, by=None)])
@@ -577,7 +580,7 @@ def file_candidate(session, text, tree, info, reject, facts, types, entry):
         info["detail"] = str(why)
         return reject("fact-refused")
     except Outside as why:
-        info["detail"] = str(why)
+        info["detail"] = ", ".join(filter(None, [info.get("detail"), str(why)]))
         return reject("entry-not-unique" if str(why).startswith("entry-not-unique") else "unsupported-effects-or-types")
     if unmet:
         info["detail"] = "; ".join(f"{o['id']}: {o['conclusion']}" for o in unmet)

@@ -207,6 +207,24 @@ partial def readSteps : List Json → R (List Step × Option Exit)
       unless kind call == "Call" do throw s!"statement {kind call}"
       let (n, g) ← callee call
       next (.run g.fn.exit.res n (← readArgs call g))
+    | "For" =>
+      unless isEmpty (field j "orelse") do throw "loop"
+      let r := field j "iter"
+      unless kind r == "Name" || kind r == "Subscript" do throw "loop"
+      let src ← readRefTerm r
+      let i ← bindName (field j "target") .int
+      let mut body := []
+      for t in items j "body" do
+        let call := field t "value"
+        let f := field call "func"
+        unless kind t == "Comment" || kind t == "Pass" do
+          unless kind t == "Expr" && kind call == "Call" && kind f == "Attribute" && text f "attr" == "append" do
+            throw "a loop with something else than appends"
+          let a ← plainCall call
+          let xs ← readRefTerm (field f "value")
+          modify fun s => { s with writes := s.writes.push xs.text }
+          body := body ++ [(xs, ← readInt a)]
+      next (.each i src body)
     | k => throw s!"statement {k}"
 
 structure File where
@@ -217,6 +235,8 @@ structure File where
 def Step.text : Step → String
   | .set x a | .bind x a => s!"v{x} = {a.text}; " | .push xs a => s!"{xs.text}.append({a.text}); "
   | .run _ f as => s!"f{f}({as.text}); "
+  | .each i src body => s!"for v{i} in {src.text}: [" ++
+    String.join (body.map fun (xs, a) => s!"{xs.text}.append({a.text}); ") ++ "]; "
 
 def Fn.text (fn : Fn) : String := String.join (fn.body.map Step.text) ++ match fn.exit with
   | .int a | .ref a => s!"return {a.text}; " | .raise m => s!"raise ValueError {m}; " | .none => ""
@@ -252,9 +272,13 @@ def Term.any (p : Term → Bool) (a : Term) : Bool := p a || match a with
   | .rows _ a => a.any p
   | _ => false
 
+def Step.any (p : Term → Bool) : Step → Bool
+  | .set _ a | .bind _ a | .run _ _ a => a.any p
+  | .push a b => a.any p || b.any p
+  | .each _ a body => a.any p || body.any fun (a, b) => a.any p || b.any p
+
 def Fn.any (p : Term → Bool) (fn : Fn) : Bool :=
-  fn.body.any (fun | .set _ a | .bind _ a | .run _ _ a => a.any p | .push a b => a.any p || b.any p) ||
-    match fn.exit with | .int a | .ref a => a.any p | _ => false
+  fn.body.any (·.any p) || match fn.exit with | .int a | .ref a => a.any p | _ => false
 
 /-- What the caller of the entry must establish. `functions-kept`: when a function of the file looks up another one, its
 name still has the function that the file defines. `calls-succeed`: there is room for the frames. -/
@@ -265,7 +289,7 @@ def File.facts (file : File) (entry : Named) : List Json :=
   entry.fn.params.mapIdx (fun i t => .arr #[conclusion t, i])
     ++ one "builtin-len" (has (·.any (· matches .len _ | .rowCount _)))
     ++ one "builtin-ValueError" (has (·.exit matches .raise _))
-    ++ one "append-succeeds" (has (·.body.any (· matches .push ..)))
+    ++ one "append-succeeds" (has fun fn => fn.body.any fun s => s matches .push .. || s matches .each ..)
     ++ one "allocation-unobserved" (has (·.any (· matches .new _)))
     ++ one "functions-kept" calls ++ one "calls-succeed" calls
 

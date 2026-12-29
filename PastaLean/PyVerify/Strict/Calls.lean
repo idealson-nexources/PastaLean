@@ -39,6 +39,8 @@ inductive Step
   | set (x : Nat) (a : Term) | bind (x : Nat) (a : Term) | push (xs a : Term)
   /-- A call as a statement: what it gives is dropped. -/
   | run (res : Res) (f : Nat) (args : Term)
+  /-- `for i in src:` with nothing but appends in it. -/
+  | each (i : Nat) (src : Term) (body : List (Term × Term))
   deriving Repr, DecidableEq, Inhabited
 
 inductive Exit | int (a : Term) | ref (a : Term) | none | raise (msg : String)
@@ -125,6 +127,25 @@ def Term.runInts (T : Table V) (e : Env) (r : REnv) (w : WEnv) : Term → HeapM 
   | _ => misuse
 end
 
+/-- The appends of one turn: the place, then the integer, then the write. -/
+def pushes (T : Table V) (e : Env) (r : REnv) (w : WEnv) : List (Term × Term) → HeapM V Unit
+  | [] => pure ()
+  | (xs, a) :: rest => do
+    let c ← xs.runRef T e r w
+    let v ← a.runInt T e r w
+    modifyRef c (· ++ [v])
+    pushes T e r w rest
+
+/-- The turns from the item `n` on. The list is read at each turn, as it is then: when the body makes it longer, the
+loop goes on over what was added. `turns_done` and `turns_next` say what it does. -/
+def turnsFrom (c : Ref (List Int)) (body : Int → HeapM V Unit) (n : Nat) : HeapM V Nat :=
+  forIn Lean.Loop.mk n fun _ n => do
+    match (← readRef c)[n]? with
+    | none => return .done n
+    | some x => do
+      body x
+      return .yield (n + 1)
+
 /-- The steps in order, then `last` with the names as they are at the end. -/
 def steps {γ : Type} (T : Table V) (w : WEnv) (last : Env → REnv → HeapM V γ) : List Step → Env → REnv → HeapM V γ
   | [], e, r => last e r
@@ -143,6 +164,11 @@ def steps {γ : Type} (T : Table V) (w : WEnv) (last : Env → REnv → HeapM V 
     steps T w last rest e r
   | .run .none f as :: rest, e, r => do
     (T f).unit (← as.runArgs T e r w)
+    steps T w last rest e r
+  | .each i src body :: rest, e, r => do
+    let c ← src.runRef T e r w
+    let _ ← readRef c
+    let _ ← turnsFrom c (fun x => pushes T (e.set i x) r w body) 0
     steps T w last rest e r
 
 def Exit.runInt (T : Table V) (w : WEnv) (x : Exit) (e : Env) (r : REnv) : HeapM V Int :=
@@ -165,6 +191,9 @@ end
 
 /-! ## The check -/
 
+/-- No loop. Of a function with a loop nothing says that it ends, so it calls nothing and nothing calls it. -/
+def Fn.plain (fn : Fn) : Bool := fn.body.all fun | .each .. => false | _ => true
+
 /-- The slots bound so far, by their kind, and the functions that may be called. -/
 structure Known where
   ints : List Nat
@@ -172,7 +201,8 @@ structure Known where
   rows : List Nat
   fns : List Fn
 
-def Known.fn? (k : Known) (f : Nat) : Option Fn := if f < k.fns.length then k.fns[k.fns.length - 1 - f]? else none
+def Known.fn? (k : Known) (f : Nat) : Option Fn :=
+  if f < k.fns.length then k.fns[k.fns.length - 1 - f]?.filter (·.plain) else none
 
 mutual
 def Term.isInt (k : Known) : Term → Bool
@@ -218,9 +248,15 @@ def typedSteps (exit : Exit) : List Step → Known → Bool
   | .push xs a :: rest, k => xs.isRef k && a.isInt k && typedSteps exit rest k
   | .run res f as :: rest, k =>
     (match k.fn? f with | some g => g.exit.res == res && as.fits k g.params | none => false) && typedSteps exit rest k
+  -- The target is not read after the loop: Python may have bound it, or not.
+  | .each i src body :: rest, k =>
+    src.isRef k && !k.ints.contains i && !k.refs.contains i && !k.rows.contains i &&
+    body.all (fun (xs, a) => xs.isRef { k with ints := i :: k.ints } && a.isInt { k with ints := i :: k.ints }) &&
+    typedSteps exit rest k
 
 def Fn.typed (before : List Fn) (fn : Fn) : Bool :=
-  typedSteps fn.exit fn.body ⟨Lists.slots .int fn.params, Lists.slots .ints fn.params, Lists.slots .rows fn.params, before⟩
+  typedSteps fn.exit fn.body ⟨Lists.slots .int fn.params, Lists.slots .ints fn.params, Lists.slots .rows fn.params,
+    if fn.plain then before else []⟩
 
 def typed : List Fn → Bool
   | [] => true
@@ -500,17 +536,21 @@ omit hT
 theorem steps_good {γ : Type} {P : Heap V → γ → Prop} {w : WEnv} {last : Env → REnv → HeapM V γ} {exit : Exit}
     (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] fns).fn? f = some g → (T f).Good g)
     (hl : ∀ (k : Known) (H : Heap V) e r, k.fns = fns → Holds H k r w → exit.typed k = true → Good H P (last e r)) :
-    ∀ (body : List Step) (k : Known) (H : Heap V) (e : Env) (r : REnv), k.fns = fns → Holds H k r w →
-      typedSteps exit body k = true → Good H P (steps T w last body e r) := by
+    ∀ (body : List Step), (body.all fun | .each .. => false | _ => true) = true →
+      ∀ (k : Known) (H : Heap V) (e : Env) (r : REnv), k.fns = fns → Holds H k r w →
+        typedSteps exit body k = true → Good H P (steps T w last body e r) := by
   intro body
   induction body with
-  | nil => intro k H e r hk h ht; exact hl k H e r hk h ht
+  | nil => intro _ k H e r hk h ht; exact hl k H e r hk h ht
   | cons s rest ih =>
-    intro k H e r hk h ht
+    intro hp k H e r hk h ht
+    simp only [List.all_cons, Bool.and_eq_true] at hp
+    replace ih := ih hp.2
     have hT' : ∀ f g, k.fn? f = some g → (T f).Good g := by
       intro f g hg; refine hT f g ?_; simpa [Known.fn?, hk] using hg
     have t := fun a => term_good hT' e r w a H h
     cases s with
+    | each i src body => simp at hp
     | set x a =>
       simp only [typedSteps, Bool.and_eq_true] at ht
       exact ((t a).1 ht.1.1.1).bind fun K v g _ => ih { k with ints := x :: k.ints } K _ r hk ⟨(h.grows g).refs, (h.grows g).rows⟩ ht.2
@@ -550,7 +590,7 @@ theorem slot_fit {H : Heap V} {args : List Arg} {ts : List Ty} (h : List.Forall�
 
 /-- One function, whatever does the work of those that it calls. -/
 theorem fn_good (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] fns).fn? f = some g → (T f).Good g) (fn : Fn)
-    (ht : fn.typed fns = true) : (fn.meaning T).Good fn := by
+    (hp : fn.plain = true) (ht : fn.typed fns = true) : (fn.meaning T).Good fn := by
   intro H args hargs
   have start : Holds H ⟨Lists.slots .int fn.params, Lists.slots .ints fn.params, Lists.slots .rows fn.params, fns⟩
       (argRefs args) (argRows args) := by
@@ -559,24 +599,24 @@ theorem fn_good (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] fns).fn? f = s
     · simpa [argRows, ha] using hf
   have hT' : ∀ k : Known, k.fns = fns → ∀ f g, k.fn? f = some g → (T f).Good g := by
     intro k hk f g hg; refine hT f g ?_; simpa [Known.fn?, hk] using hg
-  unfold Fn.typed at ht
+  simp only [Fn.typed, hp, ↓reduceIte] at ht
   cases hx : fn.exit with
   | int a =>
     rw [hx] at ht
     simp only [Exit.res, Fn.meaning, hx]
-    exact steps_good (exit := .int a) fns hT (fun k H e r hk h ht => (term_good (hT' k hk) e r _ a H h).1 (by simpa only [Exit.typed] using ht)) fn.body _ H _ _ rfl start ht
+    exact steps_good (exit := .int a) fns hT (fun k H e r hk h ht => (term_good (hT' k hk) e r _ a H h).1 (by simpa only [Exit.typed] using ht)) fn.body hp _ H _ _ rfl start ht
   | ref a =>
     rw [hx] at ht
     simp only [Exit.res, Fn.meaning, hx]
-    exact steps_good (exit := .ref a) fns hT (fun k H e r hk h ht => (term_good (hT' k hk) e r _ a H h).2.1 (by simpa only [Exit.typed] using ht)) fn.body _ H _ _ rfl start ht
+    exact steps_good (exit := .ref a) fns hT (fun k H e r hk h ht => (term_good (hT' k hk) e r _ a H h).2.1 (by simpa only [Exit.typed] using ht)) fn.body hp _ H _ _ rfl start ht
   | none =>
     rw [hx] at ht
     simp only [Exit.res, Fn.meaning, hx]
-    exact steps_good fns hT (fun k H e r _ _ _ => good_pure trivial) fn.body _ H _ _ rfl start ht
+    exact steps_good fns hT (fun k H e r _ _ _ => good_pure trivial) fn.body hp _ H _ _ rfl start ht
   | raise m =>
     rw [hx] at ht
     simp only [Exit.res, Fn.meaning, hx]
-    exact steps_good fns hT (fun k H e r _ _ _ => good_throw ⟨m, .inr rfl⟩) fn.body _ H _ _ rfl start ht
+    exact steps_good fns hT (fun k H e r _ _ _ => good_throw ⟨m, .inr rfl⟩) fn.body hp _ H _ _ rfl start ht
 
 theorem table_good : ∀ (fns : List Fn), typed fns = true →
     ∀ f g, (Known.mk [] [] [] fns).fn? f = some g → (table (V := V) fns f).Good g
@@ -590,8 +630,8 @@ theorem table_good : ∀ (fns : List Fn), typed fns = true →
     next lt =>
     by_cases e : f = before.length
     · subst e
-      obtain rfl : fn = g := by simpa using h
-      simpa only [table, ↓reduceIte] using fn_good before ih fn ht.1
+      obtain ⟨rfl, hp⟩ : fn = g ∧ fn.plain = true := by simpa [Option.filter, and_comm] using h
+      simpa only [table, ↓reduceIte] using fn_good before ih fn hp ht.1
     · have lt' : f < before.length := by omega
       simp only [table, e, ↓reduceIte]
       refine ih f g ?_
@@ -615,12 +655,12 @@ theorem guard_good {m : Meaning V} {fn : Fn} (h : m.Good fn) : (guard fn m).Good
 
 open Classical in
 /-- No inner call is made with an argument that has not the type of its parameter: with every function of the file guarded,
-a function that is given what it declares never ends with a `misuse`. -/
-theorem inner_arguments {before : List Fn} {fn : Fn} (ht : typed (fn :: before) = true) :
+a function that is given what it declares never ends with a `misuse`. One with a loop makes no inner call. -/
+theorem inner_arguments {before : List Fn} {fn : Fn} (hp : fn.plain = true) (ht : typed (fn :: before) = true) :
     (fn.meaning (V := V) fun f => match (Known.mk [] [] [] before).fn? f with
       | some g => guard g (table before f) | none => table before f).Good fn := by
   simp only [typed, Bool.and_eq_true] at ht
-  refine fn_good before (fun f g hg => ?_) fn ht.1
+  refine fn_good before (fun f g hg => ?_) fn hp ht.1
   simp only [hg]
   exact guard_good (table_good before ht.2 f g hg)
 
@@ -628,7 +668,81 @@ theorem misuse_not_allowed : ¬ Allowed (.Raise "TypeError" "argument outside of
   rintro ⟨m, h | h⟩ <;> injection h with h <;> exact absurd h (by decide)
 end
 
+/-! ## What a loop does
+
+Nothing in the logic says what a loop without end gives: these theorems are on each turn, and on a loop whose body
+leaves its list as it is, which ends. -/
+
+section
+variable {V : Type} [Storable V (List Int)]
+
+/-- The order that the unrolling of `Lean.Loop` asks for; what a loop without end is in it is of no use here. -/
+noncomputable local instance : Lean.Order.MonadTail (HeapM V) where
+  instCCPO β := inferInstanceAs (Lean.Order.CCPO (Heap V →
+    Lean.Order.FlatOrder (α := EStateM.Result PyException (Heap V) β) (b := .error (.Raise "" "") ⟨fun _ => none, 0, fun _ _ => rfl⟩)))
+  bind_mono_right {α β a f g} _ h := by
+    intro H
+    change Lean.Order.FlatOrder.rel (b := .error (.Raise "" "") ⟨fun _ => none, 0, fun _ _ => rfl⟩)
+      (EStateM.bind a f H) (EStateM.bind a g H)
+    unfold EStateM.bind
+    rcases a H with ⟨x, K⟩ | ⟨e, K⟩
+    · exact h x K
+    · exact .refl
+
+variable {c : Ref (List Int)} {body : Int → HeapM V Unit} {xs : List Int} {n : Nat} {H K : Heap V}
+
+theorem turns_unroll (c : Ref (List Int)) (body : Int → HeapM V Unit) (n : Nat) :
+    turnsFrom c body n = readRef c >>= fun xs => match xs[n]? with
+      | none => pure n
+      | some x => body x >>= fun _ => turnsFrom c body (n + 1) := by
+  have u := Lean.Loop.forIn_eq_of_monadTail (m := HeapM V) (l := Lean.Loop.mk) (b := n) (f := fun _ n => do
+    match (← readRef c)[n]? with
+    | none => return .done n
+    | some x => do
+      body x
+      return .yield (n + 1))
+  refine Eq.trans u ?_
+  rw [bind_assoc]
+  refine bind_congr fun xs => ?_
+  cases xs[n]? with
+  | none => simp
+  | some x => simp only [bind_assoc, pure_bind]; rfl
+
+/-- The list, as it is now, has no item `n`: the loop is over. -/
+theorem turns_done (h : Cell H c xs) (hn : xs[n]? = none) : runFrom (turnsFrom c body n) H = (.ok n, H) := by
+  rw [turns_unroll, runFrom_bind (read_cell h), hn]; rfl
+
+/-- It has one: the body runs with it, and the loop goes on with the list as the body leaves it. -/
+theorem turns_next {x : Int} (h : Cell H c xs) (hn : xs[n]? = some x) :
+    runFrom (turnsFrom c body n) H = runFrom (body x >>= fun _ => turnsFrom c body (n + 1)) H := by
+  rw [turns_unroll, runFrom_bind (read_cell h), hn]
+
+/-- When the body leaves the list of the loop as it is, each item has its turn, in order, and the loop ends. -/
+theorem turns_fixed (same : ∀ (H K : Heap V) x, Cell H c xs → runFrom (body x) H = (.ok (), K) → Cell K c xs) :
+    ∀ (n : Nat) (H : Heap V), n ≤ xs.length → Cell H c xs →
+      runFrom (turnsFrom c body n) H = runFrom ((xs.drop n).forM body >>= fun _ => pure xs.length) H := by
+  intro n H hn h
+  induction k : xs.length - n generalizing n H with
+  | zero =>
+    obtain rfl : n = xs.length := by omega
+    rw [turns_done h (by simp)]; simp; rfl
+  | succ k ih =>
+    have lt : n < xs.length := by omega
+    rw [turns_next h (List.getElem?_eq_getElem lt), List.drop_eq_getElem_cons lt]
+    rw [List.forM_eq_forM, List.forM_cons, bind_assoc]
+    rcases e : runFrom (body xs[n]) H with ⟨y | y, K⟩
+    · rw [runFrom_error e, runFrom_error e]
+    · rw [runFrom_bind e, runFrom_bind e]
+      exact ih (n + 1) K (by omega) (same H K _ h e) (by omega)
+end
+
 /-! ## The emitted definitions -/
+
+/-- The emitted loop over a list: the item of each turn is read then. -/
+theorem iterSizeM_eq {V : Type} [Storable V (List Int)] (r : Ref (List Int)) :
+    (iterSizeM r : HeapM V Nat) = readRef r >>= fun xs => pure xs.length := rfl
+theorem iterStepM_eq {V : Type} [Storable V (List Int)] (r : Ref (List Int)) (s n : Nat) :
+    (iterStepM r s n : HeapM V (Option Int)) = readRef r >>= fun xs => pure xs[n]? := rfl
 
 /-- The cells of a program that has none. -/
 def Blank : Type := List Int
@@ -637,7 +751,8 @@ instance : Storable Blank (List Int) := ⟨id, some, fun _ => rfl⟩
 theorem toString_text (s : String) : toString s = s := rfl
 
 /-- One normal form for both sides; `*` has what is known of the functions that are called. -/
-macro "calls_simp" : tactic => `(tactic| simp only [Fn.meaning, steps, Exit.runInt, Exit.runRef, Exit.runUnit,
+macro "calls_simp" : tactic => `(tactic| simp only [Fn.meaning, steps, pushes, turnsFrom, iterSizeM_eq,
+  iterStepM_eq, Exit.runInt, Exit.runRef, Exit.runUnit,
   Term.runInt, Term.runRef, Term.runArgs, Term.runInts, argRows, Lists.argInts, Lists.argRefs, Op.eval, Env.set_apply,
   Lists.REnv.set, Nat.reduceEqDiff, OfNat.ofNat_ne_zero, OfNat.zero_ne_ofNat, OfNat.ofNat_ne_one, OfNat.one_ne_ofNat,
   zero_ne_one, one_ne_zero, ↓reduceIte, List.getElem?_cons_zero, List.getElem?_cons_succ, readRefM_eq, modifyRefM_eq,

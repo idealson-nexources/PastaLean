@@ -168,7 +168,7 @@ was written before.
 
 One function is the entry: the one that no other calls, or the one named by `entry=`. Refused: recursion, a
 function defined twice, a decorator, a default, a name of the file bound again, any other statement in the file, keywords,
-branches and loops, a list put in another list.
+branches, other loops than the one below, a list put in another list.
 
 - The certificate has the functions, each after those that it calls, with their bodies and the places that they write;
   the facts of the entry; and one obligation for each argument of each inner call ([facts.md](facts.md)).
@@ -185,8 +185,11 @@ branches and loops, a list put in another list.
   call is given arguments of the declared types, and the end is a result of the declared type, an `IndexError` or a
   `ValueError`. With a parameter `list[list[int]]` this asks that no cell is a list of integers and a list of lists at
   once (`Apart`).
+- `for x in xs:` with nothing but appends in it, in a function that calls none of the file and that none calls. The list is
+  read again at each turn, as in Python, so the written list may be the same one ([loops-with-writes.md](loops-with-writes.md)).
 
-A file of one function goes to the rules above as before, unless `facts` or `entry` is given.
+A file of one function goes to the rules above as before, unless `facts` or `entry` is given, or the rule for lists refuses it
+for `loop-in-heap-mode`.
 
 ## What is proved
 

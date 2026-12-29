@@ -19,7 +19,7 @@ report = diagnose(source, session)     # and the selector's answer, with what th
 | `source` | SHA-256 of the bytes read |
 | `rules` | the rules for one function that were tried, in the order of the selector; an obstacle in `module` stops these |
 | `module` | obstacles of the file as a whole: several functions, a class, an import |
-| `calls` | for several functions: does the rule for calls take the file (`taken`, `why`, `entry`), its first refusal for each function (`functions`), and the `obligations` of the inner calls ([facts.md](facts.md)) |
+| `calls` | for several functions, or one with a loop that writes for its caller: does the rule for calls take the file (`taken`, `why`, `entry`), its first refusal for each function (`functions`), and the `obligations` of the inner calls ([facts.md](facts.md)) |
 | `functions` | one entry for each function, also a method or a function made in another one |
 | `selector` | with a session: `status`, `reason`, `rule`, `mode`, `error` of `strict_candidate` |
 

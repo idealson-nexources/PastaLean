@@ -211,6 +211,9 @@ def with_backend():
             if report["selector"]["status"] == "candidate":
                 admitted += 1
                 rule = report["selector"]["rule"]
+                if rule == "calls":
+                    assert report["calls"]["taken"], source
+                    continue
                 rule = rule if rule in RULES else "straight"
                 assert not report["module"] and not stops(f["obstacles"], rule), (source, f["obstacles"])
                 continue

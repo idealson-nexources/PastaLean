@@ -854,6 +854,9 @@ def diagnose(source, session=None):
             taken_by=[r for r in RULES if not any(o["stage"] == "selector" for o in stops(obstacles, r))],
             split=for_split(tree, name) if where == "module" else f"defined in a {where}",
             counterfactual=counterfactual(fn, functions, module)))
+    if len(functions) == len(tree.body) == 1 and any(
+            o["code"] == "loop-in-heap-mode" for o in report["functions"][0]["obstacles"]):
+        report["calls"] = for_calls(tree)
     if session is not None:
         info, _ = session.strict_candidate(data)
         report["selector"] = {k: info.get(k) for k in ("status", "reason", "detail", "rule", "mode", "error") if info.get(k)}

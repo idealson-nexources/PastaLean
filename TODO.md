@@ -148,7 +148,8 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   `ValueError` with a literal) or one function on integers and lists with branches, locals and loops over
   `range(n)` or a list, or one function on a `dict[str, list[int]]`, or straight functions on lists that call each
   other. Missing: nested loops, `return` in a loop,
-  `and`/`or`/`not`, `//` and `%`, loops in heap mode, two names for one list outside of a dict, an index inside its
+  `and`/`or`/`not`, `//` and `%`, loops in heap mode that do more
+  than append ([docs/loops-with-writes.md](docs/loops-with-writes.md)), two names for one list outside of a dict, an index inside its
   list for a reason that needs an invariant, a loop over the keys of a dict, calls inside branches and loops, recursion,
   and a check of the facts where the function is called.
 - **A function without list that raises, called in heap mode**: `def no(n: int) -> None: raise ValueError("x")`, and
