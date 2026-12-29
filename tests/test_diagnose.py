@@ -183,6 +183,23 @@ def text():
     return count
 
 
+def calls():
+    """Files of several functions: the answer on the file, and on each function."""
+    from test_strict_calls import ADMITTED, KEPT_OUT
+    count = 0
+    for source in [a[0] for a in ADMITTED] + [k[0] for k in KEPT_OUT]:
+        report = diagnose(source)
+        said = report["calls"]
+        if said is None or any(o["code"] != "several-functions" for o in report["module"]):
+            continue
+        clear = all(why is None for why in said["functions"].values())
+        assert said["taken"] == clear or clear and said["why"].startswith("entry-not-unique") \
+            or said["why"] == "recursion", (source, said)
+        assert not said["taken"] or said["entry"] and all(o["conclusion"] for o in said["obligations"])
+        count += 1
+    return count
+
+
 def with_backend():
     """What the selector admits has no obstacle; what it refuses has one for each rule that it tried."""
     from pastalean import Session
@@ -207,6 +224,7 @@ def with_backend():
 
 
 if __name__ == "__main__":
-    print(f"the report agrees with the rules on {text()} readings of a function")
+    print(f"the report agrees with the rules on {text()} readings of a function"
+          f" and on {calls()} files of several functions")
     if "--text" not in sys.argv:
         print("with the backend: {} admitted without obstacle, {} refused with one for each rule".format(*with_backend()))

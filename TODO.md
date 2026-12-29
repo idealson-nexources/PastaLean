@@ -146,10 +146,14 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **Strict candidates** ([docs/strict-rules.md](docs/strict-rules.md)). The rules cover one straight
   function (exact integers with `+ - *`, `len`, `append` at a parameter or at a constant element of it,
   `ValueError` with a literal) or one function on integers and lists with branches, locals and loops over
-  `range(n)` or a list, or one function on a `dict[str, list[int]]`. Missing: nested loops, `return` in a loop,
+  `range(n)` or a list, or one function on a `dict[str, list[int]]`, or straight functions on lists that call each
+  other. Missing: nested loops, `return` in a loop,
   `and`/`or`/`not`, `//` and `%`, loops in heap mode, two names for one list outside of a dict, an index inside its
-  list for a reason that needs an invariant, a loop over the keys of a dict, calls between functions (their aliases
-  and escapes), and a check of the facts where the function is called.
+  list for a reason that needs an invariant, a loop over the keys of a dict, calls inside branches and loops, recursion,
+  and a check of the facts where the function is called.
+- **A function without list that raises, called in heap mode**: `def no(n: int) -> None: raise ValueError("x")`, and
+  `no(1)` in a function that writes in a list. `no` is emitted in `PyExcept`, whose `IO` has no way into `HeapM`: Lean refuses
+  the text. An item of a list display (`[1, 2][0]`) in heap mode has no `PyGetItem`: refused by Lean as well.
 - **Split functions** ([docs/split.md](docs/split.md)). `split` finds the pure calls of one function and leaves the rest
   to an interpreter. Missing: loops, `try` and `d[k] = v` around the regions, a pure loop written in the function itself
   rather than called, arguments of `append` with effects, an implementation of `Runtime` here, the line that runs.

@@ -199,10 +199,12 @@ class Session:
         with self._lock:
             return self.client.certify(ir, certificate, code) or dict(result=False, error="no answer from the backend")
 
-    def strict_candidate(self, source: bytes, requested: str = "auto"):
-        """Select a candidate with explicit proof obligations, without certifying it."""
+    def strict_candidate(self, source: bytes, requested: str = "auto", *, facts: dict | None = None,
+                         types: str = "rules", entry: str | None = None):
+        """Select a candidate with explicit proof obligations, without certifying it. `facts`, `types` and `entry`
+        are for a file whose functions call each other (`docs/facts.md`)."""
         from .strict import candidate
-        return candidate(self, source, requested)
+        return candidate(self, source, requested, facts, types, entry)
 
     def translate(self, source_code: str, *, filepath: str | Path | None = None, trace: dict | None = None, cyclic: bool = False, **overrides) -> TranslationResult:
         """Translate Python source text to Lean.

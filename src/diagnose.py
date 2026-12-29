@@ -15,7 +15,7 @@ import itertools
 import json
 import sys
 
-from . import split, strict
+from . import calls, split, strict
 from .strict import FIXED, RELATIONS, SIGNS, Outside, digest, span
 
 SCHEMA = 1
@@ -812,10 +812,21 @@ def file_structure(tree):
     return found
 
 
+def for_calls(tree):
+    """The rule for a file of functions that call each other: its refusal, and one for each function."""
+    try:
+        certificate, obligations = calls.propose(tree)
+        why = None
+    except calls.Outside as no:
+        certificate, obligations, why = None, [getattr(no, "obligation", None)], str(no)
+    return dict(taken=why is None, why=why, entry=certificate and certificate["entry"], functions=calls.refusals(tree),
+                obligations=[o for o in obligations if o])
+
+
 def diagnose(source, session=None):
     """The report on a module, `bytes` or `str`; versioned by `schema`. `session` adds the selector's answer."""
     data = source.encode("utf-8", "surrogatepass") if isinstance(source, str) else source
-    report = dict(schema=SCHEMA, source=digest(data), rules=list(RULES), module=[], functions=[], selector=None)
+    report = dict(schema=SCHEMA, source=digest(data), rules=list(RULES), module=[], calls=None, functions=[], selector=None)
     try:
         tree = ast.parse(data.decode("utf-8"), feature_version=(3, 12))
     except (UnicodeError, SyntaxError) as why:
@@ -824,6 +835,8 @@ def diagnose(source, session=None):
         return report
     report["module"] = file_structure(tree)
     functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    if len(functions) > 1:
+        report["calls"] = for_calls(tree)
     module = {n.id for s in tree.body if not isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
               for n in ast.walk(s) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
     module |= {n.name for n in tree.body if isinstance(n, ast.ClassDef)}
@@ -847,11 +860,12 @@ def diagnose(source, session=None):
         if info["reason"] in ("certificate-refused", "failed-or-degraded"):
             error = info.get("error") or {}
             stage = error.get("stage", "translation") if isinstance(error, dict) else "translation"
-            fn = tree.body[0]
-            report["functions"][0]["obstacles"].append(dict(
+            at = next((i for i, f in enumerate(report["functions"]) if f["name"] == info["name"]), 0)
+            fn = functions[info["name"]]
+            report["functions"][at]["obstacles"].append(dict(
                 phase="certificate", code=f"refused-{stage}", function=fn.name, node=type(fn).__name__, span=span(fn),
                 says=str(error.get("why") if isinstance(error, dict) else error)[:500], stage="backend",
-                rules=[info["rule"] if info["rule"] in RULES else "straight"]))
+                rules=[info["rule"] if info["rule"] in (*RULES, "calls") else "straight"]))
     return report
 
 

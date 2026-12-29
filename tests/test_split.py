@@ -588,7 +588,7 @@ def known_to_proofs():
     """The backend elaborates the proofs after `import PastaLean` alone. The files of the strict translation that it has
     besides, compiled, define nothing that a proof could need (`refusal_none` is about the check itself)."""
     only = [f for f in imports("PastaLean.Server") - imports("PastaLean") if "Strict" in f.parts]
-    assert {f.name for f in only} == {"Task.lean", "SplitTask.lean"}, only
+    assert {f.name for f in only} == {"Task.lean", "SplitTask.lean", "CallsTask.lean"}, only
     for file in only:
         assert not (lost := USED.findall(file.read_text())), (file.name, lost)
     # the tactics that these files quote, each known there

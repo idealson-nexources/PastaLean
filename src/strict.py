@@ -508,7 +508,7 @@ def labels(facts):
     """The facts without the parameters, in the words of the first witnesses."""
     order = ["exact-int", "live-int-list", "live-list-of-int-lists", "at-least-edges", "builtin-len",
              "builtin-range", "builtin-ValueError", "append-succeeds", "allocation-unobserved", "exact-str",
-             "live-dict-of-int-lists", "dict-changes-succeed"]
+             "live-dict-of-int-lists", "dict-changes-succeed", "functions-kept", "calls-succeed"]
     result = []
     for fact in sorted(facts, key=lambda f: order.index(f[0])):
         name = {"live-int-list": "live-int-lists"}.get(fact[0], fact[0])
@@ -519,8 +519,13 @@ def labels(facts):
     return result
 
 
-def candidate(session, source: bytes, requested="auto"):
-    """Return a versioned decision and, only for supported shapes, a strict translation."""
+def candidate(session, source: bytes, requested="auto", facts=None, types="rules", entry=None):
+    """Return a versioned decision and, only for supported shapes, a strict translation.
+
+    For a file of several functions: `entry` is the one that is called from outside, `facts` says the types of the
+    arguments of the inner calls, and with `types="facts"` nothing else may say them (`docs/facts.md`)."""
+    if types not in ("rules", "facts"):
+        raise ValueError(f"types must be 'rules' or 'facts', got {types!r}")
     info = dict(schema=1, source=digest(source), requested=requested, mode=None, rule=None,
                 facts=[], span=None, status="refused", reason=None)
 
@@ -533,8 +538,11 @@ def candidate(session, source: bytes, requested="auto"):
         tree = ast.parse(text, feature_version=(3, 12))
     except (UnicodeError, SyntaxError):
         return reject("invalid-source")
-    if len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef):
+    several = len(tree.body) > 1 and all(isinstance(n, ast.FunctionDef) for n in tree.body)
+    if not several and (len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef)):
         return reject("single-function-required")
+    if several or facts is not None or entry is not None:
+        return file_candidate(session, text, tree, info, reject, facts, types, entry)
     fn = tree.body[0]
     info.update(name=fn.name, span=span(fn), nodes=[
         [type(n).__name__, span(n)] for n in ast.walk(fn) if hasattr(n, "lineno")
@@ -548,6 +556,40 @@ def candidate(session, source: bytes, requested="auto"):
     info.update(rule=rule, mode=mode, facts=labels(certificate["facts"]), certificate=certificate)
     if requested not in ("auto", mode):
         return reject("observable-state-requires-heap" if mode == "heap" else "mode-outside-rule")
+    return certified(session, text, info, reject)
+
+
+def file_candidate(session, text, tree, info, reject, facts, types, entry):
+    """Functions that call each other (`calls.py`)."""
+    from . import calls
+    info.update(rule="calls", types=types, obligations=[], nodes=[
+        [type(n).__name__, span(n)] for n in ast.walk(tree) if hasattr(n, "lineno")])
+    try:
+        certificate, info["obligations"] = calls.propose(tree, entry)
+        fn = next(n for n in tree.body if n.name == certificate["entry"])
+        info.update(name=fn.name, span=span(fn), mode="heap", certificate=certificate,
+                    facts=labels(certificate["facts"]))
+        unmet = calls.settle(info["obligations"], facts, info["source"], types)
+    except calls.Unjustified as why:
+        info.update(detail=str(why), obligations=[dict(why.obligation, by=None)])
+        return reject("argument-type-unjustified")
+    except calls.FactRefused as why:
+        info["detail"] = str(why)
+        return reject("fact-refused")
+    except Outside as why:
+        info["detail"] = str(why)
+        return reject("entry-not-unique" if str(why).startswith("entry-not-unique") else "unsupported-effects-or-types")
+    if unmet:
+        info["detail"] = "; ".join(f"{o['id']}: {o['conclusion']}" for o in unmet)
+        return reject("argument-type-unjustified")
+    if info["requested"] not in ("auto", "heap"):
+        return reject("observable-state-requires-heap")
+    return certified(session, text, info, reject)
+
+
+def certified(session, text, info, reject):
+    """The translation, once the backend has proved it; `info` has the certificate."""
+    mode, certificate = info["mode"], info["certificate"]
     trace = {}
     result = session.translate(text, target="command", mode="run", best_effort=False, heap=mode == "heap",
                                generic_element=None, library_namespace=None, imports_add=True,

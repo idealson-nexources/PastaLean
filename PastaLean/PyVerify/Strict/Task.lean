@@ -162,11 +162,11 @@ def readFunction (f : Json) : Read Head := do
   for n in names.push name do
     if fixedNames.contains n then throw s!"name-capture: {n}"
   if (names.push name).toList.eraseDups.length != names.size + 1 then throw "name-capture: twice the same name"
-  return ⟨name, names, args.map (field · "annotation"), (items f "body").toList, field f "returns"⟩
+  return ⟨name, names, args.map (field · "annotation"), (items f "body").toList.filter (kind · != "Comment"), field f "returns"⟩
 
 /-- The function that the module consists of. -/
 def readHead (ir : Json) : Read Head := do
-  let #[f] := items ir "body" | throw "single-function-required"
+  let #[f] := (items ir "body").filter (kind · != "Comment") | throw "single-function-required"
   unless kind ir == "Module" && kind f == "FunctionDef" do throw "single-function-required"
   readFunction f
 
@@ -225,7 +225,7 @@ partial def readBlock (f : String) : List Json → Bind Block
   | [] => return .done
   | j :: rest => do
     match kind j with
-    | "Pass" => readBlock f rest
+    | "Pass" | "Comment" => readBlock f rest
     | "Return" =>
       unless rest.isEmpty do throw "code after return"
       return .ret (← readArith (field j "value"))
@@ -290,7 +290,7 @@ partial def readListBlock (f : String) : List Json → Bind Lists.Block
   | [] => return .done
   | j :: rest => do
     match kind j with
-    | "Pass" => readListBlock f rest
+    | "Pass" | "Comment" => readListBlock f rest
     | "Return" =>
       unless rest.isEmpty do throw "code after return"
       return .ret (← readTerm (field j "value"))
@@ -439,7 +439,7 @@ partial def readBlock (f : String) (res : Res) : List Json → Bound Block
   | j :: rest => do
     let go := readBlock f res
     match kind j with
-    | "Pass" => go rest
+    | "Pass" | "Comment" => go rest
     | "Return" =>
       unless rest.isEmpty do throw "code after return"
       return .ret (← readExit res (field j "value"))

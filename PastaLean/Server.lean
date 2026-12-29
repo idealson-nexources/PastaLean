@@ -4,6 +4,7 @@ import PastaLean.PyGens.Cyclic
 import PastaLean.PyAPI.Heap.Cyclic
 import PastaLean.PyVerify.Strict.Task
 import PastaLean.PyVerify.Strict.SplitTask
+import PastaLean.PyVerify.Strict.CallsTask
 import TypeInfer
 
 /-!
@@ -158,7 +159,8 @@ def runRefuteTask (jsonTask : Json) (env : Environment) : IO Json := do
 def runCertifyTask (jsonTask : Json) (env : Environment) : IO Json := do
   let .ok code := jsonTask.getObjValAs? String "code"
     | return errorResponse "certify: missing 'code' field or it is not a string"
-  let check := if PastaLean.Strict.Splits.asks jsonTask then PastaLean.Strict.Splits.certify else PastaLean.Strict.certify
+  let check := if PastaLean.Strict.Splits.asks jsonTask then PastaLean.Strict.Splits.certify
+    else if PastaLean.Strict.Calls.asks jsonTask then PastaLean.Strict.Calls.certify else PastaLean.Strict.certify
   check jsonTask code fun code => do
     let st ← Lean.Elab.IO.processCommands (Parser.mkInputContext (stripImports code) "<certify>") {}
       (Command.mkState env {} {})

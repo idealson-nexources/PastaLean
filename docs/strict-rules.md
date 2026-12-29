@@ -155,6 +155,39 @@ and the items. Proved once: `writes_sound` (a cell that changes, even if the fun
 the certificate names; it asks for as many arguments as parameters and, `Apart`, that no cell is a list and a dict
 at once), `shelfGet_missing` (`KeyError`, heap unchanged).
 
+## Functions that call each other (`Calls.lean`)
+
+Tried when the file has several functions and nothing else. Heap mode only. Parameters are `int`, `list[int]` or
+`list[list[int]]`; the result is `int`, `None` or `list[int]`, and a list comes back as itself, not as a copy. The body is
+straight: locals, `xs.append(e)`, `r[k].append(e)`, `len`, items, new lists `[e, …]`, `+ - *`, a last `return` or
+`raise ValueError("…")`, and calls of functions of the file, as a statement, as a value or in an argument.
+
+Python's order is the one of the meaning: the place of an `append` before its argument, the arguments from left to right,
+each one with the lists as the calls before it left them, then the called function. Its exceptions go out with all that
+was written before.
+
+One function is the entry: the one that no other calls, or the one named by `entry=`. Refused: recursion, a
+function defined twice, a decorator, a default, a name of the file bound again, any other statement in the file, keywords,
+branches and loops, a list put in another list.
+
+- The certificate has the functions, each after those that it calls, with their bodies and the places that they write;
+  the facts of the entry; and one obligation for each argument of each inner call ([facts.md](facts.md)).
+- `CallsTask.lean` reads each function again from the IR. A call of a function that it has not read yet is refused: so
+  there is no recursion, whatever the certificate says.
+- `Calls.table fns n` is the meaning of function `n`, made from those before it. Theorem at each translation, for each
+  function: `∀ x₀ …, f x₀ … = (table fns n).int [x₀, …]` (or `.ref`, `.unit`), with nothing assumed on the
+  heap: result, final heap and exception are the same, whatever the aliases. It is proved of the emitted definitions, the
+  called ones being replaced by their own theorems. A function that touches no list is emitted as a value `f x₀ …`; the
+  theorem is then on `pure (f x₀ …)`.
+- New facts: `functions-kept` (when a function looks up another one, its name still has the function that the file
+  defines), `calls-succeed` (there is room for the frames).
+- Proved once: `table_good` and `inner_arguments`. From arguments of the declared types, whatever the aliases, each inner
+  call is given arguments of the declared types, and the end is a result of the declared type, an `IndexError` or a
+  `ValueError`. With a parameter `list[list[int]]` this asks that no cell is a list of integers and a list of lists at
+  once (`Apart`).
+
+A file of one function goes to the rules above as before, unless `facts` or `entry` is given.
+
 ## What is proved
 
 What is proved once for every accepted certificate, in `Rules.lean`:
@@ -181,4 +214,5 @@ What is not proved here:
 
 A refusal gives its first reason; [diagnose.md](diagnose.md) gives all of them.
 
-Tests: `tests/test_strict.py` (without backend), `tests/test_strict_rules.py`, `tests/test_strict_shelves.py`.
+Tests: `tests/test_strict.py` (without backend), `tests/test_strict_rules.py`, `tests/test_strict_shelves.py`,
+`tests/test_strict_calls.py`.
