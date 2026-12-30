@@ -1,0 +1,6 @@
+meal 4 [9] [1]
+meal IndexError [] [1, 1]
+meal 3 [16, 17] [16, 17]
+close True [3, -3] 3
+close True [] 5
+close ValueError [1, 2] 9
