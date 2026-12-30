@@ -119,7 +119,7 @@ a mutation performed *inside* a `try` before the `raise` survives the `except`. 
 
 /-! ## A dangling reference read surfaces as a translated `PyException`. -/
 
-/-- info: Except.error { kind := "ReferenceError", msg := "dangling reference at address 5" } -/
+/-- info: Except.error { kind := "ReferenceError", msg := "dangling reference at address 5", argText := none } -/
 #guard_msgs in
 #eval eval (V := Val) do
   readRef (α := Int) ⟨5⟩
