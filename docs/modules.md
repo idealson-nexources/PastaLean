@@ -20,7 +20,8 @@ very texts, and nothing else writes in the modules.
 - A module is a list of functions, with no decorator, no default and no other annotation than the types of the rules, so that
   loading it runs nothing. A function that is not taken may be anything else inside, but for `global` and `import`.
 - Refused: `import m` and `m.f(x)`, `*`, an import in a function, a name bound twice, any other statement at the top (so
-  `m.f = g` and `f = g`), and a name that would find the function of another file (`len` defined in one of them).
+  `m.f = g` and `f = g`), a name that would find the function of another file (`len` defined in one of them),
+  a name with two underscores before it, `int`, `list` or `bool` bound by one of the files, and the names of the modules of Python.
 - Recursion is refused, so two files that call each other are: the second imports.
 
 ## The summaries

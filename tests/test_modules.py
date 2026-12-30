@@ -129,14 +129,38 @@ BINDINGS = [
 ]
 
 
+TAKES = b"from store import push\n\n\ndef f(n: int) -> int:\n    return push(n) + 1\n"
+GIVES = b"def push(v: int) -> int:\n    return v * 2\n"
+#: Found by a reader who attacked the composition: the two files do something else than the text that was put together.
+ATTACKS = [(TAKES, GIVES + b"\n\ndef " + more) for more in (
+    b"g():\n    break\n", b"g():\n    nonlocal x\n", b"g(a, a):\n    pass\n", b"g(__debug__):\n    return 1\n", b"g():\n    await x\n",
+    b"__getattr__(name):\n    raise ValueError(name)\n", b"__builtins__():\n    pass\n",
+    b"list(x: int) -> int:\n    return x\n\n\ndef g(xs: list[int]) -> int:\n    return 1\n")] + [
+    (TAKES.replace(b"import push", b"import push, push as __debug__"), GIVES),
+    (TAKES.replace(b"import push", b"import push, push as __builtins__"), GIVES),
+    (TAKES.replace(b"import push", b"import __class__ as push"), GIVES.replace(b"push", b"__class__")),
+    (TAKES.replace(b"import push", b"import __dict__ as push"), GIVES.replace(b"push", b"__dict__")),
+    (TAKES.replace(b"import push", b"import push, scale as s").replace(b"push(n) + 1", b"s(n) + push(n, n) + 1"),
+     b"def scale(v: int) -> int:\n    return v * 2\n\n\ndef push(scale: int, x: int) -> int:\n    return scale(x)\n"),
+    (TAKES.replace(b"import push", b"import push, push as list"), GIVES),
+]
+
+
 def answers(s):
+    for source, other in ATTACKS:
+        info, result = s.strict_candidate(source, modules={"store": other}, module="gate")
+        assert result is None and info["reason"] in ("invalid-source", "name-bound-twice"), (source, other, info)
+    twice = STORE.replace(b"    xs.append(v)", b"    ys = xs\n    ys.append(v)")
+    info, result = s.strict_candidate(GATE, modules={"store": twice}, module="gate", summaries=listed(
+        summary(GATE, twice, "store", "push", ["live-int-list", "exact-int"], "exact-int")))
+    assert result is None and info["reason"] == "summary-disagrees", info
     for said, reason, part in REFUSED:
         info, result = s.strict_candidate(GATE, modules={"store": STORE}, summaries=said, module="gate")
         assert result is None and info["reason"] == reason and part in str(info.get("detail")), (said, info)
     for source, other, reason in BINDINGS:
         info, result = s.strict_candidate(source, modules={"store": other}, module="gate")
         assert result is None and info["reason"] == reason, (source, other, info["reason"], info.get("detail"))
-    for name in ("time", "gate"):
+    for name in ("time", "gate", "__hello__", "__main__"):
         info, result = s.strict_candidate(GATE.replace(b"store", name.encode()), modules={name: BARE}, module="gate")
         assert result is None and info["reason"] == "binding-not-read", info
     # Python reads the text of the exception as the first line says.
@@ -234,7 +258,7 @@ def main():
             info, result = s.strict_candidate(cook, modules={"shelf": text}, summaries=copy.deepcopy(kitchen), module="cook")
             assert result is None and info["reason"] == "summary-stale", info
         count = compared(programs)
-    print(f"files that import passed: {len(programs)} taken, {count} calls as in Python, {len(REFUSED) + len(BINDINGS) + 6} refused")
+    print(f"files that import passed: {len(programs)} taken, {count} calls as in Python, {len(REFUSED) + len(BINDINGS) + len(ATTACKS) + 9} refused")
 
 
 if __name__ == "__main__":

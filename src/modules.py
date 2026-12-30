@@ -8,6 +8,7 @@ import ast
 import copy
 import re
 import sys
+import warnings
 
 from . import calls
 from .strict import RESULT_KINDS, TYPES, decoded, digest
@@ -31,9 +32,20 @@ def parsed(source, what):
         text = decoded(source)
         if "\r" in text:
             raise SyntaxError("lines that end with a carriage return")
+        # Some faults are found after the tree is made: `break` out of a loop, an argument given twice.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            compile(text, what, "exec", dont_inherit=True)
         return text, ast.parse(text, feature_version=(3, 12))
     except (UnicodeError, SyntaxError, ValueError):
         raise Refused("invalid-source", what) from None
+
+
+def plain(names, where):
+    """Names that Python uses itself, or that the annotations are made of."""
+    for n in names:
+        if n.startswith("__") or n in ("int", "list", "bool"):
+            raise Refused("name-bound-twice", f"{where}: {n}")
 
 
 def functions_only(tree, module):
@@ -51,6 +63,7 @@ def functions_only(tree, module):
         if any(isinstance(m, (ast.Global, ast.Import, ast.ImportFrom)) for m in ast.walk(n)):
             raise Refused("module-does-more", f"{module}:{n.lineno}: `{n.name}` has a `global` or an import")
         found[n.name] = n
+    plain(found, module)
     return found
 
 
@@ -70,6 +83,7 @@ def imports_of(tree):
             raise Refused("binding-not-read", f"line {n.lineno}: an import after a function")
         statements.append(n)
         for a in n.names:
+            plain([a.name, a.asname or a.name], f"line {n.lineno}")
             if (here := a.asname or a.name) in bound:
                 raise Refused("name-bound-twice", here)
             bound[here] = (n.module, a.name)
@@ -111,20 +125,25 @@ def segment(text, fn, new):
 def effects(functions, name):
     """What the text of a function does to the lists that it is given, by the number of the argument."""
     fn = functions[name]
-    params = [a.arg for a in fn.args.args]
+    params = {a.arg: i for i, a in enumerate(fn.args.args)}
+    # `ys = xs`: the same list under two names.
+    for _ in range(len(fn.body) + 1):
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Name) and n.value.id in params:
+                params |= {t.id: params[n.value.id] for t in n.targets if isinstance(t, ast.Name) and t.id not in params}
     done = {"writes": set(), "appends": set(), "cuts": set()}
     for n in ast.walk(fn):
         if isinstance(n, ast.Subscript) and not isinstance(n.ctx, ast.Load) and isinstance(n.value, ast.Name) and n.value.id in params:
-            done["writes"].add(params.index(n.value.id))
+            done["writes"].add(params[n.value.id])
         elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name):
             if n.func.value.id in params and n.func.attr in EFFECTS:
-                done[EFFECTS[n.func.attr]].add(params.index(n.func.value.id))
+                done[EFFECTS[n.func.attr]].add(params[n.func.value.id])
         elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in functions and n.func.id != name:
             inner = effects({k: v for k, v in functions.items() if k != name}, n.func.id)
             for i, a in enumerate(n.args):
                 if isinstance(a, ast.Name) and a.id in params:
                     for k in done:
-                        done[k] |= {params.index(a.id)} if i in inner[k] else set()
+                        done[k] |= {params[a.id]} if i in inner[k] else set()
     return done
 
 
@@ -189,8 +208,9 @@ def compose(source, modules, summaries, module):
         raise Refused("name-bound-twice", ", ".join(both))
     if missing := sorted({m for m, _ in bound.values()} - set(modules)):
         raise Refused("module-missing", ", ".join(missing))
-    if ours := sorted({m for m, _ in bound.values()} & {*sys.stdlib_module_names, module}):
-        raise Refused("binding-not-read", f"{ours[0]}: a module of Python, or this one")
+    for m in sorted({m for m, _ in bound.values()}):
+        if m in sys.stdlib_module_names or m.startswith("__") or m == module:
+            raise Refused("binding-not-read", f"{m}: a module of Python, or this one")
     given = {}
     for m in dict.fromkeys(m for m, _ in bound.values()):
         other, there = parsed(modules[m], m)
@@ -219,6 +239,9 @@ def compose(source, modules, summaries, module):
                 raise Refused("name-bound-twice", f"{here}: in {m} and in {where[here] or 'the file'}")
             where[here] = m
             meant[here] = renamed(functions[n], new)
+            if any(isinstance(k, ast.arg) and k.arg in new or isinstance(k, ast.Name) and k.id in new and not isinstance(k.ctx, ast.Load)
+                   for k in ast.walk(functions[n])):
+                raise Refused("name-bound-twice", f"{m}.{n}: a local has the name of a function that is taken")
             # A name that is written there now has to be new in each text: `len`, `range`, a local.
             if here != n and any(here in names(functions[k]) for k in reached):
                 raise Refused("name-bound-twice", f"{here}: in {m} already")
