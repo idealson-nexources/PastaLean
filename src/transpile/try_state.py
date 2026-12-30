@@ -12,7 +12,15 @@ _SAFE_CALLS = {"print", "len", "str", "repr", "range", "list", "tuple", "set", "
 _SAFE_METHODS = {"append", "extend", "add", "discard", "update", "clear", "copy", "get", "items", "keys", "values", "setdefault", "reverse",
                  "sort", "lower", "upper", "strip", "lstrip", "rstrip", "split", "replace", "startswith", "endswith", "appendleft",
                  "title", "capitalize", "isdigit", "isalpha", "count", "find"}
+#: What leaves its object as it is; any other method may change it.
+_PURE_METHODS = {"copy", "get", "items", "keys", "values", "lower", "upper", "strip", "lstrip", "rstrip", "split", "rsplit", "replace",
+                 "startswith", "endswith", "title", "capitalize", "swapcase", "isdigit", "isalpha", "isalnum", "isspace", "isupper", "islower",
+                 "count", "find", "rfind", "index", "rindex", "join", "format", "zfill", "ljust", "rjust", "center", "partition", "rpartition",
+                 "splitlines", "encode", "decode", "union", "intersection", "difference", "issubset", "issuperset", "isdisjoint",
+                 "most_common", "elements", "bit_length", "is_integer"}
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+_JUMPS = (ast.Break, ast.Continue)
+_PLAIN = (ast.Add, ast.Sub, ast.Mult, ast.BitAnd, ast.BitOr, ast.BitXor)
 
 
 def _walk(node):
@@ -29,25 +37,66 @@ def _nonzero(node):
     return isinstance(node, ast.Constant) and bool(node.value) and not isinstance(node.value, str)
 
 
-def may_raise(node):
-    for n in _walk(node):
+class Own:
+    """What the program defines: `own.names`, those that it defines; `own.operators`, whether an
+    operator, `print` or a loop may run one."""
+
+    def __init__(self, tree):
+        nodes = list(ast.walk(tree))
+        self.names = {n.name for n in nodes if isinstance(n, _SCOPES) and not isinstance(n, ast.Lambda)}
+        self.operators = any(n.startswith("__") and n not in ("__init__", "__post_init__") for n in self.names)
+        self.aliases, self.modules = {}, set()
+        for n in nodes:
+            if isinstance(n, ast.ImportFrom):
+                self.aliases |= {a.asname or a.name: a.name for a in n.names}
+            elif isinstance(n, ast.Import):
+                self.modules |= {(a.asname or a.name).split(".")[0] for a in n.names}
+        self.bound = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)} \
+            | {n.arg for n in nodes if isinstance(n, ast.arg)} | self.names | set(self.aliases)
+
+    def safe_call(self, n):
         match n:
-            case ast.Call(ast.Name(name)) if name in _SAFE_CALLS:
-                pass
-            case ast.Call(ast.Attribute(_, name)) if name in _SAFE_METHODS:
-                pass
-            case ast.BinOp(op=ast.Add() | ast.Sub() | ast.Mult() | ast.BitAnd() | ast.BitOr() | ast.BitXor()):
-                pass
-            case ast.BinOp(op=ast.Div() | ast.FloorDiv() | ast.Mod(), right=right) if _nonzero(right):
-                pass
-            case ast.AugAssign(op=ast.Add() | ast.Sub() | ast.Mult() | ast.BitAnd() | ast.BitOr() | ast.BitXor()):
-                pass
-            case ast.AugAssign(op=ast.Div() | ast.FloorDiv() | ast.Mod(), value=right) if _nonzero(right):
-                pass
-            case ast.Call() | ast.BinOp() | ast.AugAssign() | ast.Subscript() | ast.Raise() | ast.Assert() | ast.Delete() | ast.With() \
-                    | ast.Await() | ast.Yield() | ast.YieldFrom():
+            case ast.Call(ast.Name(name), args, words) if name in _SAFE_CALLS and name not in self.bound:
+                if name == "range" and len(args) == 3 and not (_nonzero(args[2]) or isinstance(args[2], ast.UnaryOp) and _nonzero(args[2].operand)):
+                    return False
+                return all(w.arg in ("sep", "end", "reverse", "start") for w in words) and (name != "str" or len(args) < 2)
+            case ast.Call(ast.Attribute(_, name), args, words) if name in _SAFE_METHODS and name not in self.names:
+                return not words and (name != "split" or not args or bool(getattr(args[0], "value", None)))
+        return False
+
+    def may_raise(self, node):
+        """False only for what is known to go through."""
+        for n in _walk(node):
+            match n:
+                case ast.BinOp(left, op, right) if isinstance(op, _PLAIN) or isinstance(op, (ast.Div, ast.FloorDiv, ast.Mod)) and _nonzero(right) \
+                        and not isinstance(left, (ast.Constant, ast.JoinedStr)):
+                    ok = not self.operators
+                case ast.AugAssign(op=op, value=right) if isinstance(op, _PLAIN) or isinstance(op, (ast.Div, ast.FloorDiv, ast.Mod)) and _nonzero(right):
+                    ok = not self.operators
+                case ast.Call():
+                    ok = self.safe_call(n) and not self.operators
+                case ast.Attribute(_, name):
+                    ok = name not in self.names
+                case ast.Tuple(ctx=ast.Store()) | ast.List(ctx=ast.Store()):
+                    ok = False
+                case ast.FormattedValue(format_spec=spec):
+                    ok = spec is None and not self.operators
+                case ast.Compare() | ast.UnaryOp() | ast.BoolOp() | ast.IfExp() | ast.comprehension():
+                    ok = not self.operators
+                case ast.Slice():
+                    ok = True
+                case ast.Subscript(slice=ast.Slice(step=None)):
+                    ok = True
+                case ast.expr() | ast.expr_context() | ast.operator() | ast.unaryop() | ast.boolop() | ast.cmpop() | ast.keyword() | ast.arguments() \
+                        | ast.arg() | ast.Expr() | ast.Assign() | ast.AnnAssign() | ast.Pass() | ast.Return() | ast.Break() | ast.Continue() \
+                        | ast.If() | ast.For() | ast.While() | ast.Try() | ast.ExceptHandler() | ast.Global() | ast.Nonlocal() | ast.FunctionDef():
+                    ok = not isinstance(n, (ast.Subscript, ast.BinOp, ast.Await, ast.Yield, ast.YieldFrom)) \
+                        and not (isinstance(n, (ast.If, ast.For, ast.While)) and self.operators)
+                case _:
+                    ok = False
+            if not ok:
                 return True
-    return False
+        return False
 
 
 def leaves(body, by=(ast.Return, ast.Raise, ast.Break, ast.Continue)):
@@ -68,31 +117,62 @@ def _root(node):
     return node.id if isinstance(node, ast.Name) else None
 
 
+def _names(nodes):
+    return {n.id for a in nodes for n in ast.walk(a) if isinstance(n, ast.Name)}
+
+
+def _outer(node):
+    """The call that a simple statement ends with, when it is one."""
+    value = getattr(node, "value", None) if isinstance(node, (ast.Expr, ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Return)) else None
+    return value if isinstance(value, ast.Call) else None
+
+
 class _Scope:
-    def __init__(self, heap, writers):
-        self.heap, self.writers = heap, writers
+    """`writers`: function or method of the program -> the places of the parameters whose container it changes. `closed`: the
+    names that the functions made inside this one change."""
+
+    def __init__(self, heap, own, writers, closed=frozenset()):
+        self.heap, self.own, self.writers, self.closed = heap, own, writers, closed
 
     def changed(self, node):
         """The names that this expression or simple statement binds, or whose container it changes by value."""
         names = set()
         for n in _walk(node):
-            if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
-                names.add(n.id)
-            if not self.heap:
-                names |= self.contents(n)
+            match n:
+                case ast.Name(name, ast.Store() | ast.Del()) | ast.MatchAs(name=name) | ast.MatchStar(name) | ast.MatchMapping(rest=name):
+                    names.add(name)
+                case ast.Import(aliases) | ast.ImportFrom(names=aliases):
+                    names |= {a.asname or a.name.split(".")[0] for a in aliases}
+            names |= self.effects(n)
         return names - {None, "_"}
+
+    def effects(self, n):
+        """What a node changes besides the names that it binds."""
+        found = set() if self.heap else self.contents(n)
+        if self.closed and isinstance(n, ast.Call) and not self.own.safe_call(n):
+            found |= self.closed
+        return found - {None, "_"}
+
+    def written(self, name, args, words):
+        places = self.writers.get(name, ())
+        if places and (words or any(isinstance(a, ast.Starred) for a in args)):
+            return _names([*args, *(w.value for w in words)])
+        return {_root(args[i]) for i in places if i < len(args)}
 
     def contents(self, n):
         match n:
             case ast.Subscript(ctx=ast.Store() | ast.Del()) | ast.Attribute(ctx=ast.Store() | ast.Del()):
                 return {_root(n)}
-            case ast.Call(ast.Attribute(owner, name), args):
-                found = {_root(owner)} if name in _MUTATING_METHODS else set()
-                return found | ({_root(args[0])} if name in _MUTATING_LIBRARY_MEMBER_NAMES and args else set())
-            case ast.Call(ast.Name(name), args):
-                if name in _MUTATING_LIBRARY_MEMBER_NAMES and args:
+            case ast.Call(ast.Attribute(owner, name), args, words):
+                found = {_root(args[0])} if name in _MUTATING_LIBRARY_MEMBER_NAMES and args else set()
+                found |= self.written(name, [owner, *args], words)
+                if name in _MUTATING_METHODS or name not in _PURE_METHODS and name not in self.own.names:
+                    found.add(_root(owner))
+                return found - self.own.modules
+            case ast.Call(ast.Name(name), args, words):
+                if self.own.aliases.get(name, name) in _MUTATING_LIBRARY_MEMBER_NAMES and args:
                     return {_root(args[0])}
-                return {_root(args[i]) for i in self.writers.get(name, ()) if i < len(args)}
+                return self.written(name, args, words)
         return set()
 
     def run(self, body, before):
@@ -105,12 +185,24 @@ class _Scope:
                     a, la = self.run(then, before)
                     b, lb = self.run(other, before)
                     before, lost = a | b, lost | la | lb
+                case ast.Match(subject, cases):
+                    before, lost = self.step(subject, before, lost)
+                    ends = [before]
+                    for c in cases:
+                        inside = before | self.changed(c.pattern)
+                        lost = lost | inside
+                        if c.guard:
+                            inside, lost = self.step(c.guard, inside, lost)
+                        inside, more = self.run(c.body, inside)
+                        ends.append(inside)
+                        lost = lost | more
+                    before = set().union(*ends)
                 case ast.For() | ast.While() | ast.AsyncFor():
                     head = s.test if isinstance(s, ast.While) else s.iter
                     for _ in range(2):
                         before, lost = self.step(head, before, lost)
                         if not isinstance(s, ast.While):
-                            before = before | self.changed(s.target)
+                            before, lost = self.step(s.target, before, lost)
                         inside, more = self.run(s.body, before)
                         before, lost = before | inside, lost | more
                     before, more = self.run(s.orelse, before)
@@ -128,19 +220,46 @@ class _Scope:
                     lost |= more
                 case ast.FunctionDef() | ast.ClassDef():
                     before = before | {s.name}
+                case ast.stmt() if hasattr(s, "body"):
+                    before = before | self.changed(s)
+                    lost |= before
                 case _:
                     before, lost = self.step(s, before, lost)
         return before, lost
 
     def step(self, node, before, lost):
-        if may_raise(node):
-            lost = lost | before
-            # a function may change its argument and then raise
-            if not self.heap:
-                for n in _walk(node):
-                    if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in self.writers:
-                        lost = lost | self.contents(n) - {None}
-        return before | self.changed(node), lost
+        changed = self.changed(node)
+        if self.own.may_raise(node):
+            lost = lost | before | self.early(node, changed)
+        return before | changed, lost
+
+    def early(self, node, changed):
+        """What the statement may have changed when it raises: all but the one thing that it does last."""
+        match node:
+            case ast.Assign([_], _) | ast.AnnAssign() | ast.AugAssign() | ast.Expr() | ast.Return():
+                target = node.targets[0] if isinstance(node, ast.Assign) else getattr(node, "target", None)
+            case ast.expr():
+                target = None
+            case _:
+                return changed
+        flat = isinstance(target, ast.Name) or isinstance(target, (ast.Tuple, ast.List)) and all(isinstance(t, ast.Name) for t in target.elts)
+        last = {id(n) for n in ast.walk(target)} if target and flat else {id(target)}
+        call = _outer(node)
+        if call and isinstance(call.func, ast.Attribute) and call.func.attr in _MUTATING_METHODS and call.func.attr not in self.own.names \
+                and (target is None or flat):
+            # `xs.append(e)`, `x = xs.pop()`: it fails or it is done
+            found = self.effects(call) & self.closed
+            last.add(id(call))
+        else:
+            found = set()
+        if isinstance(target, (ast.Tuple, ast.List)) and not flat:
+            return changed
+        for n in _walk(node):
+            if id(n) not in last:
+                if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                    found.add(n.id)
+                found |= self.effects(n)
+        return found - {None, "_"}
 
 
 def _reads(node):
@@ -148,30 +267,44 @@ def _reads(node):
         | {n.target.id for n in ast.walk(node) if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name)}
 
 
+def _jumps(body):
+    return any(isinstance(n, _JUMPS) for s in body for n in _walk(s))
+
+
 def _reads_first(body):
-    """(names that this block may read as they were before it, names that it surely binds)"""
-    read, bound = set(), set()
+    """(names that this block may read as they were before it, names that it surely binds before anything leaves it)"""
+    read, bound, sure = set(), set(), True
     for s in body:
         read |= _reads(s) - bound
+        sure = sure and not _jumps([s])
         match s:
-            case ast.Assign(targets) if all(isinstance(t, ast.Name) for t in targets):
+            case ast.Assign(targets) if sure and all(isinstance(t, ast.Name) for t in targets):
                 bound |= {t.id for t in targets}
-            case ast.AnnAssign(ast.Name(name), value=ast.expr()):
+            case ast.AnnAssign(ast.Name(name), value=ast.expr()) if sure:
                 bound.add(name)
     return read, bound
 
 
-def _writers(tree):
-    """Function of the module -> the places of the parameters whose container it changes."""
-    functions = {f.name: f for f in tree.body if isinstance(f, ast.FunctionDef)}
+def _params(f):
+    return [a.arg for a in [*f.args.posonlyargs, *f.args.args]]
+
+
+def _writers(tree, own):
+    """Function or method of the program -> the places of the parameters whose container it changes. Two of one name are one."""
+    functions = [f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)]
     writers = {}
     while True:
-        scope = _Scope(False, writers)
+        scope = _Scope(False, own, writers)
         found = {}
-        for name, f in functions.items():
-            changed = set().union(*(scope.contents(n) for s in f.body for n in _walk(s)))
-            if places := [i for i, a in enumerate([*f.args.posonlyargs, *f.args.args]) if a.arg in changed]:
-                found[name] = places
+        for f in functions:
+            changed = set().union(*(scope.contents(n) for s in f.body for n in ast.walk(s)))
+            if places := {i for i, a in enumerate(_params(f)) if a in changed}:
+                found[f.name] = found.get(f.name, set()) | places
+        # A class is called as its `__init__`, without the object.
+        for c in ast.walk(tree):
+            if isinstance(c, ast.ClassDef) and any(isinstance(f, ast.FunctionDef) and f.name == "__init__" for f in c.body):
+                if places := {i - 1 for i in found.get("__init__", ()) if i}:
+                    found[c.name] = places
         if found == writers:
             return writers
         writers = found
@@ -181,60 +314,87 @@ def _blocks(node):
     for field in ("body", "orelse", "finalbody"):
         if block := getattr(node, field, None):
             yield block
-    for h in getattr(node, "handlers", []):
-        yield h.body
+    for part in (*getattr(node, "handlers", []), *getattr(node, "cases", [])):
+        yield part.body
+
+
+def _declared(f):
+    return {name for n in _walk(ast.Module(f.body, [])) if isinstance(n, (ast.Global, ast.Nonlocal)) for name in n.names}
 
 
 def lost_changes(tree, heap):
     """Of each `try` for which it can be seen: (its line, the names)."""
-    writers = {} if heap else _writers(tree)
+    own = Own(tree)
+    writers = {} if heap else _writers(tree, own)
     found = []
 
-    def scope_of(owner):
-        scope = _Scope(heap, writers)
-        args = getattr(owner, "args", None)
-        params = {a.arg for a in [*args.posonlyargs, *args.args, *args.kwonlyargs]} if args else set()
-        back = set() if heap or not args else {a.arg for i, a in enumerate([*args.posonlyargs, *args.args])
-                                              if i in writers.get(owner.name, ())} & params
+    def scope_of(owner, nested=False):
+        module = isinstance(owner, ast.Module)
+        # A function made inside may read them at any time, and change them when it is called.
+        inner = [] if module else [n for s in owner.body for n in ast.walk(s) if isinstance(n, (ast.FunctionDef, ast.Lambda))]
+        plain = _Scope(heap, own, writers)
+        closed = set()
+        for f in inner:
+            if isinstance(f, ast.FunctionDef):
+                closed |= _declared(f)
+                closed |= set().union(*(plain.effects(n) for s in f.body for n in ast.walk(s))) - set(_params(f))
+            else:
+                closed |= plain.changed(f.body)
+        declared = set() if module else _declared(owner)
+        for f in tree.body:
+            if isinstance(f, ast.FunctionDef):
+                closed |= _declared(f)
+        scope = _Scope(heap, own, writers, frozenset(closed - {None, "_"}))
+        params = set() if module else set(_params(owner))
+        local = params | ({n.id for s in owner.body for n in _walk(s) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)} - declared)
+        back = set() if heap or module else {a for i, a in enumerate(_params(owner)) if i in writers.get(owner.name, ())}
 
-        def visit(body, after):
-            """`after`: the names that may be read once the block is done."""
+        def visit(body, after, jump=frozenset()):
+            """`after`: the names that may be read once the block is done; `jump`: those after a `break` or a `continue`."""
             for i, s in enumerate(body):
                 if isinstance(s, _SCOPES):
-                    if not isinstance(s, ast.Lambda):
-                        scope_of(s) if isinstance(s, ast.FunctionDef) else visit(s.body, set())
+                    if isinstance(s, ast.FunctionDef):
+                        scope_of(s, not module)
+                    elif isinstance(s, ast.ClassDef):
+                        visit(s.body, set())
                     continue
                 read, bound = _reads_first(body[i + 1:])
                 rest = read | after - bound
                 if isinstance(s, (ast.For, ast.While, ast.AsyncFor)):
                     inside = _reads(s) if isinstance(s, ast.While) else set().union(*map(_reads, [*s.body, *s.orelse]))
-                    visit(s.body, rest | inside)
-                    visit(s.orelse, rest)
+                    visit(s.body, rest | inside, rest | inside)
+                    visit(s.orelse, rest, jump)
                     continue
                 if isinstance(s, ast.Try):
-                    check(s, rest)
+                    check(s, rest, jump)
                     last, _ = _reads_first(s.finalbody)
-                    visit(s.body, rest | last | _reads_first(s.orelse)[0])
+                    visit(s.body, rest | last | _reads_first(s.orelse)[0], jump | last)
                     for block in (*(h.body for h in s.handlers), s.orelse):
-                        visit(block, rest | last)
-                    visit(s.finalbody, rest)
+                        visit(block, rest | last, jump | last)
+                    visit(s.finalbody, rest, jump)
                     continue
                 for block in _blocks(s):
-                    visit(block, rest)
+                    visit(block, rest, jump)
 
-        def check(s, rest):
+        def check(s, rest, jump):
             _, lost = scope.run([*s.body, *s.orelse], set())
-            seen = _reads_first(s.finalbody)[0] | back
+            seen = set(back)
+            if not module:
+                seen |= lost & declared
+                if nested:
+                    seen |= lost - local
             for h in s.handlers:
                 read, bound = _reads_first(h.body)
                 seen |= read - {h.name}
+                if _jumps(h.body):
+                    seen |= jump
                 if not leaves(h.body, (ast.Return, ast.Raise)):
                     seen |= rest - bound
-            if names := sorted(lost & seen):
+            # `finally` reads the locals of before the `try`, however it was left.
+            every, _ = scope.run([s_ for block in (s.body, *(h.body for h in s.handlers), s.orelse) for s_ in block], set())
+            if names := sorted(lost & seen | every & _reads_first(s.finalbody)[0]):
                 found.append((s.lineno, names))
 
-        # a function defined inside may read them at any time
-        inner = () if isinstance(owner, ast.Module) else [n for s in owner.body for n in ast.walk(s) if isinstance(n, (ast.FunctionDef, ast.Lambda))]
         visit(owner.body, set().union(*map(_reads, inner)))
 
     scope_of(tree)
@@ -244,12 +404,12 @@ def lost_changes(tree, heap):
 class _Else(ast.NodeTransformer):
     """`else` runs when the body is done, and its exceptions are not for the handlers. The backend puts it at the end of the body."""
 
-    def __init__(self):
-        self.count = 0
+    def __init__(self, own):
+        self.count, self.own = 0, own
 
     def visit_Try(self, node):
         self.generic_visit(node)
-        if not node.orelse or not any(may_raise(s) for s in node.orelse):
+        if not node.orelse or not any(self.own.may_raise(s) for s in node.orelse):
             return node
         other, node.orelse = node.orelse, []
         if leaves(node.body):
@@ -269,4 +429,4 @@ class _Else(ast.NodeTransformer):
 
 
 def move_else(tree):
-    _Else().visit(tree)
+    _Else(Own(tree)).visit(tree)

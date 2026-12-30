@@ -97,6 +97,7 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   `(a, (b, c))` when `src/transpile/tuple_shapes.py` knows the type (names with an inferred type, literals, `items`, `enumerate`,
   `zip`). A field of an object, a lambda or the result of a function without annotation may still print `(a, b, c)`. A tuple of one
   is refused where it is made.
+- **By value, a loop over a list of lists gives copies**: `for r in c: r.append(1)` leaves `c` as it was, without a word.
 - **A slice of a tuple is a list**: `print(t[1:])` prints `[1, 4]`, without a word.
 - **`SystemExit` that nobody catches** is reported as any other exception; the exit status is 1.
 - **`e.args`** is refused.
@@ -293,9 +294,6 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   so a void mutator's entire contract is invisible to counterexample search. That is exactly the
   shape a library like `heapq` needs, and refute would have caught `⦃True⦄ heapify x ⦃is_heap x⦄`
   being false in seconds.
-
-- **`try`/`except`/`else` folds the `else` body into the `try`.** An exception raised by the `else`
-  branch is caught by the handler instead of propagating, which CPython would not do.
 
 - **`lake build PastaBench` is red on four goldens, and nothing routine runs it.** PastaBench is not
   a default lake target, so neither `lake build` nor PALC covers it. A full

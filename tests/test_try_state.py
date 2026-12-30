@@ -68,7 +68,93 @@ CASES = [
 ]
 
 
+CLASS = '''class Box:
+    def __init__(self, v: int):
+        self.v = v
+
+    def add(self, n: int) -> int:
+        if n < 2:
+            raise ValueError(n)
+        return n
+
+    def bump(self) -> None:
+        self.v = self.v + 5
+
+'''
+OPERATOR = CLASS + '''    def __add__(self, n: int) -> int:
+        if n < 2:
+            raise ValueError(n)
+        return n
+
+'''
+SHAPE = "x = 1\ntry:\n    x = 5\n    {}\nexcept ValueError:\n    pass\nreturn x"
+#: Found by a reader who attacked the analysis: (what stands before, the body). Each was a wrong output.
+ATTACKS = [
+    # `finally` reads the locals of before the `try`, also without an exception
+    ("", "x = 1\ntry:\n    x = 5\nfinally:\n    print(x)\nreturn x"),
+    ("", "x = 1\ntry:\n    x = low(n + 2)\nfinally:\n    print(x)\nreturn x"),
+    ("", "x = 1\ntry:\n    x = 5\n    return x\nfinally:\n    print(x)"),
+    ("", "x = 1\nfor i in range(3):\n    try:\n        x = 5 + i\n        break\n    finally:\n        print(x)\nreturn x"),
+    ("", "x = 1\ntry:\n    low(n)\nexcept ValueError:\n    x = 5\nfinally:\n    print(x)\nreturn x"),
+    ("", "x = 1\ntry:\n    low(n)\nexcept ValueError:\n    print(0)\nelse:\n    x = low(n) + 5\nfinally:\n    print(x)\nreturn x"),
+    # what is bound later, unless a jump skips it
+    ("", "x = 1\nfor i in range(3):\n    try:\n        x = 5\n        low(i)\n    except ValueError:\n        pass\n    if i == 0:\n        break\n    x = 0\nreturn x"),
+    ("", "x = 1\nfor i in range(n):\n    try:\n        x = 5\n        low(i)\n    except ValueError:\n        continue\n    x = 0\nreturn x"),
+    ("", "x = 1\nfor i in range(n + 1):\n    try:\n        x = 5\n        low(i)\n    except ValueError:\n        if i == n:\n            break\n        x = 7\nreturn x"),
+    # a change and an exception in one statement
+    ("", "x = 1\ntry:\n    y = (x := 5) + low(n)\nexcept ValueError:\n    pass\nreturn x"),
+    ("", "x = 1\ntry:\n    if (x := 5) > low(n):\n        print(x)\nexcept ValueError:\n    pass\nreturn x"),
+    ("", "x = 1\nxs = [1, 2, 3]\ntry:\n    x, xs[n + 1] = 5, 1\nexcept IndexError:\n    pass\nreturn x"),
+    ("", "x = 1\nxs = [1, 2, 3]\ntry:\n    x = xs[n + 1] = 5\nexcept IndexError:\n    pass\nreturn x"),
+    ("", "xs = [1, 2, 3]\ntry:\n    y = xs.pop() + low(n)\nexcept ValueError:\n    pass\nreturn len(xs)"),
+    ("", "xs = [1]\ntry:\n    ys = [low(xs.pop()) for i in range(1)]\nexcept ValueError:\n    pass\nreturn len(xs)"),
+    # `match`
+    ("", "x = 1\ntry:\n    match n:\n        case 0:\n            x = 5\n            low(n)\n        case _:\n            x = 6\n            low(n)\nexcept ValueError:\n    pass\nreturn x"),
+    ("", "x = 1\nmatch n:\n    case 0:\n        try:\n            x = 5\n            low(n)\n        except ValueError:\n            pass\n    case _:\n        x = 6\nreturn x"),
+    # what was said not to raise
+    ("", "xs = [1] * n\n" + SHAPE.format("a, b = xs")),
+    ("", SHAPE.format("ys = list(range(0, 3, n))")),
+    ("", SHAPE.format("y = 'ab'.split('' * n)")),
+    (CLASS, "c = Box(1)\n" + SHAPE.format("c.add(n)")),
+    (OPERATOR, "c = Box(1)\n" + SHAPE.format("y = c + n")),
+    ("", "xs = [1] * n\nx = 1\ntry:\n    x = 2\nexcept ValueError:\n    x = 50\nelse:\n    a, b = xs\nreturn x"),
+    (CLASS, "c = Box(1)\nx = 1\ntry:\n    x = 2\nexcept ValueError:\n    x = 50\nelse:\n    x = c.add(n)\nreturn x"),
+    # a change by a function made inside, by a method, by a function of a library under another name
+    ("", "xs = [1]\ndef g(v: int) -> None:\n    xs.append(v)\ntry:\n    g(n)\n    low(n)\nexcept ValueError:\n    pass\nreturn len(xs)"),
+    ("", "xs = [1]\ndef g(ys: list[int], v: int) -> None:\n    ys.append(v)\ntry:\n    g(xs, n)\n    low(n)\nexcept ValueError:\n    pass\nreturn len(xs)"),
+    ("", "x = 1\ndef g() -> None:\n    nonlocal x\n    x = 5\ntry:\n    g()\n    low(n)\nexcept ValueError:\n    pass\nreturn x"),
+    ("", "xs = [1]\ndef g(v: int) -> None:\n    try:\n        xs.append(v)\n        low(v)\n    except ValueError:\n        pass\ng(n)\nreturn len(xs)"),
+    (CLASS, "c = Box(1)\ntry:\n    c.bump()\n    low(n)\nexcept ValueError:\n    pass\nreturn c.v"),
+    ("from heapq import heappush as hp\n\n", "xs = [3, 4]\ntry:\n    hp(xs, 1)\n    low(n)\nexcept ValueError:\n    pass\nreturn xs[0] + len(xs)"),
+]
+
+
+def attacks(session, heap):
+    """Refused, by the analysis or by Lean, or right."""
+    right = 0
+    for before, body in ATTACKS:
+        # By value these four do not raise, with or without a `try` (TODO.md).
+        if not heap and any(w in body for w in ("a, b = xs", "xs[n + 1]", "range(0, 3, n)", ".split(")):
+            continue
+        source = before + program([body])
+        done = session.translate(source)
+        if not done.ok:
+            continue
+        run = run_program(done.lean_code, timeout=100)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            try:
+                exec(source, {"__name__": "__main__"})
+            except TypeError:
+                raise AssertionError(source) from None
+        # What Lean does not compile prints its fault, and nothing of the program.
+        assert run.stdout == out.getvalue() or ": error" in run.stdout, (heap, before, body, out.getvalue(), run)
+        right += run.stdout == out.getvalue()
+    return right
+
+
 def main():
+    right = []
     for heap in (False, True):
         with Session(mode="run", heap=heap, best_effort=False) as session:
             taken = [body for body, modes in CASES if heap in modes]
@@ -81,6 +167,7 @@ def main():
                     exec(source, {"__name__": "__main__"})
                 run = run_program(done.lean_code, timeout=100)
                 assert run.ok and run.stdout == out.getvalue(), (heap, out.getvalue(), run)
+            right.append(attacks(session, heap))
             for body in (body for body, modes in CASES if heap not in modes):
                 done = session.translate(program([body]))
                 why = str(done.error)
@@ -88,7 +175,7 @@ def main():
                     assert "put(" in body and not run_program(done.lean_code, timeout=100).ok, (heap, body, done.lean_code)
                 else:
                     assert "would undo" in why, (heap, body, why)
-    print(f"what a `try` leaves behind passed: {len(CASES)} functions")
+    print(f"what a `try` leaves behind passed: {len(CASES)} functions, {len(ATTACKS)} attacks (right by value and with a heap: {right})")
 
 
 if __name__ == "__main__":
