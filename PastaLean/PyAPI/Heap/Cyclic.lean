@@ -47,8 +47,8 @@ def index (a i : Item) : M Item := do
   let some k := i.int? | throw (.Raise "TypeError" "expected integer index")
   let xs ← items a
   let n := if k < 0 then k + (xs.length : Int) else k
-  if n < 0 then throw (.Raise "IndexError" "list index out of range")
-  let some x := xs[n.toNat]? | throw (.Raise "IndexError" "list index out of range")
+  if n < 0 then throw (pyIndexFault "list index out of range" k)
+  let some x := xs[n.toNat]? | throw (pyIndexFault "list index out of range" k)
   pure x
 
 /-- `a * b`: a product, or a repetition with the list on either side. -/

@@ -112,8 +112,9 @@ collector or at the frames. The others are those of the other rules.
 
 Proved once, for every accepted certificate:
 
-- `value_sound`: whatever the aliases between the arguments, the function on the heap ends with the integer or the
-  `IndexError` of `Prog.value` on the contents, and every cell that was there holds what it held (`Kept`): the
+- `value_sound`: whatever the aliases between the arguments, the function on the heap ends with the integer of
+  `Prog.value` on the contents, or with an `IndexError` as it does (`Ended`: the text, that of an index beyond 64 bits or
+  of another, is that of the heap), and every cell that was there holds what it held (`Kept`): the
   lists made in the function leave nothing that the caller can see. `value_sound_from`: no unbound name is read.
 - `keeps_run`: a function that makes no list and appends to none leaves the heap as it was, however it ends.
 - `writes_sound`: a cell of the caller that changes, even if the function raises, is that of a parameter named by a
@@ -245,8 +246,6 @@ What is not proved here:
   translation, not a theorem;
 - that `Flow.value` is what CPython does; `builtin-range` says that `range` is the built-in one;
 - that `Fn.run` is what CPython does: `readRef`, `modifyRef` and `listRefAt` are the runtime of `--heap`;
-- the text of the `IndexError` for `xs[k]` with `k` beyond 64 bits: CPython says `cannot fit 'int' into an index-sized
-  integer`, the runtime what it says of any other index. The exception, and the heap, are the same;
 - the facts. `exact-int` and `live-int-list` say the exact built-in types: a subclass of `list` with its own
   `__len__` satisfies the annotation and not the fact. `builtin-len`, `builtin-ValueError` and
   `append-succeeds` (no memory error) have no counterpart in the theorems.

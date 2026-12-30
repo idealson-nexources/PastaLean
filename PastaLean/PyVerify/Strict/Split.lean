@@ -458,13 +458,14 @@ theorem region_sound (h : Host X S) {c : Callee} (hc : c.pure = true) {code : Li
   | some gs =>
     obtain ⟨shows_, fits⟩ := sg gs rfl
     rw [← types] at fits
-    obtain ⟨K, hK, -⟩ := Lists.value_sound check rfl shows_ fits
+    obtain ⟨o, K, hK, -, ended⟩ := Lists.value_sound check rfl shows_ fits
+    rw [right gs fits] at ended
+    obtain rfl := ended.ok
     have keeps := Lists.keeps_run (V := Cell) c.fn.body pushes news (ret := Pure.pure) (fun _ => keeps_pure _)
       (Lists.argInts (args.map Value.arg)) (Lists.argRefs (args.map Value.arg))
       (next := fun _ _ => throw Lists.noReturn) (fun _ _ => keeps_throw _) w.heap
     change (runFrom (c.fn.run (args.map Value.arg)) w.heap).2 = w.heap at keeps
     rw [hK] at keeps
-    rw [right gs fits] at hK
     simp only at keeps
     subst keeps
     change _ = h.ran (c.fn.run (args.map Value.arg)) w

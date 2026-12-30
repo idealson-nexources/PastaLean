@@ -152,7 +152,7 @@ def show_(f, names, args):
         x = f(*args)
         if type(x) is list:
             x = next((n for n, v in names if v is x), "new") + repr(x)
-    except (IndexError, ValueError, ZeroDivisionError) as e:
+    except (IndexError, OverflowError, ValueError, ZeroDivisionError) as e:
         x = f"{type(e).__name__} {e}"
     print(x, *(repr(v) for _, v in names))
 """]
@@ -231,9 +231,6 @@ def compared(programs):
         said.append(in_python(source, calls))
     run = run_program(head + "\n".join(texts) + "\ndef main : IO Unit := do\n" + "\n".join(mains) + "\n", timeout=240)
     want, got = "".join(said).splitlines(), run.stdout.splitlines()
-    # An index beyond 64 bits: the same exception, with the text of a smaller one (docs/strict-rules.md).
-    far = "cannot fit 'int' into an index-sized integer"
-    got = [re.sub(r"list (assignment )?index out of range", far, g) if far in w else g for w, g in zip(want, got)] + got[len(want):]
     if want != got:
         at = next((i for i, (a, b) in enumerate(zip(want, got)) if a != b), min(len(want), len(got)))
         flat = [(s, c) for s, _, cs in programs for c in cs]

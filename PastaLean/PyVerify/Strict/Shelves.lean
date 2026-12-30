@@ -125,7 +125,7 @@ def Term.run (s : Slots) : Term → HeapM V Int
     let r ← p.run s
     let k ← k.run s
     let c ← readRef r
-    if Lists.Inside c k then return Lists.nth c k else throw Lists.indexError
+    if Lists.Inside c k then return Lists.nth c k else throw (Lists.indexErrorAt k)
   | .count d => do
     let r ← shelfRef s d
     let c ← readRef r

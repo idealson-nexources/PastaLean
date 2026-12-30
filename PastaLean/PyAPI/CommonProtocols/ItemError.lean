@@ -21,8 +21,8 @@ def pyItemError? {α ι : Type} [PyItemError α ι] (use : ItemUse) (c : α) (i 
 def pyIndexError? (use : ItemUse) (n : Nat) (i : Int) : Option PyException :=
   if -(n : Int) ≤ i ∧ i < n then none
   else some <| match use with
-    | .get => .Raise "IndexError" "list index out of range"
-    | .set | .del => .Raise "IndexError" "list assignment index out of range"
+    | .get => pyIndexFault "list index out of range" i
+    | .set | .del => pyIndexFault "list assignment index out of range" i
     | .pop => if -2 ^ 63 ≤ i ∧ i < 2 ^ 63 then .Raise "IndexError" (if n = 0 then "pop from empty list" else "pop index out of range")
       else .Raise "OverflowError" "Python int too large to convert to C ssize_t"
 

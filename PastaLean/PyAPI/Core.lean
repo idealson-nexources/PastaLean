@@ -35,6 +35,10 @@ def OfKind (exc : PyException) : String :=
 
 end PyException
 
+/-- The `IndexError` for the index `i`: an index that does not fit in 64 bits is refused before the length is asked. -/
+def pyIndexFault (outside : String) (i : Int) : PyException :=
+  .Raise "IndexError" (if -2 ^ 63 ≤ i ∧ i < 2 ^ 63 then outside else "cannot fit 'int' into an index-sized integer")
+
 /-- The base class of a builtin (or modelled library) exception, per Python's hierarchy. -/
 def pyExcParent : String → Option String
   | "ArithmeticError" | "AssertionError" | "AttributeError" | "EOFError" | "ImportError"

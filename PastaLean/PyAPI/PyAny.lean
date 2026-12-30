@@ -518,10 +518,10 @@ instance : PyItemError PyAny PyAny where
   itemError? use v i := match v, i with
     | .list xs, .int n => pyIndexError? use xs.length n
     | .tuple xs, .int n =>
-        if use = .get then (pyIndexError? use xs.length n).map fun _ => .Raise "IndexError" "tuple index out of range"
+        if use = .get then (pyIndexError? use xs.length n).map fun _ => pyIndexFault "tuple index out of range" n
         else some (.Raise "TypeError" "'tuple' object does not support item assignment")
     | .str s, .int n =>
-        if use = .get then (pyIndexError? use s.length n).map fun _ => .Raise "IndexError" "string index out of range"
+        if use = .get then (pyIndexError? use s.length n).map fun _ => pyIndexFault "string index out of range" n
         else some (.Raise "TypeError" "'str' object does not support item assignment")
     | .dict kvs, _ => pyKeyError? use (kvs.any fun (k, _) => PyAny.beq i k) (PyAny.toStr true i)
     | _, _ => some (.Raise "TypeError" "the object has no such item")

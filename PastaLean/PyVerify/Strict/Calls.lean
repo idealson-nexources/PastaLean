@@ -17,7 +17,7 @@ set_option autoImplicit false
 set_option linter.unusedSectionVars false
 
 namespace PastaLean.Strict.Calls
-open Lists (REnv Inside nth indexError argInts argRefs)
+open Lists (REnv Inside nth indexErrorAt argInts argRefs)
 
 /-- One syntax for integers, references and arguments: `int`, `ref` and `args` read it each in its way, and what is none
 of theirs is a `misuse`, which the check `typed` excludes. -/
@@ -92,7 +92,7 @@ def Term.runInt (T : Table V) (e : Env) (r : REnv) (w : WEnv) : Term → HeapM V
     let c ← a.runRef T e r w
     let k ← k.runInt T e r w
     let xs ← readRef c
-    if Inside xs k then return nth xs k else throw indexError
+    if Inside xs k then return nth xs k else throw (indexErrorAt k)
   | .call f as => do (T f).int (← as.runArgs T e r w)
   | _ => misuse
 

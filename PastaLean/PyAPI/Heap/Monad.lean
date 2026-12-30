@@ -108,10 +108,10 @@ def listRefAt [Storable V (List (Ref α))] (rows : Ref (List (Ref α))) (i : Int
     HeapM V (Ref α) := do
   let xs ← readRef rows
   let k := if i < 0 then i + (xs.length : Int) else i
-  if k < 0 then throw (PyException.Raise "IndexError" "list index out of range")
+  if k < 0 then throw (pyIndexFault "list index out of range" i)
   match xs[k.toNat]? with
   | some r => pure r
-  | none => throw (PyException.Raise "IndexError" "list index out of range")
+  | none => throw (pyIndexFault "list index out of range" i)
 
 def listRefAtM {m : Type → Type} [IsHeapMonad m V] [Storable V (List (Ref α))]
     [MonadLiftT (HeapM V) m] (rows : Ref (List (Ref α))) (i : Int) : m (Ref α) :=

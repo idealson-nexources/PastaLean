@@ -15,7 +15,7 @@ set_option autoImplicit false
 set_option linter.unusedSectionVars false
 
 namespace PastaLean.Strict.Blocks
-open Lists (REnv Inside nth indexError argInts argRefs counted)
+open Lists (REnv Inside nth indexErrorAt argInts argRefs counted)
 open Calls (WEnv argRows Apart)
 
 section

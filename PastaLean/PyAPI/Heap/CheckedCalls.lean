@@ -122,11 +122,11 @@ def pyEmptyError? (use : String) (xs : List α) : Option PyException :=
 /-! ## Items of a value -/
 
 instance : PyItemError String Int where
-  itemError? use s i := (pyIndexError? use s.length i).map fun _ => .Raise "IndexError" "string index out of range"
+  itemError? use s i := (pyIndexError? use s.length i).map fun _ => pyIndexFault "string index out of range" i
 
 instance [PyIterable (α × β) α] : PyItemError (α × β) Int where
   itemError? use p i :=
-    (pyIndexError? use (pyIter p).length i).map fun _ => .Raise "IndexError" "tuple index out of range"
+    (pyIndexError? use (pyIter p).length i).map fun _ => pyIndexFault "tuple index out of range" i
 
 instance [Inhabited α] [PyItemError α κ] : PyItemError (Option α) κ where
   itemError? use o i := match o with

@@ -17,7 +17,7 @@ set_option autoImplicit false
 set_option linter.unusedSectionVars false
 
 namespace PastaLean.Strict.Blocks
-open Lists (REnv Inside nth indexError argInts argRefs counted)
+open Lists (REnv Inside nth indexErrorAt argInts argRefs counted)
 open Calls (WEnv argRows Allowed Grows Good There RowsThere Fit Apart)
 
 /-- The lists of integers for a file that has none: its cells have no place for them, so each is stored as one integer. -/
@@ -97,7 +97,12 @@ def _root_.PastaLean.Strict.Rel.test : Rel → Int → Int → Bool
 def _root_.PastaLean.Strict.Rel.sign : Rel → String
   | .lt => "<" | .le => "<=" | .gt => ">" | .ge => ">=" | .eq => "==" | .ne => "!="
 
-def assignError : PyException := .Raise "IndexError" "list assignment index out of range"
+def assignErrorAt (k : Int) : PyException := pyIndexFault "list assignment index out of range" k
+
+theorem assignErrorAt_near {k : Int} (h : -2 ^ 63 ≤ k ∧ k < 2 ^ 63) :
+    assignErrorAt k = .Raise "IndexError" "list assignment index out of range" := by
+  simp only [assignErrorAt, pyIndexFault, h, and_self, ↓reduceIte]
+
 /-- `xs.pop(k)` with no item `k`. -/
 def popError (xs : List Int) (k : Int) : PyException :=
   if -2 ^ 63 ≤ k ∧ k < 2 ^ 63 then .Raise "IndexError" (if xs.length = 0 then "pop from empty list" else "pop index out of range")
@@ -158,7 +163,7 @@ def Term.runInt (T : Table V) (e : Env) (r : REnv) (w : WEnv) : Term → HeapM V
     let c ← a.runRef T e r w
     let k ← k.runInt T e r w
     let xs ← readRef c
-    if Inside xs k then return nth xs k else throw indexError
+    if Inside xs k then return nth xs k else throw (indexErrorAt k)
   | .pop a k => do
     let c ← a.runRef T e r w
     let k ← k.runInt T e r w
@@ -225,7 +230,7 @@ structure Ends (V γ : Type) where
 /-- `xs[k] = v`. -/
 def store (c : Ref (List Int)) (k v : Int) : HeapM V Unit := do
   let xs ← readRef c
-  if Inside xs k then writeRef c (xs.set (spot xs k) v) else throw assignError
+  if Inside xs k then writeRef c (xs.set (spot xs k) v) else throw (assignErrorAt k)
 
 def Block.run (T : Table V) (w : WEnv) : Block → (γ : Type) → Ends V γ → Env → REnv → HeapM V γ
   | .set x a k, γ, E, e, r => do k.run T w γ E (e.set x (← a.runInt T e r w)) r
@@ -249,7 +254,7 @@ def Block.run (T : Table V) (w : WEnv) : Block → (γ : Type) → Ends V γ →
       let v ← a.runInt T e r w
       store c i (o.eval (nth ys i) v)
       k.run T w γ E e r
-    else throw indexError
+    else throw (indexErrorAt i)
   | .call res f as k, γ, E, e, r => do
     let vs ← as.runArgs T e r w
     match res with

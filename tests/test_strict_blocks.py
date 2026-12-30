@@ -277,11 +277,28 @@ def elsewhere(s):
 
 
 #: Programs, and what is proved of the run of the emitted text: it ends, with this result and this heap.
+#: An index that does not fit in 64 bits has its own text, and is refused before the length is looked at. The bounds, and
+#: what was written before.
+EDGES = [0, -1, 1, 2 ** 63 - 1, 2 ** 63, -2 ** 63, -2 ** 63 - 1, 10 ** 30, -10 ** 30]
+A, R = "a: list[int]", "r: list[list[int]]"
+FAR = [(f"def f({params}, k: int) -> int:\n    {body}\n", [("f", made, f"{x}, {k}") for k in EDGES]) for params, body, made, x in [
+    (A, "a.append(7)\n    return a[k]", "a=[]", "a"),
+    (A, "a.append(7)\n    a[k] = len(a)\n    return 1", "a=[]", "a"),
+    (A, "a.append(7)\n    a[k] += len(a)\n    return 1", "a=[]", "a"),
+    (A, "a.append(7)\n    return a.pop(k)", "a=[]", "a"),
+    (A, "a.append(7)\n    a[a[k]] = a[k - 1]\n    return 1", f"a=[{2 ** 70}]", "a"),
+    (R, "r[k].append(1)\n    return len(r[k])", "a=[];r=[a]", "r"),
+    (R, "r[k][k] = 5\n    return 1", "a=[4];r=[a]", "r"),
+    (R, "r[0][k] += r[k][0]\n    return 1", "a=[4];r=[a]", "r"),
+    (R, "r[k][0] += 1\n    return r[0].pop(k)", "a=[4];r=[a]", "r"),
+    (A, "n = 0\n    for i in range(2):\n        a.append(i)\n        n += a[k]\n    return n", "a=[]", "a")]]
+
+
 SUMS = [
     ("def total(xs: list[int]) -> int:\n    s = 0\n    for x in xs:\n        s += x\n    return s\n",
      "runFrom (total xs) H = (.ok l.sum, H) := sum_items h", ("s +ₚ x", "s +ₚ (2 : Int)")),
     ("def total(xs: list[int], n: int) -> int:\n    s = 0\n    for i in range(n):\n        s += xs[i]\n    return s\n",
-     "runFrom (total xs n) H = (if n ≤ l.length then .ok (l.take n.toNat).sum else .error Lists.indexError, H) := sum_range h n",
+     "runFrom (total xs n) H = (if n ≤ l.length then .ok (l.take n.toNat).sum else .error (Lists.indexErrorAt l.length), H) := sum_range h n",
      ("getItemM xs i", "getItemM xs (0 : Int)")),
     ("def total(xs: list[int], n: int) -> int:\n    s = 0\n    for x in xs:\n        s += x * n\n    for x in xs:\n        s -= x * n\n    return s\n",
      "runFrom (total xs n) H = (.ok 0, H) := sum_swing h n", ("s -ₚ", "s +ₚ")),
@@ -336,6 +353,10 @@ def main():
                 one, same = s.strict_candidate(source.encode(), entry=e["name"])
                 assert same.lean_code == code and one["certificate"] == e["certificate"] and one["proved"] == e["proved"]
             programs.append((source, code, [c if len(c) == 3 else (cert["entry"], *c) for c in calls]))
+        for source, calls in FAR:
+            info, result = s.strict_candidate(source.encode())
+            assert result is not None, (source, info)
+            programs.append((source, result.lean_code, calls))
         for source, part in KEPT_OUT:
             info, result = s.strict_candidate(source.encode())
             assert result is None and part in info.get("detail", "") + str(info.get("error")), (source, info)

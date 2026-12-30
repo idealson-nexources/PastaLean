@@ -10,7 +10,7 @@ the `IndexError` of Python. `sum_swing`: what a loop adds and the next one takes
 set_option autoImplicit false
 
 namespace PastaLean.Strict.Blocks
-open Lists (Inside nth indexError counted)
+open Lists (Inside nth indexErrorAt counted)
 
 section
 variable {V : Type} [Storable V (List Int)] {H : Heap V} {xs : Ref (List Int)} {l : List Int}
@@ -54,7 +54,7 @@ theorem sum_from (h : Cell H xs l) : ∀ (m k : Nat) (s : Int), k ≤ l.length �
     runFrom (forIn ((List.range' k m).map fun j : Nat => (j : Int)) s fun i s => (do
       let x ← getItemM xs i
       pure (.yield (s + x)) : HeapM V (ForInStep Int))) H =
-    (if k + m ≤ l.length then .ok (s + ((l.drop k).take m).sum) else .error indexError, H)
+    (if k + m ≤ l.length then .ok (s + ((l.drop k).take m).sum) else .error (indexErrorAt l.length), H)
   | 0, k, s, hk => by simp [hk]; rfl
   | m + 1, k, s, hk => by
     simp only [List.range'_succ, List.map_cons, List.forIn_cons, Lists.getItemM_eq, bind_assoc]
@@ -71,6 +71,7 @@ theorem sum_from (h : Cell H xs l) : ∀ (m k : Nat) (s : Int), k ≤ l.length �
       simp only [List.take_succ_cons, List.sum_cons, Int.add_assoc, Nat.add_assoc, Nat.add_comm 1 m]
     · have i : ¬Inside l (k : Int) := by simp only [Inside]; omega
       have : ¬k + (m + 1) ≤ l.length := by omega
+      obtain rfl : k = l.length := by omega
       simp only [i, this, ↓reduceIte, Lists.throw_bind]; rfl
 
 theorem sum_range (h : Cell H xs l) (n : Int) :
@@ -78,7 +79,7 @@ theorem sum_range (h : Cell H xs l) (n : Int) :
       let mut s : Int := (0 : Int)
       for i in (PastaLean.pyRange n) do
         s := s +ₚ (← PastaLean.getItemM xs i)
-      return s : HeapM V Int) H = (if n ≤ l.length then .ok (l.take n.toNat).sum else .error indexError, H) := by
+      return s : HeapM V Int) H = (if n ≤ l.length then .ok (l.take n.toNat).sum else .error (indexErrorAt l.length), H) := by
   have := sum_from h n.toNat 0 0 (Nat.zero_le _)
   have e : 0 + n.toNat ≤ l.length ↔ n ≤ l.length := by omega
   simpa only [e, List.drop_zero, Int.zero_add, ← List.range_eq_range', ← pyRange_eq, Strict.pyAdd_int, bind_pure] using this

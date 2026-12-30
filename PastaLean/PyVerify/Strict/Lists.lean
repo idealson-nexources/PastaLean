@@ -186,6 +186,12 @@ def Block.exec {β : Type} (fail : β) (ret : Int → β) : Block → Env → LE
 comes to either. -/
 def indexError : PyException := .Raise "IndexError" "list index out of range"
 
+/-- The `IndexError` that Python raises for the index `k`. -/
+def indexErrorAt (k : Int) : PyException := pyIndexFault "list index out of range" k
+
+theorem indexErrorAt_near {k : Int} (h : -2 ^ 63 ≤ k ∧ k < 2 ^ 63) : indexErrorAt k = indexError := by
+  simp only [indexErrorAt, pyIndexFault, h, and_self, ↓reduceIte]; rfl
+
 /-- For a block that does not return: excluded by `Prog.check`. -/
 def noReturn : PyException := .Raise "TypeError" "no return"
 
@@ -218,7 +224,7 @@ def Term.run (e : Env) (r : REnv) : Term → HeapM V Int
   | .item xs k => do
     let k ← k.run e r
     let c ← readRef (r xs)
-    if Inside c k then return nth c k else throw indexError
+    if Inside c k then return nth c k else throw (indexErrorAt k)
 
 def runs (e : Env) (r : REnv) : List Term → HeapM V (List Int)
   | [] => pure []
@@ -532,15 +538,54 @@ theorem Agree.push (h : Agree n H K k e e' l r) {x : Nat} (hx : x ∈ k.lists) (
     · obtain ⟨w, hw, hp⟩ := h.lists y hy
       exact ⟨w, by simpa [Store.update, h.apart x hx y hy hn hy'] using hw, by simpa [LEnv.set, hy'] using hp⟩
 
+/-- The exception of a term that is not safe: of its first index outside. -/
+def Term.fault (e : Env) (l : LEnv) : Term → PyException
+  | .neg a => a.fault e l
+  | .bin _ a b => if a.safe e l then b.fault e l else a.fault e l
+  | .item _ k => if k.safe e l then indexErrorAt (k.eval e l) else k.fault e l
+  | .lit _ | .var _ | .len _ => indexError
+
+def faults (e : Env) (l : LEnv) : List Term → PyException
+  | [] => indexError
+  | a :: rest => if a.safe e l then faults e l rest else a.fault e l
+
+def Source.fault (e : Env) (l : LEnv) : Source → PyException | .range n => n.fault e l | .items _ => indexError
+
+def Test.fault (e : Env) (l : LEnv) (c : Test) : PyException :=
+  if c.left.safe e l then c.right.fault e l else c.left.fault e l
+
+/-- An `IndexError` of an index outside of its list. -/
+def Fault (x : PyException) : Prop := ∃ k, x = indexErrorAt k
+
+theorem Fault.any : Fault indexError := ⟨0, rfl⟩
+
+theorem Term.fault_index (e : Env) (l : LEnv) (a : Term) : Fault (a.fault e l) := by
+  induction a with
+  | lit | var | len => exact .any
+  | neg a ih => exact ih
+  | bin o a b ia ib => simp only [Term.fault]; split <;> assumption
+  | item xs k ih => simp only [Term.fault]; split <;> [exact ⟨_, rfl⟩; exact ih]
+
+theorem faults_index (e : Env) (l : LEnv) (as : List Term) : Fault (faults e l as) := by
+  induction as with
+  | nil => exact .any
+  | cons a rest ih => simp only [faults]; split <;> [exact ih; exact a.fault_index e l]
+
+theorem Source.fault_index (e : Env) (l : LEnv) (s : Source) : Fault (s.fault e l) := by
+  cases s <;> [exact Term.fault_index ..; exact .any]
+
+theorem Test.fault_index (e : Env) (l : LEnv) (c : Test) : Fault (c.fault e l) := by
+  simp only [Test.fault]; split <;> exact Term.fault_index ..
+
 /-- A term on the heap: its value, or the `IndexError`; the heap stays. -/
 theorem term_run (h : Agree n H K k e e' l r) (a : Term) (ha : a.within k = true) :
-    runFrom (a.run e' r) K = (if a.safe e l then .ok (a.eval e l) else .error indexError, K) := by
+    runFrom (a.run e' r) K = (if a.safe e l then .ok (a.eval e l) else .error (a.fault e l), K) := by
   induction a with
   | lit m => rfl
   | var x => simp [Term.run, Term.safe, Term.eval, h.ints x (by simpa [Term.within] using ha), runFrom_pure]
   | neg a ih =>
     have := ih ha
-    simp only [Term.run, Term.safe, Term.eval]
+    simp only [Term.run, Term.safe, Term.eval, Term.fault]
     split at this <;> simp_all only [↓reduceIte]
     · rw [runFrom_bind this]; rfl
     · rw [runFrom_error this]
@@ -548,7 +593,7 @@ theorem term_run (h : Agree n H K k e e' l r) (a : Term) (ha : a.within k = true
     simp only [Term.within, Bool.and_eq_true] at ha
     have ia := iha ha.1
     have ib := ihb ha.2
-    simp only [Term.run, Term.safe, Term.eval]
+    simp only [Term.run, Term.safe, Term.eval, Term.fault]
     split at ia
     · rw [runFrom_bind ia]
       split at ib
@@ -562,21 +607,21 @@ theorem term_run (h : Agree n H K k e e' l r) (a : Term) (ha : a.within k = true
   | item xs i ih =>
     simp only [Term.within, Bool.and_eq_true] at ha
     have ii := ih ha.2
-    simp only [Term.run, Term.safe, Term.eval]
+    simp only [Term.run, Term.safe, Term.eval, Term.fault]
     split at ii
     · rw [runFrom_bind ii, runFrom_bind (read_cell (h.lists xs (by simpa using ha.1)))]
       by_cases hi : Inside (l xs) (i.eval e l) <;> simp_all [runFrom_pure]; rfl
     · rw [runFrom_error ii]; simp_all
 
 theorem terms_run (h : Agree n H K k e e' l r) (as : List Term) (ha : as.all (·.within k) = true) :
-    runFrom (runs e' r as) K = (if AllSafe e l as then .ok (evals e l as) else .error indexError, K) := by
+    runFrom (runs e' r as) K = (if AllSafe e l as then .ok (evals e l as) else .error (faults e l as), K) := by
   induction as with
   | nil => rfl
   | cons a rest ih =>
     simp only [List.all_cons, Bool.and_eq_true] at ha
     have ia := term_run h a ha.1
     have ir := ih ha.2
-    simp only [runs, AllSafe, evals]
+    simp only [runs, AllSafe, evals, faults]
     split at ia
     · rw [runFrom_bind ia]
       split at ir
@@ -585,11 +630,11 @@ theorem terms_run (h : Agree n H K k e e' l r) (as : List Term) (ha : as.all (·
     · rw [runFrom_error ia]; simp_all
 
 theorem source_run (h : Agree n H K k e e' l r) (s : Source) (hs : s.within k = true) :
-    runFrom (s.run e' r) K = (if s.safe e l then .ok (s.eval e l) else .error indexError, K) := by
+    runFrom (s.run e' r) K = (if s.safe e l then .ok (s.eval e l) else .error (s.fault e l), K) := by
   cases s with
   | range a =>
     have := term_run h a hs
-    simp only [Source.run, Source.safe, Source.eval]
+    simp only [Source.run, Source.safe, Source.eval, Source.fault]
     split at this
     · rw [runFrom_bind this]; simp_all [runFrom_pure]
     · rw [runFrom_error this]; simp_all
@@ -656,10 +701,10 @@ theorem ends_mono (b : Block) {k after : Known} (h : b.ends n k = .goes after) :
     · simp at h
 
 theorem test_run (h : Agree n H K k e e' l r) (c : Test) (ha : c.left.within k = true) (hb : c.right.within k = true) :
-    runFrom (c.run e' r) K = (match c.eval e l with | some b => .ok b | none => .error indexError, K) := by
+    runFrom (c.run e' r) K = (match c.eval e l with | some b => .ok b | none => .error (c.fault e l), K) := by
   have ia := term_run h c.left ha
   have ib := term_run h c.right hb
-  simp only [Test.run, Test.eval]
+  simp only [Test.run, Test.eval, Test.fault]
   split at ia
   · rw [runFrom_bind ia]
     split at ib
@@ -670,10 +715,10 @@ theorem test_run (h : Agree n H K k e e' l r) (c : Test) (ha : c.left.within k =
 /-- The count of the turns; it fails where the test does. -/
 theorem room_run (h : Agree n H K k e e' l r) (c : Test) (ha : c.left.within k = true) (hb : c.right.within k = true) :
     runFrom (c.roomRun e' r) K =
-      (match c.eval e l with | some _ => .ok (c.room e l) | none => .error indexError, K) := by
+      (match c.eval e l with | some _ => .ok (c.room e l) | none => .error (c.fault e l), K) := by
   have ia := term_run h c.left ha
   have ib := term_run h c.right hb
-  simp only [Test.roomRun, Test.eval, Test.room]
+  simp only [Test.roomRun, Test.eval, Test.room, Test.fault]
   split at ia
   · rw [runFrom_bind ia]
     split at ib
@@ -684,7 +729,7 @@ theorem room_run (h : Agree n H K k e e' l r) (c : Test) (ha : c.left.within k =
 /-- The outcome of a block on the contents and the one on the heap are related as soon as its three ways to
 end are: an index outside of its list, a return, and the end of the block. -/
 theorem exec_run {β γ : Type} {P : β → Except PyException γ × Heap V → Prop} {fail : β} {ret : Int → β}
-    {ret' : Int → HeapM V γ} (hf : ∀ K, Kept H K → P fail (.error indexError, K))
+    {ret' : Int → HeapM V γ} (hf : ∀ x K, Fault x → Kept H K → P fail (.error x, K))
     (hr : ∀ v K, Kept H K → P (ret v) (runFrom (ret' v) K)) (b : Block) {next : Env → LEnv → β}
     {next' : Env → REnv → HeapM V γ} (h : Agree n H K k e e' l r) (own : b.pushes.all (n ≤ ·) = true)
     (ok : b.ends n k ≠ .refused)
@@ -702,7 +747,7 @@ theorem exec_run {β γ : Type} {P : β → Except PyException γ × Heap V → 
     simp only [Block.exec, Block.run]
     split at this
     · next s => rw [runFrom_bind this, ite_eq_left s]; exact hr _ _ h.kept
-    · next s => rw [runFrom_error this, ite_eq_right s]; exact hf _ h.kept
+    · next s => rw [runFrom_error this, ite_eq_right s]; exact hf _ _ (Term.fault_index ..) h.kept
   | set x a rest ih =>
     simp only [Block.ends] at ok hn
     split at ok
@@ -714,7 +759,7 @@ theorem exec_run {β γ : Type} {P : β → Except PyException γ × Heap V → 
     simp only [Block.exec, Block.run]
     split at this
     · next s => rw [runFrom_bind this, ite_eq_left s]; exact ih hf hr (h.setInt x _) own ok hn
-    · next s => rw [runFrom_error this, ite_eq_right s]; exact hf _ h.kept
+    · next s => rw [runFrom_error this, ite_eq_right s]; exact hf _ _ (Term.fault_index ..) h.kept
   | new x as rest ih =>
     simp only [Block.ends] at ok hn
     split at ok
@@ -729,7 +774,7 @@ theorem exec_run {β γ : Type} {P : β → Except PyException γ × Heap V → 
       obtain ⟨c, K', hK, h'⟩ := h.new x (evals e l as)
       rw [runFrom_bind this, runFrom_bind hK, ite_eq_left s]
       exact ih hf hr h' own ok hn
-    · next s => rw [runFrom_error this, ite_eq_right s]; exact hf _ h.kept
+    · next s => rw [runFrom_error this, ite_eq_right s]; exact hf _ _ (faults_index ..) h.kept
   | push x a rest ih =>
     simp only [Block.ends] at ok hn
     split at ok
@@ -745,7 +790,7 @@ theorem exec_run {β γ : Type} {P : β → Except PyException γ × Heap V → 
       obtain ⟨K', hK, h'⟩ := h.push (by simpa using hc.2) own.1 (a.eval e l)
       rw [runFrom_bind this, runFrom_bind hK, ite_eq_left s]
       exact ih hf hr h' own.2 ok hn
-    · next s => rw [runFrom_error this, ite_eq_right s]; exact hf _ h.kept
+    · next s => rw [runFrom_error this, ite_eq_right s]; exact hf _ _ (Term.fault_index ..) h.kept
   | ite c yes no rest iy ino ir =>
     simp only [Block.ends] at ok hn
     split at ok
@@ -770,11 +815,11 @@ theorem exec_run {β γ : Type} {P : β → Except PyException γ × Heap V → 
     have hb := term_run h c.right hc.2
     simp only [Block.exec, Block.run]
     split at ha
-    on_goal 2 => next s => rw [runFrom_error ha, ite_eq_right (fun t => s t.1)]; exact hf _ h.kept
+    on_goal 2 => next s => rw [runFrom_error ha, ite_eq_right (fun t => s t.1)]; exact hf _ _ (Term.fault_index ..) h.kept
     next sa =>
     rw [runFrom_bind ha]
     split at hb
-    on_goal 2 => next s => rw [runFrom_error hb, ite_eq_right (fun t => s t.2)]; exact hf _ h.kept
+    on_goal 2 => next s => rw [runFrom_error hb, ite_eq_right (fun t => s t.2)]; exact hf _ _ (Term.fault_index ..) h.kept
     next sb =>
     rw [runFrom_bind hb, ite_eq_left ⟨sa, sb⟩]
     split
@@ -795,7 +840,7 @@ theorem exec_run {β γ : Type} {P : β → Except PyException γ × Heap V → 
     have hs := source_run h src hc.1.1.1
     simp only [Block.exec, Block.run]
     split at hs
-    on_goal 2 => next s => rw [runFrom_error hs, ite_eq_right s]; exact hf _ h.kept
+    on_goal 2 => next s => rw [runFrom_error hs, ite_eq_right s]; exact hf _ _ (Source.fault_index ..) h.kept
     next s =>
     rw [runFrom_bind hs, ite_eq_left s]
     generalize src.eval e l = js
@@ -803,7 +848,7 @@ theorem exec_run {β γ : Type} {P : β → Except PyException γ × Heap V → 
     have key : ∀ K e e' l r, Agree n H K k e e' l r →
         match turns (fun e l => body.exec none (fun _ => none) e l fun e l => some (e, l)) i js e l,
           runFrom (turnsRun (fun e r => body.run (fun _ => throw indexError) e r fun e r => Pure.pure (e, r)) i js e' r) K with
-        | none, (.error x, K) => x = indexError ∧ Kept H K
+        | none, (.error x, K) => Fault x ∧ Kept H K
         | some (e, l), (.ok (e', r), K) => Agree n H K k e e' l r
         | _, _ => False := by
       clear hn ok hs
@@ -813,10 +858,10 @@ theorem exec_run {β γ : Type} {P : β → Except PyException γ × Heap V → 
         intro K e e' l r h
         have one := ib (P := fun (o : Option (Env × LEnv)) (o' : Except PyException (Env × REnv) × Heap V) =>
             match o, o' with
-            | none, (.error x, K) => x = indexError ∧ Kept H K
+            | none, (.error x, K) => Fault x ∧ Kept H K
             | some (e, l), (.ok (e', r), K) => Agree n H K k e e' l r
             | _, _ => False) (fail := none) (ret := fun _ => none) (ret' := fun _ => throw indexError)
-          (next := fun e l => some (e, l)) (next' := fun e r => Pure.pure (e, r)) (fun _ h => ⟨rfl, h⟩) (fun _ _ h => ⟨rfl, h⟩)
+          (next := fun e l => some (e, l)) (next' := fun e r => Pure.pure (e, r)) (fun _ _ f h => ⟨f, h⟩) (fun _ _ h => ⟨.any, h⟩)
           (h.setInt i j) own.1 (by simp [hb]) fun after' ha K e e' l r hu =>
             hu.weaken (fun x hx => (ends_mono body ha).1 (List.mem_cons_of_mem _ hx)) (ends_mono body ha).2
         simp only [turns, turnsRun]
@@ -838,7 +883,7 @@ theorem exec_run {β γ : Type} {P : β → Except PyException γ × Heap V → 
       i js e' r) K with ⟨x | ⟨u, w⟩, L⟩
     · rw [runFrom_error ho]
       cases turns (fun e l => body.exec none (fun _ => none) e l fun e l => some (e, l)) i js e l with
-      | none => rintro ⟨rfl, kept⟩; exact hf _ kept
+      | none => rintro ⟨f, kept⟩; exact hf _ _ f kept
       | some v => exact False.elim
     · rw [runFrom_bind ho]
       cases ht : turns (fun e l => body.exec none (fun _ => none) e l fun e l => some (e, l)) i js e l with
@@ -864,14 +909,14 @@ theorem exec_run {β γ : Type} {P : β → Except PyException γ × Heap V → 
       have stop : ∀ step n, whiles (fun e l => c.eval e l) step n e l = none := fun step n => by
         unfold whiles; simp only [hT]
       rw [runFrom_error hs, stop]
-      exact hf _ h.kept
+      exact hf _ _ (Test.fault_index ..) h.kept
     | some b =>
     rw [hT] at hs
     rw [runFrom_bind hs]
     clear hT hs
     generalize c.room e l = m
     let R : Option (Env × LEnv) → Except PyException (Env × REnv) × Heap V → Prop := fun
-      | none, (.error x, K) => x = indexError ∧ Kept H K
+      | none, (.error x, K) => Fault x ∧ Kept H K
       | some (e, l), (.ok (e', r), K) => Agree n H K k e e' l r
       | _, _ => False
     have key : ∀ K e e' l r, Agree n H K k e e' l r →
@@ -886,21 +931,21 @@ theorem exec_run {β γ : Type} {P : β → Except PyException γ × Heap V → 
         unfold whiles
         simp only [whilesRun]
         rcases hT : c.eval e l with _ | _ | _ <;> rw [hT] at ht
-        · rw [runFrom_error ht]; exact ⟨rfl, h.kept⟩
+        · rw [runFrom_error ht]; exact ⟨c.fault_index e l, h.kept⟩
         · rw [runFrom_bind ht]; exact h
-        · rw [runFrom_bind ht]; exact ⟨rfl, h.kept⟩
+        · rw [runFrom_bind ht]; exact ⟨.any, h.kept⟩
       | succ m im =>
         intro K e e' l r h
         have ht := test_run h c hc.1 hc.2
         unfold whiles
         simp only [whilesRun]
         rcases hT : c.eval e l with _ | _ | _ <;> rw [hT] at ht
-        · rw [runFrom_error ht]; exact ⟨rfl, h.kept⟩
+        · rw [runFrom_error ht]; exact ⟨c.fault_index e l, h.kept⟩
         · rw [runFrom_bind ht]; exact h
         · rw [runFrom_bind ht]
           have one := ib (P := R) (fail := none) (ret := fun _ => none) (ret' := fun _ => throw indexError)
-            (next := fun e l => some (e, l)) (next' := fun e r => Pure.pure (e, r)) (fun _ h => ⟨rfl, h⟩)
-            (fun _ _ h => ⟨rfl, h⟩) h own.1 (by simp [hb]) fun after' ha K e e' l r hu =>
+            (next := fun e l => some (e, l)) (next' := fun e r => Pure.pure (e, r)) (fun _ _ f h => ⟨f, h⟩)
+            (fun _ _ h => ⟨.any, h⟩) h own.1 (by simp [hb]) fun after' ha K e e' l r hu =>
               hu.weaken (ends_mono body ha).1 (ends_mono body ha).2
           simp only [↓reduceIte]
           revert one
@@ -921,7 +966,7 @@ theorem exec_run {β γ : Type} {P : β → Except PyException γ × Heap V → 
       (fun e r => body.run (fun _ => throw indexError) e r fun e r => Pure.pure (e, r)) m e' r) K with ⟨x | ⟨u, w⟩, L⟩
     · rw [runFrom_error ho]
       cases whiles (fun e l => c.eval e l) (fun e l => body.exec none (fun _ => none) e l fun e l => some (e, l)) m e l with
-      | none => rintro ⟨rfl, kept⟩; exact hf _ kept
+      | none => rintro ⟨f, kept⟩; exact hf _ _ f kept
       | some v => exact False.elim
     · rw [runFrom_bind ho]
       cases whiles (fun e l => c.eval e l) (fun e l => body.exec none (fun _ => none) e l fun e l => some (e, l)) m e l with
@@ -949,28 +994,35 @@ theorem args_agree {ps : List Ty} {vals : List Plain} {args : List Arg}
     cases sh <;> simp [Plain.fits] at ok
     case ints r xs c => simpa [lists, argRefs, ha, hp] using c
 
+/-- The end `o'` on the heap is the end `o` on the contents, which does not say of which index an `IndexError` is. -/
+def Ended (o o' : Except PyException Int) : Prop :=
+  o' = o ∨ (o = .error indexError ∧ ∃ x, o' = .error x ∧ Fault x)
+
+theorem Ended.ok {n : Int} {o : Except PyException Int} (h : Ended (.ok n) o) : o = .ok n := by
+  rcases h with h | ⟨h, -⟩ <;> [exact h; cases h]
+
 /-- Value mode is right, and making a list on the heap or not cannot be told apart by the caller: whatever
 the aliases between the arguments, the function on the heap ends as the function on the contents, with the
-same integer or the same `IndexError`, and every cell that was there holds what it held. What `e` and `l` hold
+same integer or an `IndexError` as well, and every cell that was there holds what it held. What `e` and `l` hold
 elsewhere than at the parameters does not matter: no unbound name is read. -/
 theorem value_sound_from [Storable V (List (Ref (List Int)))] {fn : Prog} {c : Certificate} (h : fn.check c = true)
     (hv : c.mode = .value) {args : List Arg} {vals : List Plain} (s : List.Forall₂ (Shows H) args vals)
     (hf : List.Forall₂ Plain.fits vals fn.params) (e : Env) (l : LEnv)
     (hi : ∀ x ∈ slots .int fn.params, e x = ints vals x) (hl : ∀ x ∈ slots .ints fn.params, l x = lists vals x)
     (last : Env → LEnv → Except PyException Int) :
-    ∃ K, runFrom (fn.run args) H = (fn.body.exec (.error indexError) .ok e l last, K) ∧ Kept H K := by
+    ∃ o K, runFrom (fn.run args) H = (o, K) ∧ Kept H K ∧ Ended (fn.body.exec (.error indexError) .ok e l last) o := by
   obtain ⟨hc, -, -, -, hp⟩ := check_spec h
   have hp := hp hv
   simp only [Prog.pure, Bool.and_eq_true, Bool.not_eq_true'] at hp
   simp only [Prog.closed, hp.1, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, beq_iff_eq, Prog.ends] at hc
-  exact exec_run (P := fun o o' => ∃ K, o' = (o, K) ∧ Kept H K) (fun K hK => ⟨K, rfl, hK⟩)
-    (fun v K hK => ⟨K, rfl, hK⟩) fn.body (args_agree s hf e l hi hl) hp.2
+  exact exec_run (P := fun o o' => ∃ o₁ K, o' = (o₁, K) ∧ Kept H K ∧ Ended o o₁)
+    (fun x K f hK => ⟨_, K, rfl, hK, .inr ⟨rfl, x, rfl, f⟩⟩) (fun v K hK => ⟨_, K, rfl, hK, .inl rfl⟩) fn.body (args_agree s hf e l hi hl) hp.2
     (by rw [Prog.known, Prog.arity] at hc; simp [hc.2]) (by rw [Prog.known, Prog.arity] at hc; simp [hc.2])
 
 theorem value_sound [Storable V (List (Ref (List Int)))] {fn : Prog} {c : Certificate} (h : fn.check c = true)
     (hv : c.mode = .value) {args : List Arg} {vals : List Plain} (s : List.Forall₂ (Shows H) args vals)
     (hf : List.Forall₂ Plain.fits vals fn.params) :
-    ∃ K, runFrom (fn.run args) H = (fn.value vals, K) ∧ Kept H K :=
+    ∃ o K, runFrom (fn.run args) H = (o, K) ∧ Kept H K ∧ Ended (fn.value vals) o :=
   value_sound_from h hv s hf _ _ (fun _ _ => rfl) (fun _ _ => rfl) _
 
 /-! ### Heap mode: only the declared places are written -/
@@ -1332,7 +1384,7 @@ theorem pyRange_counted (n : Int) : pyRange n = counted n := pyRange_eq n
 theorem allocM_eq {V α : Type} [Storable V α] (v : α) : (allocM v : HeapM V (Ref α)) = alloc v := rfl
 /-- The emitted read of an item is the one of `Term.run`, with its `IndexError`. -/
 theorem getItemM_eq {V : Type} [Storable V (List Int)] (r : Ref (List Int)) (k : Int) :
-    (getItemM r k : HeapM V Int) = readRef r >>= fun c => if Inside c k then pure (nth c k) else throw indexError := by
+    (getItemM r k : HeapM V Int) = readRef r >>= fun c => if Inside c k then pure (nth c k) else throw (indexErrorAt k) := by
   change getItemRef r k = _
   simp only [getItemRef, readItemRef, bind_assoc]
   refine congrArg (Bind.bind _) (funext fun c => ?_)

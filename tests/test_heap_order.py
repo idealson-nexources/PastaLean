@@ -4,9 +4,11 @@ Each program runs in CPython first; the translation must print the same, or be r
 """
 import contextlib
 import io
+import json
 
 from pastalean.api import Session
 from pastalean.backend.lean import run_program
+from pastalean.transpile import driver
 
 HEAD = '''
 def mutate(a: list[int]) -> int:
@@ -339,6 +341,19 @@ if __name__ == "__main__":
             run = run_program(result.lean_code) if result.ok and not result.degraded else result
             if not run.ok or run.stdout != reference(source):
                 failed.append(f"by value: {body}: expected {reference(source)}, got {run}")
+        refused = session.translate("a = [3]\nif 0 < (k := a[0]) < 9:\n    print(k)\n")
+        if refused.ok or "would run twice" not in str(refused.error):
+            failed.append(f"chained comparison outside of a function: not refused: {refused.error}")
+        # Only the function that holds the comparison is refused: the types of the rest of the file are inferred.
+        source = "def g(x, y: int):\n    return x + y\n\ndef f(a: int, b: list[int]) -> bool:\n    return a <= b.pop() < 3\n"
+        tree = json.loads(driver.translate_to_json(source, best_effort=True, infer_only=True))
+        for heap in (False, True):
+            first = session.client.infer_types(tree, heap=heap)["body"][0]["args"]["args"][0]
+            if first.get("_ty", {}).get("id") != "int":
+                failed.append(f"no type for x beside a refused comparison, heap={heap}: {first}")
+        refused = session.translate(source)
+        if refused.ok or "would run twice" not in str(refused.error):
+            failed.append(f"chained comparison by value: not refused: {refused.error}")
     if failed:
         raise SystemExit("\n".join(failed))
     print("order of effects under --heap passed")

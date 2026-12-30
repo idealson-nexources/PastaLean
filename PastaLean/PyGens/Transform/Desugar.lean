@@ -917,15 +917,17 @@ def nameAugTarget (stmts : Array Json) : DesugarM (Array Json) := do
 
 /-- `a < f() < b` is written as `a < f() and f() < b`: right only when `f()` may run twice. -/
 partial def refuseRepeatedMiddle (json : Json) : Except String Unit := do
-  if json.getObjValAs? Bool "_chain" == .ok true then
-    for part in (json.getObjValAs? (Array Json) "values").toOption.getD #[] |>.extract 1 do
-      if hasEffect ((part.getObjVal? "left").toOption.getD Json.null) then
-        throw "a chained comparison whose middle part has an effect is not supported: it would run twice"
+  if json.getObjValAs? Bool "_twice" == .ok true || repeats json then
+    throw "a chained comparison whose middle part has an effect is not supported: it would run twice"
   match json with
   | .arr xs => xs.forM refuseRepeatedMiddle
   | .obj fs => fs.toList.forM fun (_, v) => refuseRepeatedMiddle v
   | _ => return
 where
+  repeats (json : Json) : Bool :=
+    json.getObjValAs? Bool "_chain" == .ok true &&
+      (((json.getObjValAs? (Array Json) "values").toOption.getD #[] |>.extract 1).any fun part =>
+        hasEffect ((part.getObjVal? "left").toOption.getD Json.null))
   hasEffect (j : Json) : Bool :=
     isValueMutateCall j || jsonNodeType? j == some "NamedExpr" || j.getObjValAs? String "effect_mode" == .ok "io"
       || j.getObjValAs? Bool "_heap_call" == .ok true
@@ -935,10 +937,21 @@ where
         | .obj fs => fs.toList.any fun (_, v) => hasEffect v
         | _ => false
 
+/-- The functions that `refuseRepeatedMiddle` refuses, marked `_twice` before a pass moves the effect: they are refused
+where they are translated, and the types of the rest of the file are inferred. Outside of a function: refused here. -/
+partial def markRepeatedMiddle (json : Json) : Except String Json := do
+  if (refuseRepeatedMiddle json).isOk then return json
+  if jsonNodeType? json == some "FunctionDef" then return json.setObjVal! "_twice" true
+  if refuseRepeatedMiddle.repeats json then refuseRepeatedMiddle json
+  match json with
+  | .arr xs => return .arr (← xs.mapM markRepeatedMiddle)
+  | .obj fs => return Json.mkObj (← fs.toList.mapM fun (k, v) => return (k, ← markRepeatedMiddle v))
+  | _ => return json
+
 /-- Run every desugaring over one translation request's AST. Under `--heap`, `xs.pop()` is an action that stays where
 it is written. -/
 def desugarAst (json : Json) (heap : Bool := false) : Except String Json := do
-  refuseRepeatedMiddle json
+  let json ← markRepeatedMiddle json
   let json := rewriteZipCount json
   let facts := collectConstFactories json
   let json := if facts.isEmpty then json else rewriteDefaultFactory facts json
