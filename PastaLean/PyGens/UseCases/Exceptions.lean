@@ -31,37 +31,71 @@ def exceptionNameFromTermJson (json : Json) : PygenM String := do
   | _ =>
       throwError s!"Unsupported exception type node: {nodeType}"
 
-/-- Lower a Python `raise` payload into a `PyException` runtime value. -/
-def exceptionValueTerm (excJson? : Option Json) : PygenM (TSyntax `term) := do
-  let mkExcIdent := mkIdent ``PastaLean.PyException.Raise
-  match excJson? with
-  | none => `($mkExcIdent "Exception" "Python raise")
-  | some excJson =>
-      let .ok nodeType := excJson.getObjValAs? String "node_type" | throwError
-        s!"Raise node exception term is missing a 'node_type' field: {excJson}"
-      match nodeType with
-      | "Name" =>
-          let excName ← exceptionNameFromTermJson excJson
-          `($mkExcIdent $(Syntax.mkStrLit excName) "")
-      | "Attribute" =>
-          let excName ← exceptionNameFromTermJson excJson
-          `($mkExcIdent $(Syntax.mkStrLit excName) "")
-      | "Call" =>
-          let .ok funcJson := excJson.getObjValAs? Json "func" | throwError
-            s!"Raise call is missing a 'func' field: {excJson}"
-          let excName ← exceptionNameFromTermJson funcJson
-          let .ok argsJson := excJson.getObjValAs? (Array Json) "args" | throwError
-            s!"Raise call is missing an 'args' field: {excJson}"
-          match argsJson[0]? with
-          | some firstArg =>
-              let argTerm ← getCode firstArg `term
-              let toStringIdent := mkIdent ``toString
-              `($mkExcIdent $(Syntax.mkStrLit excName) ($toStringIdent $argTerm))
-          | none =>
-              `($mkExcIdent $(Syntax.mkStrLit excName) "")
-      | _ =>
-          let msgTerm ← getCode excJson `term
-          `($mkExcIdent "Exception" (toString $msgTerm))
+/-- The classes of which `str(e)` with several arguments is not their tuple. -/
+def ownTextWithSeveral : List String :=
+  ["OSError", "IOError", "EnvironmentError", "FileNotFoundError", "FileExistsError", "PermissionError", "NotADirectoryError",
+   "IsADirectoryError", "TimeoutError", "InterruptedError", "ProcessLookupError", "ChildProcessError", "BlockingIOError",
+   "ConnectionError", "BrokenPipeError", "ConnectionAbortedError", "ConnectionRefusedError", "ConnectionResetError",
+   "UnicodeDecodeError", "UnicodeEncodeError", "UnicodeTranslateError", "SyntaxError", "IndentationError", "TabError"]
+
+/-- Is it the name of an exception class? Else it is that of a value. -/
+def isExceptionClass (name : String) : Bool :=
+  ownTextWithSeveral.contains name || (pyExcParent name).isSome || name.endsWith "Error" || name.endsWith "Warning"
+    || ["BaseException", "StopAsyncIteration", "GeneratorExit"].contains name
+
+/-- The exception that `kind(args)` makes. -/
+def newExceptionTerm (kind : String) (call : Json) : PygenM (TSyntax `term) := do
+  let .ok args := call.getObjValAs? (Array Json) "args" | throwError
+    s!"Raise call is missing an 'args' field: {call}"
+  if let some (.obj named) := jsonFieldOption call "keywords" then
+    unless named.isEmpty do throwError s!"{kind} with an argument by name is not supported"
+  if args.any (jsonNodeType? · == some "Starred") then throwError s!"{kind} with a starred argument is not supported"
+  let raise := mkIdent ``PastaLean.PyException.Raise
+  let kindLit := Syntax.mkStrLit kind
+  let isText (j : Json) := jsonNodeType? j == some "JoinedStr"
+    || jsonNodeType? j == some "Constant" && (j.getObjValAs? String "value").toOption.isSome
+  match args.toList with
+  | [] => `($raise $kindLit "" (some "()"))
+  | [arg] =>
+      let code ← getCode arg `term
+      if isText arg && kind != "KeyError" then `($raise $kindLit ($(mkIdent ``toString) $code))
+      else `($(mkIdent ``PastaLean.PyException.one) $kindLit $code)
+  | _ =>
+      if ownTextWithSeveral.contains kind || kind.endsWith "ExceptionGroup" then
+        throwError s!"{kind} with several arguments is not supported"
+      -- one by one: in Lean `(a, (b, c))` is `(a, b, c)`
+      let codes ← args.mapM fun arg => do `($(mkIdent ``PastaLean.pyReprify) $(← getCode arg `term))
+      `($(mkIdent ``PastaLean.PyException.many) $kindLit [$codes,*])
+
+/-- What is raised, or the cause of it: a class, a call of a class, or a value that is an exception. -/
+def exceptionValueTerm (excJson : Json) : PygenM (TSyntax `term) := do
+  let nodeType := (jsonNodeType? excJson).getD ""
+  let value : PygenM (TSyntax `term) := do `(($(← getCode excJson `term) : $(mkIdent ``PastaLean.PyException)))
+  let isClass (json : Json) (name : String) := isExceptionClass name || jsonNodeType? json == some "Attribute"
+  match nodeType with
+  | "Name" | "Attribute" =>
+      let name ← exceptionNameFromTermJson excJson
+      if isClass excJson name then `($(mkIdent ``PastaLean.PyException.Raise) $(Syntax.mkStrLit name) "" (some "()"))
+      else value
+  | "Call" =>
+      let .ok func := excJson.getObjValAs? Json "func" | throwError
+        s!"Raise call is missing a 'func' field: {excJson}"
+      if jsonNodeType? func != some "Name" && jsonNodeType? func != some "Attribute" then return ← value
+      let name ← exceptionNameFromTermJson func
+      if isClass func name then newExceptionTerm name excJson else value
+  | _ => value
+
+/-- Put the exception that is handled where a `raise` alone stands. In a nested `try`, its handlers have their own; the body
+of a function may be run elsewhere. -/
+partial def markReraise (caught : String) (json : Json) : Json :=
+  match json with
+  | .arr elems => .arr (elems.map (markReraise caught))
+  | .obj fields =>
+      let type := jsonNodeType? json
+      if type == some "FunctionDef" || type == some "Lambda" || type == some "ClassDef" then json
+      else if type == some "Raise" && (jsonFieldOption json "exc").isNone then json.setObjVal! "_reraise" (.str caught)
+      else Json.mkObj <| fields.toList.map fun (k, v) => (k, if k == "handlers" then v else markReraise caught v)
+  | _ => json
 
 /-- Whether a statement may `return` a value on some path, scanning the statement and the
 control-flow branches it owns (`If`/`For`/`While`/`With`/nested `Try`) but **not** descending into
@@ -168,6 +202,7 @@ partial def exceptHandlersDoElemSyntax (caughtIdent : TSyntax `ident) (handlers 
       let handlerName? := handlerJson.getObjValAs? String "name" |>.toOption
       let .ok bodyElemsJson := handlerJson.getObjValAs? (Array Json) "body" | throwError
         s!"ExceptHandler node is missing a 'body' field: {handlerJson}"
+      let bodyElemsJson := bodyElemsJson.map (markReraise caughtIdent.getId.toString)
       let cond ← handlerConditionTerm caughtIdent handlerType?
       let mut bodyElems := #[]
       if let some handlerName := handlerName? then
@@ -277,9 +312,18 @@ end
 def raiseSyntax : (kind : SyntaxNodeKind) → Json →
     PygenM (TSyntax kind)
     | `doElem, json => do
-        let excJson? := jsonFieldOption json "exc"
-        let excTerm ← exceptionValueTerm excJson?
-        throwExceptionDoElemSyntax excTerm
+        match jsonFieldOption json "exc", jsonFieldOption json "cause" with
+        | none, _ =>
+            let .ok caught := json.getObjValAs? String "_reraise" | throwError
+              "`raise` alone, outside of an `except`, is not supported"
+            throwExceptionDoElemSyntax (mkIdent caught.toName)
+        | some exc, none => throwExceptionDoElemSyntax (← exceptionValueTerm exc)
+        | some exc, some cause =>
+            -- made after what is raised; nothing shows it
+            let noCause := jsonNodeType? cause == some "Constant" && (jsonFieldOption cause "value").isNone
+            let value ← exceptionValueTerm exc
+            if noCause then throwExceptionDoElemSyntax value
+            else throwExceptionDoElemSyntax (← `(Prod.fst ($value, $(← exceptionValueTerm cause))))
     | _, _ => throwError s!"Unsupported syntax category for Raise node"
 
 @[pygen "Try"]

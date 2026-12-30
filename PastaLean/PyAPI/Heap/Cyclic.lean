@@ -102,6 +102,6 @@ def snapshot (a : Item) : M String :=
 def execute (program : M (Array String)) : IO Unit := do
   match (run program).1 with
   | .ok lines => for line in lines do IO.println line
-  | .error e => throw (IO.userError (toString e))
+  | .error e => throw (IO.userError e.report)
 
 end PastaLean.Cyclic

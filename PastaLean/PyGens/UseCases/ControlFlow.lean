@@ -1068,7 +1068,7 @@ def ifSyntax : (kind : SyntaxNodeKind) → Json →
                 IO.print $lineName
               match result with
               | .ok _ => pure ()
-              | .error err => throw (IO.userError (toString err)))
+              | .error err => throw (IO.userError (PastaLean.PyException.report err)))
           else
             `(do
               let (result, _heap) ← PastaLean.PyHeapIO.runProgram (V := $valId) (do
@@ -1076,7 +1076,7 @@ def ifSyntax : (kind : SyntaxNodeKind) → Json →
                   pure ())
               match result with
               | .ok _ => pure ()
-              | .error err => throw (IO.userError (toString err)))
+              | .error err => throw (IO.userError (PastaLean.PyException.report err)))
           if isReal then `(command| noncomputable def $mainIdent : IO Unit := $mainBody)
           else `(command| def $mainIdent : IO Unit := $mainBody)
         else if usesProofMode then
@@ -1110,7 +1110,7 @@ def ifSyntax : (kind : SyntaxNodeKind) → Json →
             -- Convert result to IO
             match result with
             | .ok _ => pure ()
-            | .error err => throw ($ioUserErrorIdent (toString err)))
+            | .error err => throw ($ioUserErrorIdent (PastaLean.PyException.report err)))
           if isReal then `(command| noncomputable def $mainIdent : IO Unit := $mainBody)
           else `(command| def $mainIdent : IO Unit := $mainBody)
         else if usesExceptions then
@@ -1126,7 +1126,7 @@ def ifSyntax : (kind : SyntaxNodeKind) → Json →
                 ) : $exceptIdent Unit)).run
               match result with
               | .ok _ => pure ()
-              | .error err => throw ($ioUserErrorIdent (toString err)))
+              | .error err => throw ($ioUserErrorIdent (PastaLean.PyException.report err)))
           else
             -- For PyExcept (IO-backed), unwrap normally
             `(do
@@ -1136,7 +1136,7 @@ def ifSyntax : (kind : SyntaxNodeKind) → Json →
                 ) : $exceptIdent Unit)).run
               match result with
               | .ok _ => pure ()
-              | .error err => throw ($ioUserErrorIdent (toString err)))
+              | .error err => throw ($ioUserErrorIdent (PastaLean.PyException.report err)))
           if isReal then `(command| noncomputable def $mainIdent : IO Unit := $mainBody)
           else `(command| def $mainIdent : IO Unit := $mainBody)
         else if usesIO then

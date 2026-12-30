@@ -20,14 +20,17 @@ instance {α : Type u} [LE α] : LE (Id α) := inferInstanceAs (LE α)
 /-- Minimal runtime value for translated Python exceptions. -/
 structure PyException where
   kind : String
+  /-- What `str(e)` gives. -/
   msg : String
+  /-- What follows the class in `repr(e)`, when it is not the text of `msg` between brackets. -/
+  argText : Option String := none
   deriving Inhabited, Repr, BEq
 
 namespace PyException
 
 /-- Smart constructor used by codegen so generated Lean does not need to expose `.mk`. -/
-def Raise (kind : String) (msg : String := "") : PyException :=
-  .mk kind msg
+def Raise (kind : String) (msg : String := "") (argText : Option String := none) : PyException :=
+  { kind, msg, argText }
 
 /-- Accessor used by generated code when matching caught exceptions by kind. -/
 def OfKind (exc : PyException) : String :=
@@ -75,12 +78,12 @@ abbrev PyExcept (α : Type) := ExceptT PyException IO α
 /-- Pure exception monad for translated Python code that can raise but does no IO. -/
 abbrev PyExceptId (α : Type) := ExceptT PyException Id α
 
-instance : ToString PyException where
-  toString exc :=
-    if exc.msg.isEmpty then
-      exc.kind
-    else
-      s!"{exc.kind}: {exc.msg}"
+/-- `str(e)`, which an f-string shows. -/
+instance : ToString PyException := ⟨PyException.msg⟩
+
+/-- The last line of the traceback of an exception that nobody catches. -/
+def PyException.report (exc : PyException) : String :=
+  if exc.msg.isEmpty then exc.kind else s!"{exc.kind}: {exc.msg}"
 
 /-- Run `body`, converting any underlying `IO` error into a `PyException` raise (leaving an
 already-raised `PyException` untouched). A bare Python `except:` catches *everything*, including

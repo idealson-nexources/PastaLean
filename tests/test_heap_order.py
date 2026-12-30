@@ -255,7 +255,7 @@ def main : IO Unit := do
     match PastaLean.run setup with
     | (.ok (a, rows), heap) =>
       let (out, heap) := PastaLean.runFrom (PastaLean.User.Root.test rows x) heap
-      let out := match out with | .ok n => s!"{n}" | .error e => s!"{e}"
+      let out := match out with | .ok n => s!"{n}" | .error e => s!"{e.report}"
       match PastaLean.runFrom (PastaLean.readRef a) heap with
       | (.ok content, _) => IO.println s!"{out} {content}"
       | _ => IO.println "unreadable"

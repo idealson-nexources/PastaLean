@@ -93,6 +93,10 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
     of `PyAny`, and is given a `String`.
   - `regex_near_miss.py`, `exponent_sign.py`: they depend on the speed of the machine. The search stops at about 2 s: run
     alone, with 60000 tests allowed, both are `REFUTED`; in the whole run they are missed, once after some 500 tests.
+- **A tuple of one, or whose last part is a tuple, is another in Lean**: `print((n,))` prints `n`, `print(("b", (1, "c")))` prints
+  `('b', 1, 'c')`. In silence. (`raise E(a, (b, c))` writes its arguments one by one.)
+- **`except Exception` takes what is no `Exception`**: `SystemExit`, `KeyboardInterrupt`, `BaseException` that the program raises.
+- **`e.args`** is refused.
 - **`--heap`: what lives in a cell has no text and no `==` where the generator does not know that it is a list or a dict**: a name bound by
   a loop over a tuple or over a list of lists, an item of a tuple, a list that holds lists. Lean refuses the program (`failed to
   synthesize PyPrintable (Ref …)`); it used to print `{ addr := 0 }` and to compare by address. To take them, a text and an `==` that

@@ -118,7 +118,8 @@ instance : PyPrintable Rat where
 /-- `str(e)` / `print(e)` is the message alone, as in Python; `repr(e)` is `ValueError('msg')`. -/
 instance : PyPrintable PyException where
   pyStringify exc := exc.msg
-  pyReprify exc := s!"{exc.kind}({pyReprString exc.msg})"
+  pyReprify exc := exc.kind ++ exc.argText.getD
+    s!"({if exc.kind == "KeyError" then exc.msg else pyReprString exc.msg})"
 
 /-- `None` stays visible; present values print as the value itself. -/
 instance [PyPrintable α] : PyPrintable (Option α) where
@@ -191,6 +192,15 @@ instance [Repr α] : PyPrintable α where
 /-- Public helper returning the Python-style printable text for a value. -/
 def pyPrintStr {α : Type u} [PyPrintable α] (x : α) : String :=
   pyStringify x
+
+/-- `kind(x)`: `KeyError` shows its key as `repr` does. -/
+def PyException.one {α : Type u} [PyPrintable α] (kind : String) (x : α) : PyException :=
+  .Raise kind (if kind == "KeyError" then pyReprify x else pyStringify x) (some s!"({pyReprify x})")
+
+/-- `kind(a, b, …)`: the text is that of the tuple of the arguments, given as `repr` shows each. -/
+def PyException.many (kind : String) (reprs : List String) : PyException :=
+  let text := s!"({", ".intercalate reprs})"
+  .Raise kind text (some text)
 
 /--
 Real console-printing helper using Python-style `print(...)` semantics.

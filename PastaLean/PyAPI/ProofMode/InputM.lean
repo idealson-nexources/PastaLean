@@ -25,8 +25,8 @@ namespace IOError
 
 /-- Convert an IOError to a PyException for integration with Python exception handling. -/
 def toPyException : IOError → PastaLean.PyException
-  | EndOfFile => ⟨"EOFError", "EOF when reading a line"⟩
-  | ReadError msg => ⟨"IOError", msg⟩
+  | EndOfFile => .Raise "EOFError" "EOF when reading a line"
+  | ReadError msg => .Raise "IOError" msg
 
 end IOError
 
