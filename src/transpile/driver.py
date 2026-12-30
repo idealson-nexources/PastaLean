@@ -2101,6 +2101,10 @@ def resolve_local_imports(source_code, module_dir, as_tree=False):
 
 
 
+class WouldDiffer(NotImplementedError):
+    """What would be emitted is not what the program does; `translate_to_lean` answers with it as an error."""
+
+
 def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=False,
                       resolve_imports=True, tree=None):
     """
@@ -2150,10 +2154,10 @@ def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=
         for line, names in lost_changes(ast_tree, _HEAP_MODE) if not infer_only else ():
             text = f"line {line}: an exception in this `try` would undo what its body did to {', '.join(names)}, which is read after"
             if not _BEST_EFFORT:
-                raise NotImplementedError(text)
+                raise WouldDiffer(text)
             logger.warning(text)
     if not _BEST_EFFORT and not infer_only and (line := lone_tuple(ast_tree)):
-        raise NotImplementedError(f"line {line}: a tuple of one is no tuple in Lean")
+        raise WouldDiffer(f"line {line}: a tuple of one is no tuple in Lean")
     strip_contract_decorators(ast_tree)
     _none_for_valueless_returns(ast_tree)
     _mark_called_functions(ast_tree)
@@ -3092,7 +3096,10 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
     _LAST_FLOAT_DECIDES.clear()
     # Library facts (raising / IO members) drive the effect passes inside `translate_to_json`.
     refresh_library_info(client)
-    json_ir = translate_to_json(source_code, filepath, best_effort=best_effort, tree=tree)
+    try:
+        json_ir = translate_to_json(source_code, filepath, best_effort=best_effort, tree=tree)
+    except WouldDiffer as exc:
+        return {"result": False, "error": str(exc)}
     ast_json = json.loads(json_ir)
     if trace is not None:
         trace["frontend"] = json.loads(json_ir)

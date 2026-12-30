@@ -52,11 +52,8 @@ def main():
                 run = run_program(done.lean_code, timeout=100)
                 assert run.ok and run.stdout == out.getvalue(), (heap, out.getvalue(), run)
             for line in REFUSED:
-                try:
-                    done = session.translate(f"{HEAD}    {line}\n    return 1\n")
-                    why = "" if done.ok else str(done.error)
-                except NotImplementedError as e:
-                    why = str(e)
+                done = session.translate(f"{HEAD}    {line}\n    return 1\n")
+                why = "" if done.ok else str(done.error)
                 assert "tuple" in why, (heap, line, why)
     print(f"shapes of tuples passed: {len(REFUSED)} refused")
 

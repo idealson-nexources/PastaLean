@@ -75,12 +75,9 @@ def main():
                 run = run_program(done.lean_code, timeout=100)
                 assert run.ok and run.stdout == out.getvalue(), (heap, out.getvalue(), run)
             for body in (body for body, modes in CASES if heap not in modes):
-                try:
-                    done = session.translate(program([body]))
-                    why = str(done.error)
-                except NotImplementedError as e:
-                    done, why = None, str(e)
-                if done and done.ok:
+                done = session.translate(program([body]))
+                why = str(done.error)
+                if done.ok:
                     assert "put(" in body and not run_program(done.lean_code, timeout=100).ok, (heap, body, done.lean_code)
                 else:
                     assert "would undo" in why, (heap, body, why)
