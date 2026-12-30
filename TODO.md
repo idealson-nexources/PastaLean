@@ -95,8 +95,15 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
     alone, with 60000 tests allowed, both are `REFUTED`; in the whole run they are missed, once after some 500 tests.
 - **A tuple whose last part is a tuple, shown where its type is not known**: `print`, `str`, `len`, an f-string, `raise` and `==` refuse
   `(a, (b, c))` when `src/transpile/tuple_shapes.py` knows the type (names with an inferred type, literals, `items`, `enumerate`,
-  `zip`). A field of an object, a lambda or the result of a function without annotation may still print `(a, b, c)`. A tuple of one
-  is refused where it is made.
+  `zip`, comprehensions, `map`, annotated functions and methods). A field of an object, a lambda, `next(iter(d.values()))` or the result
+  of a function without annotation may still print `(a, b, c)`. A tuple of one is refused where it is made. `+`, `*` and a loop on a
+  tuple are refused where its type is known.
+- **`tuple(xs)`, `combinations`, `permutations` and `product` give lists**: `print(tuple([1, 2]))` prints `[1, 2]`; `print(())` prints `None`.
+- **By value, `int("x")` does not raise**, so `try: t = int(s)` with `except ValueError` keeps going with 0, without a word.
+- **A method that prints or reads is refused by value**, and Lean refuses it with `--heap`. One that raises too, or that calls a function
+  that prints, is refused by Lean.
+- **`--heap`: `xs.extend(<generator>)` adds all or nothing**: refused in the `try` itself, not in a function that the `try` calls.
+- **`--heap`: a generator is evaluated where it is made**: `g = (zs[i] for i in r)` before a `try` raises there.
 - **By value, a loop over a list of lists gives copies**: `for r in c: r.append(1)` leaves `c` as it was, without a word.
 - **A slice of a tuple is a list**: `print(t[1:])` prints `[1, 4]`, without a word.
 - **`SystemExit` that nobody catches** is reported as any other exception; the exit status is 1.

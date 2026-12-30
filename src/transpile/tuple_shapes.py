@@ -3,6 +3,8 @@ right; shown as a whole, measured or compared they are not. `lone_tuple` finds t
 second where a type is known (`docs`: TODO.md says what is not seen)."""
 import ast
 
+_TYPES = {"tuple", "list", "dict", "set", "optional", "union", "callable", "iterable", "sequence", "literal", "generic", "protocol"}
+_INT, _STR = {"id": "int"}, {"id": "str"}
 _SHOWN = {"print", "str", "repr", "len", "format", "ascii", "hash"}
 
 
@@ -10,7 +12,10 @@ def lone_tuple(tree):
     """The line of a tuple of one that is used as a value, or `None`."""
     apart = set()
     for n in ast.walk(tree):
-        if isinstance(n, ast.Subscript):
+        for said in (getattr(n, "annotation", None), getattr(n, "returns", None)):
+            if said:
+                apart |= {id(m) for m in ast.walk(said)}
+        if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id.lower() in _TYPES:
             apart |= {id(m) for m in ast.walk(n.slice)}
         elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mod):
             apart.add(id(n.right))
@@ -35,6 +40,8 @@ def _parts(t):
 
 def _is_merged(t):
     name, args = _parts(t)
+    if isinstance(t, dict) and t.get("node_type") == "BinOp":
+        return _is_merged(t.get("left")) or _is_merged(t.get("right"))
     if name == "tuple" and args and _parts(args[-1])[0] == "tuple" and len(_parts(args[-1])[1]) > 1:
         return True
     return any(_is_merged(a) for a in args)
@@ -50,8 +57,38 @@ def _item(t):
     return args[0] if args and name in ("list", "set", "dict", "frozenset", "deque", "iterable", "sequence", "iterator") else None
 
 
+def _bind(target, t, env):
+    """What a target of `for` is, from what it is given."""
+    if target.get("node_type") == "Name":
+        env[target["id"]] = target.get("_ty") or t
+    elif target.get("node_type") in ("Tuple", "List"):
+        name, args = _parts(t)
+        for x, a in zip(target["elts"], args if name == "tuple" else []):
+            _bind(x, a, env)
+
+
+def _inside(e, env):
+    """The names that the `for` of a comprehension binds."""
+    env = dict(env)
+    for g in e.get("generators") or []:
+        _bind(g["target"], _item(_type(g["iter"], env)), env)
+    return env
+
+
 def _type(e, env):
     kind = e.get("node_type")
+    if kind == "Starred":
+        return _of("list", _item(_type(e["value"], env)) or {})
+    if kind in ("ListComp", "SetComp", "GeneratorExp"):
+        return _of("list", _type(e["elt"], _inside(e, env)) or {})
+    if kind == "DictComp":
+        inside = _inside(e, env)
+        return _of("dict", _type(e["key"], inside) or {}, _type(e["value"], inside) or {})
+    if kind == "BinOp":
+        sides = [_type(e[s], env) for s in ("left", "right")]
+        return next((t for t in sides if _parts(t)[0] in ("list", "tuple")), None)
+    if kind == "Constant":
+        return {int: _INT, str: _STR}.get(type(e.get("value")))
     if kind == "Name":
         return env.get(e.get("id"))
     if kind == "Tuple":
@@ -75,6 +112,10 @@ def _type(e, env):
         f, args = e.get("func", {}), [a for a in e.get("args", []) if isinstance(a, dict)]
         if f.get("node_type") == "Attribute":
             name, inner = _parts(_type(f["value"], env))
+            if f.get("attr") in ("partition", "rpartition"):
+                return _of("tuple", _STR, _STR, _STR)
+            if t := env.get(("method", f.get("attr"))):
+                return t
             if name in ("dict", "defaultdict") and len(inner) == 2:
                 return {"items": _of("list", _of("tuple", *inner)), "values": _of("list", inner[1]), "keys": _of("list", inner[0]),
                         "get": inner[1], "pop": inner[1], "popitem": _of("tuple", *inner), "copy": _type(f["value"], env)}.get(f.get("attr"))
@@ -87,6 +128,13 @@ def _type(e, env):
             return _of("list", _of("tuple", {"id": "int"}, _item(_type(args[0], env)) or {}))
         if name == "zip" and args:
             return _of("list", _of("tuple", *(_item(_type(a, env)) or {} for a in args)))
+        if name == "divmod":
+            return _of("tuple", _INT, _INT)
+        if name == "pairwise" and args:
+            return _of("list", _of("tuple", *[_item(_type(args[0], env)) or {}] * 2))
+        if name in ("map", "filter") and len(args) > 1:
+            # What it shows is each item: the function may be `str` or `len`.
+            return _type(args[1], env)
         if name in ("min", "max", "next") and len(args) == 1:
             return _item(_type(args[0], env))
         return env.get(("call", name))
@@ -118,13 +166,32 @@ def merged(module):
         if kind in ("FunctionDef", "AsyncFunctionDef"):
             env = dict(env)
             bind(node, env)
-        elif kind == "For" and node["target"].get("node_type") == "Name" and not node["target"].get("_ty"):
-            env[node["target"]["id"]] = _item(_type(node["iter"], env))
+            for f in node.get("body", []):
+                if isinstance(f, dict) and f.get("node_type") == "FunctionDef" and f.get("returns"):
+                    env[("call", f["name"])] = f["returns"]
+        elif kind == "For":
+            _bind(node["target"], _item(_type(node["iter"], env)), env)
+        elif node.get("generators"):
+            env = _inside(node, env)
+        elif kind == "Assign" and node.get("target", {}).get("node_type") == "Name" and not env.get(node["target"]["id"]):
+            env[node["target"]["id"]] = _type(node["value"], env)
         shown = []
+        whole = {"BinOp": ("left", "right"), "For": ("iter",), "comprehension": ("iter",)}.get(kind, ())
+        if kind != "BinOp" or node.get("op") in ("add", "mult", "mul"):
+            for t in (_type(node[s], env) for s in whole):
+                if _parts(t)[0] == "tuple" and (kind == "BinOp" or _is_merged(t)):
+                    return node.get("_line") or 0
+        if kind == "Subscript" and _is_merged(t := _type(node["value"], env)) and _parts(t)[0] == "tuple" \
+                and (node["slice"].get("node_type") == "UnaryOp" or isinstance(at := node["slice"].get("value"), int) and at < 0):
+            return node.get("_line") or 0
+        if kind == "Tuple" and any(x.get("node_type") == "Starred" for x in node["elts"]) and (node.get("ctx") or {}) != {"node_type": "Store"}:
+            return node.get("_line") or 0
         if kind == "Call" and node.get("func", {}).get("id") in _SHOWN:
             shown = [a for a in node.get("args", []) if isinstance(a, dict)]
             if node["func"]["id"] in ("len", "hash"):
                 shown = [a for a in shown if _parts(_type(a, env))[0] == "tuple"]
+        elif kind == "Call" and (node["func"].get("attr") in ("format", "join") or node["func"].get("id") == "map"):
+            shown = [a for a in node.get("args", []) if isinstance(a, dict)]
         elif kind == "Raise" and (node.get("exc") or {}).get("node_type") == "Call":
             shown = [a for a in node["exc"].get("args", []) if isinstance(a, dict)]
         elif kind == "FormattedValue":
@@ -150,10 +217,14 @@ def merged(module):
 
     env = {}
     for part in module.get("body", []):
-        if part.get("node_type") == "FunctionDef":
+        if part.get("node_type") == "ClassDef":
+            for m in part.get("methods") or []:
+                if m.get("returns"):
+                    env[("method", m.get("name"))] = m["returns"]
+        elif part.get("node_type") == "FunctionDef":
             inside = dict(env)
             bind(part, inside)
             env[("call", part["name"])] = part.get("returns") or returned(part["body"], inside)
-        elif part.get("node_type") != "ClassDef":
+        else:
             bind(part, env)
     return look(module.get("body", []), env)

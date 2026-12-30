@@ -617,6 +617,14 @@ def annotate_io_effects(module_json):
         annotate_scope(module_json.get("body", []))
 
 
+def refuse_silent_methods(module_json):
+    """By value a method is a pure function: what it prints or reads would not happen."""
+    for c in module_json.get("body", []) if isinstance(module_json, dict) else []:
+        for m in (c.get("methods") or []) if _node_type(c) == "ClassDef" else []:
+            if m.get("effect_mode") != "except" and _body_has_direct_io_syntax(m.get("body", [])):
+                raise WouldDiffer(f"method {c.get('name')}.{m.get('name')} prints or reads: nothing of it would be seen")
+
+
 def _chain_root(node):
     """The root `Name` id of an attribute/subscript chain (`node.children[i]` -> "node")."""
     if not isinstance(node, dict):
@@ -2192,6 +2200,8 @@ def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=
     if not infer_only:
         annotate_exception_effects(data)    # codegen effects only — the inferTypes task ignores them
         annotate_io_effects(data)
+        if not _HEAP_MODE and not _BEST_EFFORT:
+            refuse_silent_methods(data)
         annotate_real_flow(data)
         annotate_main_entrypoint(data)
     annotate_toplevel_state(data)

@@ -37,7 +37,29 @@ if __name__ == "__main__":
 """
 REFUSED = ["print(w)", "print(deep(a, b))", "print((a, (b, a)))", "print([w])", "s = str(w)", "s = f'{w}'", "print(w == (a, a, b))", "print(len(w))",
            "print(d.items())", "print(list(enumerate(vs)))", "for t in enumerate(vs):\n        print(t)", "print(list(zip([1], vs)))",
+           "print(*[w])", "print([t for t in [w]])", "print([(i, (i, i)) for i in range(b)])", "print([(i, p) for i, p in enumerate(vs)])",
+           "print([w] + [w])", "print([w] * 2)", "print('{}'.format(w))", "print(', '.join(map(str, [w])))", "print(list(map(len, [w])))",
+           "print((a, divmod(7, 2)))", "u = divmod(7, 2)\n    print((a, u))", "print((a, 'a-b'.partition('-')))",
+           "print(v + (1, 2))", "print(len(v + v))", "print(v * 2)", "print(w[-1])", "for x in w:\n        print(x)", "print((*v, a))",
+           "print({k: (k, (k, k)) for k in [1]})", "print({(a,): 1})",
            "raise ValueError(w)", "u = (a,)", "print((a,))", "print([(a,)])", "print(len((vs,)))", "raise ValueError((a,))"]
+
+
+#: By value a method is a pure function: what it prints was lost.
+METHOD = '''class C:
+    def __init__(self) -> None:
+        self.v = 1
+
+    def close(self) -> int:
+        print("close")
+        return self.v
+
+
+def f(n: int) -> int:
+    c = C()
+    c.close()
+    return 1
+'''
 
 
 def main():
@@ -51,10 +73,13 @@ def main():
                 assert done.ok, (heap, done.error)
                 run = run_program(done.lean_code, timeout=100)
                 assert run.ok and run.stdout == out.getvalue(), (heap, out.getvalue(), run)
+            if not heap:
+                done = session.translate(METHOD)
+                assert not done.ok and "prints or reads" in str(done.error), done
             for line in REFUSED:
                 done = session.translate(f"{HEAD}    {line}\n    return 1\n")
                 why = "" if done.ok else str(done.error)
-                assert "tuple" in why, (heap, line, why)
+                assert "tuple" in why or "Starred" in why, (heap, line, why)
     print(f"shapes of tuples passed: {len(REFUSED)} refused")
 
 
