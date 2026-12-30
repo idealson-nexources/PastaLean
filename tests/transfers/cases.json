@@ -107,6 +107,26 @@
     "d = [-3, 8, 2]; heaviest(d)",
     "d = []; heaviest(d)"
    ]
+  },
+  {
+   "file": "parking.py",
+   "for": "split: a call that writes",
+   "calls": [
+    "l = [1]; q = [7, 8]; f = {'a': 3}; arrive(l, q, f, 'a')",
+    "l = [1, 2]; f = {'a': 3}; arrive(l, l, f, 'a')",
+    "l = []; q = [5]; f = {}; arrive(l, q, f, 'b')",
+    "l = [4]; q = []; f = {'a': 1}; arrive(l, q, f, 'a')"
+   ]
+  },
+  {
+   "file": "kitchen.py",
+   "for": "split: a call that writes",
+   "calls": [
+    "o = []; w = [9]; s = {'x': 2}; serve(o, w, s, 'x')",
+    "o = [1]; s = {'x': 2}; serve(o, o, s, 'x')",
+    "o = [1]; w = []; s = {'x': 2}; serve(o, w, s, 'x')",
+    "o = [1]; w = [3]; s = {}; serve(o, w, s, 'y')"
+   ]
   }
  ]
 }

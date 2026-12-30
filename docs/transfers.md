@@ -13,3 +13,4 @@
 | `//`, `%` | `coins`, `shift_plan` | all taken by `blocks`, unchanged |
 | `for` with integers that change and writes: `range`, a list | `water_meter`, `smooth` | all taken by `blocks`, unchanged |
 | a file where several functions are called from outside | `locker`, `ferry` | all taken by `blocks`, unchanged |
+| split: a call of a function that appends, between parts left to the interpreter | `parking`, `kitchen` | chosen, the rule is not written |
