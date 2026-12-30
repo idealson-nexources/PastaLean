@@ -2,7 +2,8 @@
 
 `split(session, source, name)` finds in the function the calls that may run as translated Lean (*pure*), the
 operations on lists and dicts whose law is known (*state*) and those that may run other Python code
-(*interpreted*: the read of an attribute, `d[k]`, a method). A call that appends to its one list is translated
+(*interpreted*: the read of an attribute, `d[k]`, a method, any other call). An expression on integers of
+several operators is translated (*pure*). A call that appends to its one list is translated
 too (*writes*). It writes the program, on the operations of a
 `PastaLean.Split.Runtime` that the interpreter gives, and a certificate. Only a proposal: the backend reads the
 function again, computes the regions again, and proves what the program does (`PyVerify/Strict/SplitTask.lean`).
@@ -58,6 +59,7 @@ def propose(module, name):
     fn = function(module, name)
     names = signature(fn)
     arity, callees, ops, calls, lines, temps = len(names), {}, [], [], [], 0
+    frees = {}  # the names called that the interpreter calls, and why
 
     def emit(depth, line):
         lines.append("  " * depth + line)
@@ -74,6 +76,35 @@ def propose(module, name):
         temps += 1
         emit(depth, f"let t{temps} ← {line}")
         return f"t{temps}"
+
+    def translated(f):
+        """May the call of `f` be a region? If not, the interpreter calls what the name gives."""
+        if f in frees:
+            return False
+        try:
+            callee(f)
+        except Outside as why:
+            frees[f] = str(why)
+        return f not in frees
+
+    def operators(node):
+        return isinstance(node, ast.BinOp) and type(node.op) in OPS and 1 + operators(node.left) + operators(node.right)
+
+    def arith(node, depth, parts):
+        """The text for the certificate, the tree, and the code; `parts` gets the texts and the programs of the parts."""
+        if operators(node):
+            a, b = arith(node.left, depth, parts), arith(node.right, depth, parts)
+            sign = SIGNS[type(node.op)]
+            return f"({a[0]} {sign} {b[0]})", f"(.bin .{OPS[type(node.op)]} {a[1]} {b[1]})", f"({a[2]} {sign} {b[2]})"
+        start = len(lines)
+        text, term = expr(node, depth + 2)
+        if term.startswith("(rt.int"):
+            n = f"({text})" if text.startswith("-") else text
+            return text, f"(.lit {n})", n
+        body = [*lines[start:], "  " * (depth + 2) + f"pure {term}"]
+        del lines[start:]
+        parts.append((text, "\n".join(["  " * (depth + 1) + "do", *body])))
+        return text, f"(.leaf {len(parts) - 1})", f"n {len(parts) - 1}"
 
     def callee(f):
         if f not in callees:
@@ -127,6 +158,14 @@ def propose(module, name):
                 args = [expr(a, depth) for a in args]
                 text += f"({', '.join(a for a, _ in args)})"
                 return text, op("interpreted", text, depth, f"rt.call {found} [{', '.join(t for _, t in args)}]")
+            case ast.BinOp() if operators(node) > 1 and any(
+                    not isinstance(n, (ast.BinOp, ast.UnaryOp, ast.Constant, ast.operator, ast.unaryop)) for n in ast.walk(node)):
+                parts = []
+                text, tree, code = arith(node, depth, parts)
+                calls.append((None, [text, *(t for t, _ in parts)]))
+                region = f"expression {sum(f is None for f, _ in calls)}"
+                body = ",\n".join(p for _, p in parts)
+                return text, op("pure", text, depth, f"rt.arith {json.dumps(region)} {tree} (fun n => {code}) [] [\n{body}]")
             case ast.BinOp(a, o, b) if type(o) in OPS:
                 a, b = expr(a, depth), expr(b, depth)
                 text = f"({a[0]} {SIGNS[type(o)]} {b[0]})"
@@ -139,6 +178,11 @@ def propose(module, name):
                 f = op("state", "len", depth, 'rt.load "len"')  # before the argument, as Python does
                 text, term = expr(x, depth)
                 return f"len({text})", op("state", f"len({text})", depth, f"rt.call {f} [{term}]")
+            case ast.Call(ast.Name(f), args, []) if f not in names and not translated(f):
+                found = op("state", f, depth, f"rt.load {json.dumps(f)}")
+                args = [expr(a, depth) for a in args]
+                text = f"{f}({', '.join(a for a, _ in args)})"
+                return text, op("interpreted", text, depth, f"rt.call {found} [{', '.join(t for _, t in args)}]")
             case ast.Call(ast.Name(f), args, []) if f not in names:
                 c = callee(f)
                 found = op("state", f, depth, f"rt.load {json.dumps(f)}")
@@ -203,7 +247,7 @@ def propose(module, name):
                     return said, True
                 case ast.Assign([ast.Name(x)], e) | ast.AnnAssign(ast.Name(x), _, e, 1) if e is not None:
                     text, term = expr(e, depth)
-                    if x == fn.name or x in FIXED or x in callees:
+                    if x == fn.name or x in FIXED or x in callees or x in frees:
                         raise Outside(f"name-capture: {x}")
                     new = x not in names
                     if new:
@@ -250,9 +294,14 @@ def propose(module, name):
     if not returned:
         emit(2, "return rt.unit")
     if not calls:
-        raise Outside("no pure region")
+        raise Outside(next(iter(frees.values()), "no pure region"))
+    if name in callees or name in frees:
+        raise Outside("recursion")
     checks = [["quiet"]]
     for f, args in calls:
+        if f is None:
+            checks += [["exact-int", a] for a in args[1:]]
+            continue
         c = callees[f]
         checks += [["quiet"], ["kept", f], ["still", *c["uses"]]]
         checks += [["exact-int" if k == "exact-int" else "list-of-exact-ints", a] for k, a in zip(c["kinds"], args)]
@@ -261,8 +310,9 @@ def propose(module, name):
         mode="split", function=name, body=said,
         callees=[dict(name=f, uses=c["uses"], facts=c["certificate"]["facts"], body=c["certificate"]["body"])
                  for f, c in callees.items()],
-        regions=[[k, texts] for k, texts in ops], checks=checks, assumes=["faithful-interpreter", "runtime-laws"],
-        cost=dict(copies=[a for f, args in calls for k, a in zip(callees[f]["kinds"], args) if k == "live-int-list"],
+        regions=[[k, texts] for k, texts in ops],
+        expressions=[args[0] for f, args in calls if f is None], checks=checks, assumes=["faithful-interpreter", "runtime-laws"],
+        cost=dict(copies=[a for f, args in calls if f for k, a in zip(callees[f]["kinds"], args) if k == "live-int-list"],
                   loops=loops, handed=sum(len(texts) for k, texts in ops if k == "interpreted")))
     vs = [f"v{i}" for i in range(arity)]
     program = "\n".join([

@@ -19,6 +19,10 @@ inductive Op | add | sub | mul
 inductive Rel | lt | le | gt | ge | eq | ne
   deriving Repr, DecidableEq, Inhabited
 
+/-- An expression on integers. `leaf i` is its part `i`, in the order in which Python evaluates them. -/
+inductive Calc | leaf (i : Nat) | lit (n : Int) | bin (o : Op) (a b : Calc)
+  deriving Repr, DecidableEq, Inhabited
+
 /-- What a pure region takes from the interpreter. -/
 inductive Given | int (n : Int) | ints (xs : Array Int)
   deriving Inhabited
@@ -70,6 +74,9 @@ structure Runtime (m : Type → Type) (V : Type) where
   bin : Op → V → V → m V
   /-- The truth of `a < b`. -/
   rel : Rel → V → V → m Bool
+  /-- The region of this name, that replaces no call, has run, or was left to the interpreter. Does nothing: it is for who
+  watches. -/
+  note : String → Bool → m Unit
 
 section
 variable {m : Type → Type} [Monad m] {V : Type}
@@ -131,6 +138,27 @@ def Runtime.writes (rt : Runtime m V) (f : V) (name : String) (uses : List Strin
       else rt.call f args
     else rt.call f args
   else rt.call f args
+
+/-- The expression by the operations of the interpreter. -/
+def Calc.plain (rt : Runtime m V) (leaves : List (m V)) : Calc → m V
+  | .leaf i => leaves[i]?.getD (pure rt.unit)
+  | .lit n => pure (rt.int n)
+  | .bin o a b => do rt.bin o (← a.plain rt leaves) (← b.plain rt leaves)
+
+/-- A region that is an expression: `code` of its parts, evaluated in their order. `done` are those that are there. At the
+first that is not an exact integer the interpreter goes on, from that very place: what is before it was only arithmetic
+on exact integers, so to do it now is to have done it then. -/
+def Runtime.arith (rt : Runtime m V) (name : String) (t : Calc) (code : (Nat → Int) → Int) (done : List Int) : List (m V) → m V
+  | [] => do
+    rt.note name true
+    return rt.int (code fun i => done[i]?.getD 0)
+  | leaf :: rest => do
+    let v ← leaf
+    match ← rt.given v with
+    | some (.int n) => rt.arith name t code (done ++ [n]) rest
+    | _ => do
+      rt.note name false
+      t.plain rt (done.map (fun n => pure (rt.int n)) ++ pure v :: rest)
 end
 
 end PastaLean.Split

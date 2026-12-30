@@ -129,12 +129,19 @@ SPLIT = {
     n = logged(xs, len(d["b"]))
     return first + n, logged(d["b"], weighted(xs))
 ''',
+    # expressions on integers: the property and a region stand between their parts
+    "sums": '''def sums(xs, d, gate):
+    n = len(xs) * 100 + len(gate.value) * -10 - len(xs)
+    d["a"].append(n)
+    return 3 - weighted(xs) * (n + len(d["b"])), n * n - 1
+''',
 }
 REGIONS = {"mixed": "state pure state interpreted state", "twice": "state pure interpreted state pure state",
            "arms": "state pure state interpreted state pure state",
            "early": "state interpreted pure state pure",
            "ledger": "state pure writes interpreted state writes state pure writes",
-           "held": "interpreted state pure state pure state interpreted state"}
+           "held": "interpreted state pure state pure state interpreted pure state pure",
+           "sums": "state interpreted state pure state pure state pure"}
 REGION = 'rt.region t1 "weighted" ["len"] [.ints] (fun gs => weighted_array (PastaLean.Split.intsAt gs 0)) [v0]'
 READ = '    let t4 ← rt.attr v2 "value"\n'
 APPEND = '    rt.append t3 v3\n'
@@ -201,6 +208,38 @@ FORGED_LEDGER = {
     "regions": lambda c: next(x for x in c["regions"] if x[0] == "writes").__setitem__(0, "pure"),
     "callees": lambda c: c["callees"][0]["facts"].pop(),
 }
+SIZE = '''
+      do
+        -- state
+        let t1 ← rt.load "len"
+        let t2 ← rt.call t1 [v0]
+        pure t2,'''
+VALUE = '''
+      do
+        let t3 ← rt.load "len"
+        -- interpreted
+        let t4 ← rt.attr v2 "value"
+        -- state
+        let t5 ← rt.call t3 [t4]
+        pure t5,'''
+#: The same for `sums`.
+ALTERED_SUMS = {
+    "another number": [("n 0 * 100", "n 0 * 101")],
+    "another operation": [("n 2)", "n 1)")],
+    "another expression for the interpreter": [("(.leaf 0) (.lit 100)", "(.leaf 0) (.lit 101)")],
+    "the parts in another order": [("(.leaf 0)", "(.leaf 9)"), ("(.leaf 1)", "(.leaf 0)"), ("(.leaf 9)", "(.leaf 1)")],
+    "the property read before the first part, and each number at its place": [
+        (SIZE + VALUE, VALUE + SIZE), ("(.leaf 0)", "(.leaf 9)"), ("(.leaf 1)", "(.leaf 0)"), ("(.leaf 9)", "(.leaf 1)"),
+        ("n 0", "n 9"), ("n 1", "n 0"), ("n 9", "n 1")],
+    "a region with the name of another": [('"expression 1"', '"expression 2"')],
+    "a part that is there before it is evaluated": [("[] [\n", "[7] [\n")],
+    "a part evaluated before the expression": [("[\n      do\n", "[\n      do\n        let _ ← rt.attr v2 \"value\"\n")],
+}
+FORGED_SUMS = {
+    "regions": lambda c: next(x for x in c["regions"] if x[0] == "pure").__setitem__(0, "state"),
+    "checks": lambda c: c["checks"].pop(1),
+    "expressions": lambda c: c["expressions"].pop(),
+}
 CALL = "def f(xs, d, gate):\n    n = {}(xs)\n    return gate.value\n"
 #: The module before the function, the function, and a part of the reason.
 REFUSED = [
@@ -217,7 +256,7 @@ REFUSED = [
     ("def g(xs: list[int]) -> int:\n    print(1)\n    return 1\n", CALL.format("g"), "g is not a pure region"),
     ("def g(n: int) -> int:\n    while n > 0:\n        n += 1\n    return n\n", CALL.format("g"), "not proved to be the one"),
     # it may be another one
-    ("weighted = 1\n", CALL.format("weighted"), "bound by the module"),
+    ("weighted = 1\n", CALL.format("weighted"), "no pure region"),  # the interpreter calls what the name gives
     ("from os import *\n", CALL.format("weighted"), "bound by the module"),
     ("def weighted(xs: list[int]) -> int:\n    return 1\n", CALL.format("weighted"), "not one function"),
     ("@print\ndef g(xs: list[int]) -> int:\n    return 1\n", CALL.format("g"), "signature"),
@@ -238,6 +277,13 @@ REFUSED = [
     ("", "async def f(xs, d, gate):\n    return weighted(xs)\n", "not one function"),
     ("", "def f(xs, d, gate):\n    if xs is d:\n        n = weighted(xs)\n    return n\n", "unbound-name"),
     ("", "def f(xs, d, gate):\n    return gate.value\n", "no pure region"),
+    # one operation is no region; nor are numbers alone, nor another operator
+    ("", "def f(xs, d, gate):\n    return gate.value + 1\n", "no pure region"),
+    ("", "def f(xs, d, gate):\n    gate.value\n    return 1 + 2 + 3\n", "no pure region"),
+    ("", "def f(xs, d, gate):\n    return gate.value // 2 + 1 + len(xs)\n", "BinOp"),
+    # the name of a call that the interpreter makes is no local, and not the function itself
+    ("", "def f(xs, d, gate):\n    n = other(xs) * 2 + 1\n    other = 1\n    return n\n", "name-capture"),
+    ("", "def f(xs, d, gate):\n    return f(xs, d, gate) * 2 + 1\n", "recursion"),
 ]
 #: What the property does besides, in Python and for `HOST`.
 MORE = dict(nothing="pass", append="d.get('a').append(8)", extend="xs.append(5)", text="xs.append('x')",
@@ -440,7 +486,7 @@ def runs(name, code):
     expected, lines = [], []
     for xs, shared, fail, more, watch in itertools.product(LISTS, (True, False), (False, True), [*MORE, "traced"],
                                                            WATCH):
-        if name == "twice" and more.startswith("end"):
+        if name in ("twice", "sums") and more.startswith("end"):
             continue  # no local receives this object: `HOST` is not told of its end
         expected.append(cpython(name, xs, shared, fail, more, watch))
         lines.append(f"  Demo.out PastaLean.User.Root.{name} [{', '.join(map(value, xs))}] {str(shared).lower()} "
@@ -562,7 +608,7 @@ def random_program(r, name):
     held = ["a", "b", "c"]
 
     def exp(depth):
-        k = r.randrange(12) if depth else 0
+        k = r.randrange(13) if depth else 0
         if k < 2:
             return r.choice(held)
         if k == 2:
@@ -580,6 +626,8 @@ def random_program(r, name):
             return f"{exp(depth - 1)}.{r.choice('xyz')}({', '.join(exp(depth - 1) for _ in range(r.randrange(3)))})"
         if k == 11:
             return f"logged({exp(depth - 1)}, {r.choice([exp(depth - 1), '3'])})"
+        if k == 12:
+            return f"other({', '.join(exp(depth - 1) for _ in range(r.randrange(3)))})"
         return f"({exp(depth - 1)} {r.choice('+-*')} {r.choice([exp(depth - 1), '2'])})"
 
     def body(depth, pad):
@@ -665,7 +713,7 @@ def main():
             assert set(info["proved"]["axioms"]) <= {"propext", "Classical.choice", "Quot.sound"}
             assert "compiled Lean" in info["remark"]
             count += runs(name, code)
-            altered = {"mixed": ALTERED, "early": ALTERED_EARLY, "ledger": ALTERED_LEDGER}.get(name, {})
+            altered = {"mixed": ALTERED, "early": ALTERED_EARLY, "ledger": ALTERED_LEDGER, "sums": ALTERED_SUMS}.get(name, {})
             module = ast.parse(MODULE + source)
             kept = {n.name for n in module.body if isinstance(n, ast.FunctionDef)}
             ir = s.to_json_ir(outline(module, kept)) if altered else None  # as `split` gives it to the backend
@@ -676,7 +724,7 @@ def main():
                     wrong = wrong.replace(old, new) if what == "i for i + 1" else wrong.replace(old, new, 1)
                 verdict = s.certify(ir, info["certificate"], wrong)
                 assert verdict["result"] and not verdict["accepted"] and verdict["stage"] == "emitted", (what, verdict)
-            for what, change in {"mixed": FORGED, "ledger": FORGED_LEDGER}.get(name, {}).items():
+            for what, change in {"mixed": FORGED, "ledger": FORGED_LEDGER, "sums": FORGED_SUMS}.get(name, {}).items():
                 forged = copy.deepcopy(info["certificate"])
                 change(forged)
                 verdict = s.certify(ir, forged, code)
@@ -692,8 +740,8 @@ def main():
             info, code = split(s, (MODULE + before + source).encode(), "f")
             assert code is None and part in str(info.get("detail")) + str(info.get("error")), (source, info)
     print(f"{len(SPLIT)} programs split and proved, {count} runs as CPython; {orders} operations of programs made at "
-          f"random in the same order; {len(ALTERED) + len(ALTERED_EARLY) + len(ALTERED_LEDGER)} altered programs, "
-          f"{len(FORGED) + len(FORGED_LEDGER)} forged certificates and {len(REFUSED)} programs refused")
+          f"random in the same order; {sum(map(len, (ALTERED, ALTERED_EARLY, ALTERED_LEDGER, ALTERED_SUMS)))} altered programs, "
+          f"{len(FORGED) + len(FORGED_LEDGER) + len(FORGED_SUMS)} forged certificates and {len(REFUSED)} programs refused")
 
 
 if __name__ == "__main__":

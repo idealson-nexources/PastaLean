@@ -21,6 +21,7 @@ open Lean Meta Elab PastaLean.Split
 
 deriving instance Lean.ToExpr for PastaLean.Split.Op
 deriving instance Lean.ToExpr for PastaLean.Split.Rel
+deriving instance Lean.ToExpr for Calc
 deriving instance Lean.ToExpr for Kind
 deriving instance Lean.ToExpr for Atom
 deriving instance Lean.ToExpr for Exp, Args
@@ -57,6 +58,10 @@ def findFunction (ir : Json) (name : String) : Read Json := do
 structure State where
   names : Array String
   callees : Array Callee := #[]
+  /-- The names called that are left to the interpreter. -/
+  frees : Array String := #[]
+  /-- How many regions are expressions. -/
+  expressions : Nat := 0
 
 abbrev Reading := StateT State Read
 
@@ -83,6 +88,26 @@ def readAtom (j : Json) : Reading Atom := do
     | none => throw s!"unbound name {text j "id"}"
   | k => throw s!"{k} where a name or a constant is expected"
 
+def intOp? (j : Json) : Option PastaLean.Split.Op :=
+  if kind j != "BinOp" then none else
+  match text j "op" with | "add" => some .add | "sub" => some .sub | "mul" => some .mul | _ => none
+
+/-- How many operators the expression has at its top. -/
+partial def operators (j : Json) : Nat :=
+  if (intOp? j).isSome then operators (field j "left") + operators (field j "right") + 1 else 0
+
+mutual
+/-- An expression of several operators, and its parts after those of `parts`. -/
+partial def readArith (ir : Json) (j : Json) (parts : Array Exp) : Reading (Calc × Array Exp) := do
+  match intOp? j with
+  | some o =>
+    let (a, parts) ← readArith ir (field j "left") parts
+    let (b, parts) ← readArith ir (field j "right") parts
+    return (.bin o a b, parts)
+  | none => match ← readExp ir j with
+    | .atom (.lit n) => return (.lit n, parts)
+    | e => return (.leaf parts.size, parts.push e)
+
 partial def readExp (ir : Json) (j : Json) : Reading Exp := do
   match kind j with
   | "Constant" | "UnaryOp" | "Name" => return .atom (← readAtom j)
@@ -92,6 +117,11 @@ partial def readExp (ir : Json) (j : Json) : Reading Exp := do
     | "Constant", .str k => return .item (← readExp ir (field j "value")) k
     | _, _ => return .get (← readExp ir (field j "value")) (← readExp ir (field j "slice"))
   | "BinOp" =>
+    if operators j > 1 then
+      let (t, parts) ← readArith ir j #[]
+      unless parts.isEmpty do
+        modify fun s => { s with expressions := s.expressions + 1 }
+        return .arith s!"expression {(← get).expressions}" t (parts.toList.foldr .cons .nil)
     let o ← match text j "op" with
       | "add" => pure PastaLean.Split.Op.add | "sub" => pure .sub | "mul" => pure .mul | o => throw s!"operator {o}"
     return .bin o (← readExp ir (field j "left")) (← readExp ir (field j "right"))
@@ -108,16 +138,19 @@ partial def readExp (ir : Json) (j : Json) : Reading Exp := do
     let s ← get
     if s.names.contains f then throw s!"call of the local {f}"
     if f == "len" then return .len (← readExp ir (← plainCall j))
-    let k ← match s.callees.findIdx? (·.name == f) with
-      | some k => pure k
-      | none => do
-        let c ← readCallee ir f
+    let k ← match s.callees.findIdx? (·.name == f), readCallee ir f with
+      | some k, _ => pure k
+      | none, .ok c => do
         modify fun s => { s with callees := s.callees.push c }
         pure s.callees.size
+      | none, .error _ => do
+        modify fun s => { s with frees := s.frees.push f }
+        return .free f ((← (items j "args").toList.mapM (readExp ir)).foldr .cons .nil)
     let args ← (items j "args").toList.mapM (readExp ir)
     unless args.length == (← get).callees[k]!.kinds.length do throw "number of arguments"
     return .call k (args.foldr .cons .nil)
   | k => throw s!"expression {k}"
+end
 
 partial def readTest (ir : Json) (j : Json) : Reading Test := do
   unless kind j == "Compare" do throw s!"condition {kind j}"
@@ -148,7 +181,7 @@ partial def readBlock (ir : Json) (f : String) : List Json → Reading Block
       unless kind t == "Name" do throw s!"assignment to {kind t}"
       let n := text t "id"
       let s ← get
-      if n == f || fixedNames.contains n || s.callees.any (·.name == n) then throw s!"name-capture: {n}"
+      if n == f || fixedNames.contains n || s.callees.any (·.name == n) || s.frees.contains n then throw s!"name-capture: {n}"
       let x ← match s.names.idxOf? n with
         | some x => pure x
         | none => do set { s with names := s.names.push n }; pure s.names.size
@@ -169,7 +202,7 @@ partial def readBlock (ir : Json) (f : String) : List Json → Reading Block
 def readSplit (ir : Json) (name : String) : Read Prog := do
   let h ← readFunction (← findFunction ir name)
   let (body, s) ← (readBlock ir name h.body).run { names := h.names }
-  if s.callees.any (·.name == name) then throw "recursion"
+  if s.callees.any (·.name == name) || s.frees.contains name then throw "recursion"
   return ⟨h.names.size, s.callees.toList, body⟩
 
 /-! ## What the certificate says -/
@@ -177,7 +210,7 @@ def readSplit (ir : Json) (name : String) : Read Prog := do
 def Atom.bound (k : List Nat) : Atom → Bool | .var x => k.contains x | .lit _ => true
 mutual
 def Exp.bound (k : List Nat) : Exp → Bool
-  | .atom a => a.bound k | .call _ as => as.bound k | .attr e _ | .item e _ | .len e => e.bound k
+  | .atom a => a.bound k | .call _ as | .free _ as | .arith _ _ as => as.bound k | .attr e _ | .item e _ | .len e => e.bound k
   | .meth e _ as => e.bound k && as.bound k
   | .bin _ a b | .same a b | .get a b => a.bound k && b.bound k
 def Args.bound (k : List Nat) : Args → Bool | .nil => true | .cons a rest => a.bound k && rest.bound k
@@ -204,10 +237,16 @@ def Atom.text : Atom → String | .var x => s!"v{x}" | .lit n => toString n
 def relText : PastaLean.Split.Rel → String
   | .lt => "<" | .le => "<=" | .gt => ">" | .ge => ">=" | .eq => "==" | .ne => "!="
 
+def _root_.PastaLean.Split.Calc.text (parts : List String) : Calc → String
+  | .leaf i => parts[i]?.getD "?" | .lit n => toString n
+  | .bin o a b => s!"({a.text parts} {match o with | .add => "+" | .sub => "-" | .mul => "*"} {b.text parts})"
+
 mutual
 def Exp.text (cs : List Callee) : Exp → String
   | .atom a => a.text
   | .call f as => s!"{(cs[f]?.map (·.name)).getD "?"}({", ".intercalate (as.texts cs)})"
+  | .free f as => s!"{f}({", ".intercalate (as.texts cs)})"
+  | .arith _ t as => Calc.text (as.texts cs) t
   | .attr e n => s!"{e.text cs}.{n}"
   | .item e k => s!"{e.text cs}[{(Json.str k).compress}]"
   | .len e => s!"len({e.text cs})"
@@ -241,6 +280,8 @@ def Exp.ops (cs : List Callee) : Exp → List (Region × String)
   | .atom _ => []
   | .call f as => (.state, (cs[f]?.map (·.name)).getD "?") :: as.ops cs ++
     [(if cs[f]?.any (·.writer) then .writes else .pure, (Exp.call f as).text cs)]
+  | .free f as => (.state, f) :: as.ops cs ++ [(.interpreted, (Exp.free f as).text cs)]
+  | .arith n t as => as.ops cs ++ [(.pure, (Exp.arith n t as).text cs)]
   | .attr a n => a.ops cs ++ [(.interpreted, (Exp.attr a n).text cs)]
   | .item a k => a.ops cs ++ [(.state, (Exp.item a k).text cs)]
   | .len a => (.state, "len") :: a.ops cs ++ [(.state, (Exp.len a).text cs)]
@@ -273,17 +314,18 @@ def group : List (Region × String) → List (Region × List String)
     | [] => [(r, [t])]
 
 mutual
-/-- The calls of pure functions, with the texts of their arguments. -/
-def Exp.calls (cs : List Callee) : Exp → List (Nat × List String)
-  | .atom _ => [] | .call f as => as.calls cs ++ [(f, as.texts cs)] | .attr e _ | .item e _ | .len e => e.calls cs
+/-- The regions, with the texts of what they are given: `none` for one that is an expression. -/
+def Exp.calls (cs : List Callee) : Exp → List (Option Nat × List String)
+  | .atom _ => [] | .call f as => as.calls cs ++ [(some f, as.texts cs)] | .free _ as => as.calls cs
+  | .arith _ t as => as.calls cs ++ [(none, t.text (as.texts cs) :: as.texts cs)] | .attr e _ | .item e _ | .len e => e.calls cs
   | .meth e _ as => e.calls cs ++ as.calls cs
   | .bin _ a b | .same a b | .get a b => a.calls cs ++ b.calls cs
-def Args.calls (cs : List Callee) : Args → List (Nat × List String)
+def Args.calls (cs : List Callee) : Args → List (Option Nat × List String)
   | .nil => [] | .cons a rest => a.calls cs ++ rest.calls cs
 end
-def Test.calls (cs : List Callee) : Test → List (Nat × List String)
+def Test.calls (cs : List Callee) : Test → List (Option Nat × List String)
   | .rel _ a b | .same a b => a.calls cs ++ b.calls cs | .not t => t.calls cs
-def Block.calls (cs : List Callee) : Block → List (Nat × List String)
+def Block.calls (cs : List Callee) : Block → List (Option Nat × List String)
   | .done => [] | .ret e => e.calls cs | .pair a b => a.calls cs ++ b.calls cs
   | .set _ e rest | .act e rest | .append e _ rest => e.calls cs ++ rest.calls cs
   | .ite c yes no rest => c.calls cs ++ yes.calls cs ++ no.calls cs ++ rest.calls cs
@@ -292,15 +334,15 @@ private def strs (l : List String) : Json := .arr (l.map Json.str).toArray
 
 /-- Looked at when the program runs: at the entry (`quiet`), then where each pure region begins. -/
 def Prog.checks (p : Prog) : List Json :=
-  strs ["quiet"] :: (p.body.calls p.callees).flatMap fun (f, as) => match p.callees[f]? with
-    | none => []
+  strs ["quiet"] :: (p.body.calls p.callees).flatMap fun (f, as) => match f.bind (p.callees[·]?) with
+    | none => as.tail.map fun a => strs ["exact-int", a]
     | some c => strs ["quiet"] :: strs ["kept", c.name] :: strs ("still" :: c.uses) ::
       (c.kinds.zip as).map fun (k, a) => strs [if k = .int then "exact-int" else "list-of-exact-ints", a]
 
 /-- What the split costs, in what can be counted without a run: the lists read whole before a pure region, the pure
 functions with a loop, and the operations given to the interpreter. -/
 def Prog.cost (p : Prog) : Json := .mkObj [
-  ("copies", strs ((p.body.calls p.callees).flatMap fun (f, as) => match p.callees[f]? with
+  ("copies", strs ((p.body.calls p.callees).flatMap fun (f, as) => match f.bind (p.callees[·]?) with
     | none => [] | some c => (c.kinds.zip as).filterMap fun (k, a) => if k = .ints then some a else none)),
   ("loops", strs ((p.callees.filter (·.fn.body.loops false)).map (·.name))),
   ("handed", ((p.body.ops p.callees).filter (·.1 = .interpreted)).length)]
@@ -311,6 +353,7 @@ def Prog.certificate (p : Prog) (name : String) : List (String × Json) := [
   ("callees", .arr (p.callees.map fun c => .mkObj [("name", c.name), ("uses", strs c.uses),
     ("facts", .arr (c.fn.needs.map Fact.toJson).toArray), ("body", c.fn.body.text)]).toArray),
   ("regions", .arr ((group (p.body.ops p.callees)).map fun (r, ts) => .arr #[r.text, strs ts]).toArray),
+  ("expressions", strs ((p.body.calls p.callees).filterMap fun (f, as) => if f.isNone then as.head? else none)),
   ("checks", .arr p.checks.toArray),
   ("assumes", strs ["faithful-interpreter", "runtime-laws"]),
   ("cost", p.cost)]

@@ -43,8 +43,9 @@ monad and on the objects of the interpreter. PastaLean has no implementation of 
 |---|---|---|
 | pure | the call of a function defined once at the top of the module, annotated with `int` and `list[int]`, that the rules for lists admit in value mode ([strict-rules.md](strict-rules.md)) and that makes no list | the emitted definition, on an `Array Int` |
 | writes | the call of such a function that appends to its one list (below) | the emitted definition, on a heap that holds this list alone; then `append` of `Runtime` |
+| expression | `+ - *` on integers, two operations or more, whose parts are any expressions below (after) | the emitted expression, on `Int` |
 | state | the read of a global name, `d["k"]`, `len`, `.append`, `is`, `+ - *`, comparisons, `if` | the operations of `Runtime` |
-| interpreted | the read of an attribute, `d[k]` for any `k` but a constant text, a method called with arguments by position | the interpreter |
+| interpreted | the read of an attribute, `d[k]` for any `k` but a constant text, a method, or a function or class that is not translated, called with arguments by position | the interpreter |
 
 A state operation on an object of another kind, or on a key that is not there, is the interpreter's too: the region
 says what is expected, not what is assumed.
@@ -76,6 +77,32 @@ the questions and the last `append`, so nothing can be seen half done.
 The function has exactly one list among its parameters, so that no two of them can be the same list; the caller may
 share its lists as it likes. It is straight code: branches, integer locals, `append`, `len`; no loop, no index, no list
 made, and each path returns an integer. So it raises nothing. The whole list is copied for each call.
+
+## A region that is an expression
+
+```python
+def settle(seats, price, rebate, log):
+    ticket = Ticket(seats, price).cheaper(rebate)      # the class is left to the interpreter
+    due = ticket.seats * ticket.price - rebate
+```
+
+gives, for `due`,
+
+```lean
+rt.arith "expression 1" (.bin .sub (.bin .mul (.leaf 0) (.leaf 1)) (.leaf 2)) (fun n => ((n 0 * n 1) - n 2)) []
+  [do …; rt.attr v4 "seats", do …; rt.attr v4 "price", pure v2]
+```
+
+The parts are evaluated once each, from left to right, as in Python: reading `ticket.seats` may run code that changes
+`ticket.price`. Each is looked at when it is there. When all are exact integers, the function in Lean gives the result.
+At the first that is not (a `bool`, a `float`, an object with `__mul__`), the interpreter goes on from that very place:
+the numbers before it are kept, nothing is evaluated again, and the operations are those of `Runtime.bin`, in the order
+of Python.
+
+This is a small region: two operations on integers. It costs more than it saves, and the certificate says so. The
+expression of one operation is a state operation, not a region. `certificate["expressions"]` lists the regions by their
+text, `expression 1` first; `Runtime.note` tells whoever watches which one ran, and which one was left. It does nothing:
+in the model it is `pure ()`, so the proof does not speak of it.
 
 ## The order
 
@@ -118,6 +145,9 @@ region after an interpreted one.
 - `region_sound`: a pure region gives the value of the call and leaves the cells as they were.
 - `writes_sound`: a region that writes gives the value of the call, and leaves the cells as the call does: `run_gives`
   says that what such a function returns and appends depends on the content of its list only, not on the heap.
+- `arith_sound`: a region that is an expression does what its operations do one by one, in the order of Python, for all
+  parts: the same value or exception, in the same world. Its induction (`arith_go`) is the case of a part that is no
+  integer: what goes on from there, with the numbers that are known, is the whole expression.
 - `split_sound`: for every host, all arguments and every world, the split function ends as the interpreter that runs the
   whole function does: the same value or the same exception, in the same world. So what was written before an exception
   is there, and nothing after it has run (`stops`).
@@ -162,7 +192,7 @@ The called function writes otherwise than above, makes a list, reads an attribut
 decorated, defined twice or bound again by the module; its name is a parameter or a local; the argument of `append` is
 more than a name or a constant; `d["k"] = v`, `del`, `+=`, a slice, a call with keywords, loops, also one over a list whose body holds a
 pure region, `try`, `yield`, `and`/`or`, a condition that is not one comparison; a name that a path leaves unbound; no
-pure call at all.
+pure region at all; a call of the function itself.
 
 A function of the module that is not called as a pure region is given to the backend by its name only: what the front
 end does not read there (`global`, `yield`) refuses that function, and no other.

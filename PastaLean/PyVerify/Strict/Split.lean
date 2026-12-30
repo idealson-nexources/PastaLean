@@ -34,6 +34,16 @@ def _root_.PastaLean.Split.Rel.holds : PastaLean.Split.Rel → Int → Int → B
   | .lt, a, b => a < b | .le, a, b => a ≤ b | .gt, a, b => a > b | .ge, a, b => a ≥ b
   | .eq, a, b => a = b | .ne, a, b => a ≠ b
 
+/-- What the expression is, for its parts. -/
+def _root_.PastaLean.Split.Calc.eval (ns : Nat → Int) : Calc → Int
+  | .leaf i => ns i | .lit n => n | .bin o a b => o.eval (a.eval ns) (b.eval ns)
+
+/-- The parts are numbered from `lo`, each once, in the order in which they are evaluated: the number after the last. -/
+def _root_.PastaLean.Split.Calc.after (lo : Nat) : Calc → Option Nat
+  | .leaf i => if i = lo then some (lo + 1) else none
+  | .lit _ => some lo
+  | .bin _ a b => match a.after lo with | some k => b.after k | none => none
+
 /-! ## The function -/
 
 inductive Atom | var (x : Nat) | lit (n : Int)
@@ -44,6 +54,10 @@ mutual
 inductive Exp
   | atom (a : Atom) | call (f : Nat) (args : Args) | attr (e : Exp) (name : String)
   | item (e : Exp) (k : String) | len (e : Exp)
+  /-- The call of a function or a class of the module that is not translated, or of a builtin. -/
+  | free (name : String) (args : Args)
+  /-- An expression on integers, the name of the region, and its parts. -/
+  | arith (name : String) (t : Calc) (parts : Args)
   | get (e k : Exp) | meth (e : Exp) (name : String) (args : Args) | bin (o : PastaLean.Split.Op) (a b : Exp) | same (a b : Exp)
   deriving Repr, DecidableEq, Inhabited
 inductive Args | nil | cons (a : Exp) (rest : Args)
@@ -85,7 +99,8 @@ def Slots.set (s : Slots V) (x : Nat) (v : V) : Slots V := fun y => if y = x the
 def Atom.get (rt : Runtime m V) (s : Slots V) : Atom → V | .var x => s x | .lit n => rt.int n
 
 -- `names`: the pure functions; `callee`: what a call of one of them does, with the object that its name gave.
-variable (rt : Runtime m V) (names : List String) (callee : Nat → V → List V → m V)
+-- `calc`: what is done of an expression on integers.
+variable (rt : Runtime m V) (names : List String) (callee : Nat → V → List V → m V) (calc_ : String → Calc → List (m V) → m V)
 
 mutual
 /-- The name of a function is looked up before its arguments are evaluated, and what it gave then is called. -/
@@ -94,6 +109,10 @@ def Exp.run (s : Slots V) : Exp → m V
   | .call f args => do
     let g ← rt.load (names[f]?.getD "")
     callee f g (← args.run s)
+  | .free name args => do
+    let g ← rt.load name
+    rt.call g (← args.run s)
+  | .arith name t parts => calc_ name t (parts.each s)
   | .attr e name => do rt.attr (← e.run s) name
   | .item e k => do rt.item (← e.run s) k
   | .len e => do
@@ -110,35 +129,39 @@ def Args.run (s : Slots V) : Args → m (List V)
   | .cons a rest => do
     let v ← a.run s
     return v :: (← rest.run s)
+/-- Each part, not run yet. -/
+def Args.each (s : Slots V) : Args → List (m V)
+  | .nil => []
+  | .cons a rest => a.run s :: rest.each s
 end
 
 def Test.run (s : Slots V) : Test → m Bool
-  | .rel r a b => do rt.rel r (← a.run rt names callee s) (← b.run rt names callee s)
-  | .same a b => do rt.same (← a.run rt names callee s) (← b.run rt names callee s)
+  | .rel r a b => do rt.rel r (← a.run rt names callee calc_ s) (← b.run rt names callee calc_ s)
+  | .same a b => do rt.same (← a.run rt names callee calc_ s) (← b.run rt names callee calc_ s)
   | .not t => do return !(← t.run s)
 
 /-- `fr`: the frame, that holds the locals. -/
 def Block.run (fr : V) : Block → Slots V → (Slots V → m V) → m V
   | .done, s, next => next s
-  | .ret e, s, _ => e.run rt names callee s
-  | .pair a b, s, _ => do return rt.pair (← a.run rt names callee s) (← b.run rt names callee s)
+  | .ret e, s, _ => e.run rt names callee calc_ s
+  | .pair a b, s, _ => do return rt.pair (← a.run rt names callee calc_ s) (← b.run rt names callee calc_ s)
   | .set x e rest, s, next => do
-    let v ← e.run rt names callee s
+    let v ← e.run rt names callee calc_ s
     rt.put fr x v
     rest.run fr (s.set x v) next
   | .act e rest, s, next => do
-    let _ ← e.run rt names callee s
+    let _ ← e.run rt names callee calc_ s
     rest.run fr s next
   | .append e a rest, s, next => do
-    rt.append (← e.run rt names callee s) (a.get rt s)
+    rt.append (← e.run rt names callee calc_ s) (a.get rt s)
     rest.run fr s next
   | .ite c yes no rest, s, next => do
-    if ← c.run rt names callee s then yes.run fr s fun s => rest.run fr s next
+    if ← c.run rt names callee calc_ s then yes.run fr s fun s => rest.run fr s next
     else no.run fr s fun s => rest.run fr s next
 
 def Prog.run (p : Prog) (args : List V) : m V :=
   rt.frame args fun fr =>
-    p.body.run rt (p.callees.map (·.name)) callee fr (fun x => args[x]?.getD rt.unit) fun _ => pure rt.unit
+    p.body.run rt (p.callees.map (·.name)) callee calc_ fr (fun x => args[x]?.getD rt.unit) fun _ => pure rt.unit
 
 /-- The emitted term of a function of the module: one that writes nothing, or one that appends. -/
 inductive Code | pure (code : List Given → Int) | writes (code : List Given → Int × List Int)
@@ -149,7 +172,8 @@ def Prog.split (p : Prog) (codes : List Code) (args : List V) : m V := do
     p.run rt (fun k f args => match p.callees[k]?, codes[k]? with
       | some c, some (.pure code) => rt.region f c.name c.uses c.kinds code args
       | some c, some (.writes code) => rt.writes f c.name c.uses c.kinds code args
-      | _, _ => pure rt.unit) args
+      | _, _ => pure rt.unit)
+      (fun name t parts => if t.after 0 = some parts.length then rt.arith name t (fun ns => t.eval ns) [] parts else t.plain rt parts) args
   else rt.whole args
 end
 
@@ -261,6 +285,7 @@ def Host.runtime (h : Host X S) : Runtime (M X S) Value where
     | _, _ => return h.same a b (← get)
   bin o a b := match a, b with | .int m, .int n => return .int (o.eval m n) | _, _ => h.bin o a b
   rel r a b := match a, b with | .int m, .int n => return r.holds m n | _, _ => h.rel r a b
+  note _ _ := return ()
 
 def Value.arg : Value → Arg | .int n => .int n | .list r => .ints ⟨r⟩ | _ => .int 0
 
@@ -288,7 +313,7 @@ def Host.calls (h : Host X S) (c : Callee) (f : Value) (args : List Value) : M X
 def Prog.python (p : Prog) (h : Host X S) (args : List Value) : M X S Value :=
   p.run h.runtime (fun k f args => match p.callees[k]? with
     | some c => h.calls c f args
-    | none => pure .none) args
+    | none => pure .none) (fun _ t parts => t.plain h.runtime parts) args
 
 /-- The hypothesis on the interpreter: where nobody traces, it runs the function as `Prog.python` says. -/
 def Host.Faithful (h : Host X S) (p : Prog) : Prop :=
@@ -752,6 +777,122 @@ theorem writes_sound (h : Host X S) {c : Callee} (hc : c.writer = true) {code : 
     simp only [Host.ran, here]
     rfl
 
+/-! ### An expression on integers -/
+
+section
+variable (h : Host X S)
+
+/-- Parts that are known. -/
+def known (ns : List Int) : List (M X S Value) := ns.map fun n => pure (.int n)
+
+theorem _root_.PastaLean.Split.Calc.plain_known (t : Calc) {lo hi : Nat} (at_ : t.after lo = some hi) (ns : List Int) (rest : List (M X S Value))
+    (le : hi ≤ ns.length) :
+    lo ≤ hi ∧ t.plain h.runtime (known ns ++ rest) = pure (.int (t.eval fun i => ns[i]?.getD 0)) := by
+  induction t generalizing lo hi with
+  | leaf i =>
+    simp only [Calc.after] at at_
+    split at at_ <;> [skip; cases at_]
+    cases at_
+    have lt : i < ns.length := by omega
+    refine ⟨by omega, ?_⟩
+    simp [Calc.plain, Calc.eval, known, List.getElem?_append_left, lt]
+  | lit n => cases at_; exact ⟨Nat.le_refl _, rfl⟩
+  | bin o a b ia ib =>
+    simp only [Calc.after] at at_
+    split at at_ <;> [skip; cases at_]
+    next k ha =>
+    have hb := ib at_ le
+    have ha := ia ha (Nat.le_trans hb.1 le)
+    refine ⟨Nat.le_trans ha.1 hb.1, ?_⟩
+    simp only [Calc.plain, ha.2, hb.2, pure_bind]
+    rfl
+
+theorem _root_.PastaLean.Split.Calc.plain_same (t : Calc) {lo hi : Nat} (at_ : t.after lo = some hi) {ls ks : List (M X S Value)}
+    (same : ∀ i, lo ≤ i → ls[i]? = ks[i]?) : lo ≤ hi ∧ t.plain h.runtime ls = t.plain h.runtime ks := by
+  induction t generalizing lo hi with
+  | leaf i =>
+    simp only [Calc.after] at at_
+    split at at_ <;> [skip; cases at_]
+    next e => cases at_; exact ⟨by omega, by simp only [Calc.plain, same i (by omega)]⟩
+  | lit n => cases at_; exact ⟨Nat.le_refl _, rfl⟩
+  | bin o a b ia ib =>
+    simp only [Calc.after] at at_
+    split at at_ <;> [skip; cases at_]
+    next k ha =>
+    have ha := ia ha same
+    have hb := ib at_ fun i q => same i (Nat.le_trans ha.1 q)
+    exact ⟨Nat.le_trans ha.1 hb.1, by simp only [Calc.plain, ha.2, hb.2]⟩
+
+/-- The first part that is not known may be run before the expression: what stands before it is arithmetic on integers. -/
+theorem _root_.PastaLean.Split.Calc.plain_first (t : Calc) {lo hi : Nat} (at_ : t.after lo = some hi) (ns : List Int) (part : M X S Value)
+    (rest : List (M X S Value)) (le : lo ≤ ns.length) (lt : ns.length < hi) :
+    t.plain h.runtime (known ns ++ part :: rest) =
+      part >>= fun v => t.plain h.runtime (known ns ++ pure v :: rest) := by
+  have there (p : M X S Value) : (known ns ++ p :: rest)[ns.length]? = some p := by simp [known]
+  induction t generalizing lo hi with
+  | leaf i =>
+    simp only [Calc.after] at at_
+    split at at_ <;> [skip; cases at_]
+    cases at_
+    obtain rfl : i = ns.length := by omega
+    simp only [Calc.plain, there, Option.getD_some, bind_pure]
+  | lit n => cases at_; omega
+  | bin o a b ia ib =>
+    simp only [Calc.after] at at_
+    split at at_ <;> [skip; cases at_]
+    next k ha =>
+    simp only [Calc.plain]
+    by_cases q : ns.length < k
+    · rw [ia ha le q]
+      simp only [bind_assoc]
+      refine congrArg (Bind.bind _) (funext fun v => congrArg (Bind.bind _) (funext fun x => ?_))
+      have := (b.plain_same h at_ (ls := known ns ++ part :: rest) (ks := known ns ++ pure v :: rest) fun i hi => by
+        rw [List.getElem?_append_right (by simp [known]; omega), List.getElem?_append_right (by simp [known]; omega)]
+        obtain ⟨j, hj⟩ : ∃ j, i - (known (X := X) (S := S) ns).length = j + 1 := ⟨i - ns.length - 1, by simp [known]; omega⟩
+        simp only [hj, List.getElem?_cons_succ]).2
+      rw [this]
+    · have ka (p) := (a.plain_known h ha ns (p :: rest) (by omega)).2
+      simp only [ka, pure_bind]
+      rw [ib at_ (by omega) lt]
+      simp only [bind_assoc]
+
+theorem arith_go (name : String) (t : Calc) (rest : List (M X S Value)) (ns : List Int) (at_ : t.after 0 = some (ns.length + rest.length)) :
+    h.runtime.arith name t (fun ns => t.eval ns) ns rest = t.plain h.runtime (known ns ++ rest) := by
+  induction rest generalizing ns with
+  | nil =>
+    rw [(t.plain_known h at_ ns [] (by simp)).2]
+    rfl
+  | cons part rest ih =>
+    rw [t.plain_first h at_ ns part rest (Nat.zero_le _) (by simp)]
+    simp only [Runtime.arith]
+    refine congrArg (Bind.bind _) (funext fun v => ?_)
+    have other (B : M X S Value) (A : Int → M X S Value) (g : ∀ n, v ≠ .int n) :
+        (h.runtime.given v >>= fun g => match g with | some (.int n) => A n | _ => B) = B := by
+      cases v with
+      | int n => exact (g n rfl).elim
+      | list r =>
+        funext w
+        change EStateM.run (_ >>= _) w = _
+        obtain ⟨g', hg, sg⟩ := given_run h (.list r) w
+        rw [run_bind, hg]
+        rcases g' with _ | (n | xs)
+        · rfl
+        · cases sg _ rfl
+        · rfl
+      | _ => rfl
+    by_cases q : ∃ n, v = .int n
+    · obtain ⟨n, rfl⟩ := q
+      have := ih (ns ++ [n]) (by simpa [Nat.add_assoc, Nat.add_comm 1] using at_)
+      simp only [known, List.map_append, List.map_cons, List.map_nil, List.append_assoc, List.singleton_append] at this
+      exact this
+    · exact other _ _ fun n e => q ⟨n, e⟩
+
+/-- A region that is an expression gives what the operations of the interpreter give, one by one in Python's order. -/
+theorem arith_sound (name : String) (t : Calc) (parts : List (M X S Value)) (at_ : t.after 0 = some parts.length) :
+    h.runtime.arith name t (fun ns => t.eval ns) [] parts = t.plain h.runtime parts :=
+  arith_go h name t parts [] (by simpa using at_)
+end
+
 /-- What `split_sound` asks of each callee and its term. -/
 def Fits (c : Callee) : Code → Prop
   | .pure code => c.pure = true ∧ Right c.fn code
@@ -771,7 +912,12 @@ theorem split_sound (p : Prog) (h : Host X S) (faithful : h.Faithful p) (codes :
   · next q =>
     change _ = (h.whole args).run w
     rw [faithful args w q]
-    refine congrArg (fun c => EStateM.run (p.run h.runtime c args) w) 
+    have sums : (fun name t parts => if t.after 0 = some parts.length then h.runtime.arith name t (fun ns => t.eval ns) [] parts
+        else t.plain h.runtime parts) = fun _ t parts => t.plain h.runtime parts := by
+      funext name t parts
+      split <;> [exact arith_sound h name t parts (by assumption); rfl]
+    rw [sums]
+    refine congrArg (fun c => EStateM.run (p.run h.runtime c _ args) w)
       (funext fun k => funext fun f => funext fun args => ?_)
     rcases hk : p.callees[k]? with _ | c
     · rfl
@@ -794,31 +940,36 @@ theorem split_sound (p : Prog) (h : Host X S) (faithful : h.Faithful p) (codes :
 
 section
 variable (h : Host X S) (whole : List Value → M X S Value) (names : List String)
-  (callee : Nat → Value → List Value → M X S Value) (s : Slots Value)
+  (callee : Nat → Value → List Value → M X S Value) (calc_ : String → Calc → List (M X S Value) → M X S Value) (s : Slots Value)
 
 mutual
 theorem Exp.run_whole : (e : Exp) →
-    e.run ({ h with whole } : Host X S).runtime names callee s = e.run h.runtime names callee s
+    e.run ({ h with whole } : Host X S).runtime names callee calc_ s = e.run h.runtime names callee calc_ s
   | .atom _ => rfl
-  | .call _ args => by simp only [Exp.run, Args.run_whole args]; rfl
+  | .call _ args | .free _ args => by simp only [Exp.run, Args.run_whole args]; rfl
+  | .arith _ _ parts => by simp only [Exp.run, Args.each_whole parts]
   | .attr e _ | .item e _ | .len e => by simp only [Exp.run, Exp.run_whole e]; rfl
   | .meth e _ args => by simp only [Exp.run, Exp.run_whole e, Args.run_whole args]; rfl
   | .bin _ a b | .same a b | .get a b => by simp only [Exp.run, Exp.run_whole a, Exp.run_whole b]; rfl
 theorem Args.run_whole : (as : Args) →
-    as.run ({ h with whole } : Host X S).runtime names callee s = as.run h.runtime names callee s
+    as.run ({ h with whole } : Host X S).runtime names callee calc_ s = as.run h.runtime names callee calc_ s
   | .nil => rfl
   | .cons a rest => by simp only [Args.run, Exp.run_whole a, Args.run_whole rest]
+theorem Args.each_whole : (as : Args) →
+    as.each ({ h with whole } : Host X S).runtime names callee calc_ s = as.each h.runtime names callee calc_ s
+  | .nil => rfl
+  | .cons a rest => by simp only [Args.each, Exp.run_whole a, Args.each_whole rest]
 end
 
 theorem Test.run_whole (t : Test) :
-    t.run ({ h with whole } : Host X S).runtime names callee s = t.run h.runtime names callee s := by
+    t.run ({ h with whole } : Host X S).runtime names callee calc_ s = t.run h.runtime names callee calc_ s := by
   induction t <;> simp only [Test.run, Exp.run_whole, *] <;> rfl
 end
 
 theorem Block.run_whole (h : Host X S) (whole : List Value → M X S Value) (names : List String)
-    (callee : Nat → Value → List Value → M X S Value)
+    (callee : Nat → Value → List Value → M X S Value) (calc_ : String → Calc → List (M X S Value) → M X S Value)
     (fr : Value) (b : Block) (s : Slots Value) (next : Slots Value → M X S Value) :
-    b.run ({ h with whole } : Host X S).runtime names callee fr s next = b.run h.runtime names callee fr s next := by
+    b.run ({ h with whole } : Host X S).runtime names callee calc_ fr s next = b.run h.runtime names callee calc_ fr s next := by
   induction b generalizing s next <;> simp only [Block.run, Exp.run_whole, Test.run_whole, *] <;> rfl
 
 theorem calls_whole (h : Host X S) (whole : List Value → M X S Value) (c : Callee) (f : Value)
@@ -834,19 +985,25 @@ theorem calls_whole (h : Host X S) (whole : List Value → M X S Value) (c : Cal
   simp only [Host.calls, stills, givens]
   rfl
 
+theorem _root_.PastaLean.Split.Calc.plain_whole (h : Host X S) (whole : List Value → M X S Value) (t : Calc) (parts : List (M X S Value)) :
+    t.plain ({ h with whole } : Host X S).runtime parts = t.plain h.runtime parts := by
+  induction t with
+  | bin _ _ _ ia ib => simp only [Calc.plain, ia, ib]; rfl
+  | _ => rfl
+
 /-- `Faithful` can be met, whatever the rest of the host does: by the interpreter that does what `Prog.python` says. -/
 theorem faithful_met (p : Prog) (h : Host X S) : ({ h with whole := p.python h } : Host X S).Faithful p := by
   intro args w _
   refine congrArg (EStateM.run · w) ?_
-  simp only [Prog.python, Prog.run, calls_whole]
-  exact congrArg (h.frame args) (funext fun fr => (Block.run_whole h _ _ _ fr p.body _ _).symm)
+  simp only [Prog.python, Prog.run, calls_whole, PastaLean.Split.Calc.plain_whole]
+  exact congrArg (h.frame args) (funext fun fr => (Block.run_whole h _ _ _ _ fr p.body _ _).symm)
 
 /-- An operation that raises ends the function: `next` does not run. -/
 theorem stops (rt : Runtime (M X S) Value) (names : List String) (callee : Nat → Value → List Value → M X S Value)
-    (fr : Value) (e : Exp) (x : Nat)
+    (calc_ : String → Calc → List (M X S Value) → M X S Value) (fr : Value) (e : Exp) (x : Nat)
     (rest : Block) (s : Slots Value) (next : Slots Value → M X S Value) {w w' : World S} {err : X}
-    (h : (e.run rt names callee s).run w = .error err w') :
-    ((Block.set x e rest).run rt names callee fr s next).run w = .error err w' := by
+    (h : (e.run rt names callee calc_ s).run w = .error err w') :
+    ((Block.set x e rest).run rt names callee calc_ fr s next).run w = .error err w' := by
   simp only [Block.run]
   rw [run_bind, h]
 
@@ -860,10 +1017,10 @@ theorem pyGetItem_toList (xs : Array Int) (k : Int) : (pyGetItem xs k : Int) = p
 theorem pyIter_toList (xs : Array Int) : pyIter xs = pyIter xs.toList := rfl
 
 /-- `Prog.split` in the shape of the emitted `do`. -/
-macro "split_simp" : tactic => `(tactic| simp only [Prog.split, Prog.run, Block.run, Exp.run, Args.run,
-  Test.run, Atom.get,
+macro "split_simp" : tactic => `(tactic| simp only [Prog.split, Prog.run, Block.run, Exp.run, Args.run, Args.each,
+  Test.run, Calc.after, List.length_cons, List.length_nil, Atom.get,
   Slots.set, List.map_cons, List.map_nil, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
   Nat.reduceEqDiff, OfNat.ofNat_ne_zero, OfNat.zero_ne_ofNat, OfNat.ofNat_ne_one, OfNat.one_ne_ofNat, zero_ne_one,
-  one_ne_zero, ↓reduceIte, bind_assoc, pure_bind, Kind.ty])
+  one_ne_zero, ↓reduceIte, bind_assoc, pure_bind, bind_pure, Kind.ty])
 
 end PastaLean.Strict.Splits
