@@ -19,6 +19,9 @@ def lone_tuple(tree):
             apart |= {id(m) for m in ast.walk(n.slice)}
         elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mod):
             apart.add(id(n.right))
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in _SHOWN and any(
+                isinstance(m, ast.Tuple) and not m.elts for a in n.args for m in ast.walk(a)):
+            return n.lineno
         elif isinstance(n, ast.ExceptHandler):
             apart.add(id(n.type))
         elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("isinstance", "issubclass"):
@@ -40,11 +43,26 @@ def _parts(t):
 
 def _is_merged(t):
     name, args = _parts(t)
+    if _is_list(t) and name == "tuple":
+        return _is_merged(args[0])
     if isinstance(t, dict) and t.get("node_type") == "BinOp":
         return _is_merged(t.get("left")) or _is_merged(t.get("right"))
     if name == "tuple" and args and _parts(args[-1])[0] == "tuple" and len(_parts(args[-1])[1]) > 1:
         return True
     return any(_is_merged(a) for a in args)
+
+
+def _is_list(t):
+    """Is there a tuple of any length in it? In Lean it is a list, and shows as one."""
+    name, args = _parts(t)
+    if isinstance(t, dict) and t.get("node_type") == "BinOp":
+        return _is_list(t.get("left")) or _is_list(t.get("right"))
+    return name == "tuple" and any(a.get("value") in (..., "...", "Ellipsis") and a.get("node_type") in ("Constant", "Ellipsis") for a in args) \
+        or any(_is_list(a) for a in args)
+
+
+def _any_length(item):
+    return _of("tuple", item or {}, {"node_type": "Constant", "value": "..."})
 
 
 def _of(name, *args):
@@ -54,13 +72,13 @@ def _of(name, *args):
 
 def _item(t):
     name, args = _parts(t)
-    return args[0] if args and name in ("list", "set", "dict", "frozenset", "deque", "iterable", "sequence", "iterator") else None
+    return args[0] if args and (_is_list(t) and name == "tuple" or name in ("list", "set", "dict", "frozenset", "deque", "iterable", "sequence", "iterator")) else None
 
 
 def _bind(target, t, env):
     """What a target of `for` is, from what it is given."""
     if target.get("node_type") == "Name":
-        env[target["id"]] = target.get("_ty") or t
+        env[target["id"]] = t if _is_list(t) else target.get("_ty") or t
     elif target.get("node_type") in ("Tuple", "List"):
         name, args = _parts(t)
         for x, a in zip(target["elts"], args if name == "tuple" else []):
@@ -103,13 +121,18 @@ def _type(e, env):
     if kind == "Subscript":
         name, args = _parts(_type(e["value"], env))
         if e["slice"].get("node_type") == "Slice":
-            return _of("list", args[0]) if name == "tuple" and args else _type(e["value"], env)
+            return _of("list", args[0]) if name == "tuple" and args and not _is_list(_type(e["value"], env)) else _type(e["value"], env)
+        if name == "tuple" and _is_list(_type(e["value"], env)):
+            return args[0]
         if name == "tuple":
             at = e["slice"].get("value")
             return args[at] if isinstance(at, int) and -len(args) <= at < len(args) else None
         return args[-1] if args and name in ("list", "dict", "deque", "defaultdict") else None
     if kind == "Call":
         f, args = e.get("func", {}), [a for a in e.get("args", []) if isinstance(a, dict)]
+        if f.get("library_module") == "itertools" and f.get("library_member") in ("combinations", "permutations", "product",
+                                                                                  "combinations_with_replacement") and args:
+            return _of("list", _any_length(_item(_type(args[0], env))))
         if f.get("node_type") == "Attribute":
             name, inner = _parts(_type(f["value"], env))
             if f.get("attr") in ("partition", "rpartition"):
@@ -122,7 +145,9 @@ def _type(e, env):
             return {"pop": _item(_type(f["value"], env)), "popleft": _item(_type(f["value"], env)),
                     "copy": _type(f["value"], env)}.get(f.get("attr"))
         name = f.get("id")
-        if name in ("list", "sorted", "set", "tuple", "reversed", "iter") and args:
+        if name == "tuple" and args:
+            return _any_length(_item(_type(args[0], env)))
+        if name in ("list", "sorted", "set", "reversed", "iter") and args:
             return _of("list", _item(_type(args[0], env)) or {})
         if name == "enumerate" and args:
             return _of("list", _of("tuple", {"id": "int"}, _item(_type(args[0], env)) or {}))
@@ -181,13 +206,15 @@ def merged(module):
             _bind(node["target"], _item(_type(node["iter"], env)), env)
         elif node.get("generators"):
             env = _inside(node, env)
-        elif kind == "Assign" and node.get("target", {}).get("node_type") == "Name" and not env.get(node["target"]["id"]):
-            env[node["target"]["id"]] = _type(node["value"], env)
+        elif kind == "Assign" and node.get("target", {}).get("node_type") == "Name":
+            t = _type(node["value"], env)
+            if not env.get(node["target"]["id"]) or _is_list(t):
+                env[node["target"]["id"]] = t
         shown = []
         whole = {"BinOp": ("left", "right"), "For": ("iter",), "comprehension": ("iter",)}.get(kind, ())
         if kind != "BinOp" or node.get("op") in ("add", "mult", "mul"):
             for t in (_type(node[s], env) for s in whole):
-                if _parts(t)[0] == "tuple" and (kind == "BinOp" or _is_merged(t)):
+                if _parts(t)[0] == "tuple" and (kind == "BinOp" and not _is_list(t) or _is_merged(t)):
                     return node.get("_line") or 0
         if kind == "Subscript" and _is_merged(t := _type(node["value"], env)) and _parts(t)[0] == "tuple" \
                 and (node["slice"].get("node_type") == "UnaryOp" or isinstance(at := node["slice"].get("value"), int) and at < 0):
@@ -210,7 +237,8 @@ def merged(module):
             kinds = [_parts(_type(s, env)) for s in shown]
             if kinds[0][0] == kinds[1][0] and len(kinds[0][1]) == len(kinds[1][1]):
                 shown = []
-        if any(_is_merged(_type(s, env)) for s in shown):
+        measured = kind == "Compare" or kind == "Call" and node["func"].get("id") in ("len", "hash", "map")
+        if any(_is_merged(_type(s, env)) or not measured and _is_list(_type(s, env)) for s in shown):
             return node.get("_line") or 0
         return next((x for k, v in node.items() if k not in ("_ty", "_bench_ty", "annotation", "returns") and (x := look(v, env)) is not None), None)
 
