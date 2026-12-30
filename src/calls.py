@@ -221,6 +221,8 @@ class Reading:
             raise Outside("call-of-a-loop")
         if len(node.args) != len(g.params):
             raise Outside("number of arguments")
+        if None in g.params:        # only `refusals` reads a call of such a function
+            raise Outside(f"no type for a parameter of `{node.func.id}`")
         self.seen |= {"functions-kept", "calls-succeed"}
         asked = [obligation(self.fn.name, node, node.func.id, i, x, CONCLUSIONS[k])
                  for i, (x, k) in enumerate(zip(g.arguments, g.params))]

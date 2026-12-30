@@ -183,10 +183,24 @@ def text():
     return count
 
 
+#: Files whose inner functions lack a type: no rule reads them, and each place is named.
+G = "def g(a, b):\n    a.append(b)\n    return a\n\n\n"
+UNTYPED = [
+    (G + "def f(xs: list[int]) -> int:\n    g(xs, 1)\n    return len(xs)\n", ["f@7:4/0", "f@7:4/1"]),
+    (G + "def f(xs: list[int]) -> int:\n    return len(g(xs, 1))\n", ["f@7:15/0", "f@7:15/1"]),
+    ("def g(a: float, b) -> int:\n    return b\n\n\ndef f(n: int) -> int:\n    return g(n, n)\n", ["f@6:11/1"]),
+]
+
+
 def calls():
     """Files of several functions: the answer on the file, and on each function."""
     from test_strict_calls import ADMITTED, KEPT_OUT
     count = 0
+    for source, places in UNTYPED:
+        said = diagnose(source)["calls"]
+        assert not said["taken"] and [o["id"] for o in said["obligations"] if not o["declared"]] == places, said
+        assert all(place in said["why"] for place in places) and all(said["functions"].values()), said
+        count += 1
     for source in [a[0] for a in ADMITTED] + [k[0] for k in KEPT_OUT]:
         report = diagnose(source)
         said = report["calls"]
