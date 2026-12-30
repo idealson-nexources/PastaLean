@@ -1,0 +1,60 @@
+# A file that takes functions of another one
+
+```python
+info, result = session.strict_candidate(source, modules={"rates": rates_bytes}, summaries=None, module="road")
+```
+
+`modules` has the bytes of each file that `source` names in `from m import f`; `module` is the name of `source`, for the messages.
+The functions that are taken, and those of their module that they speak of, are written after the functions of `source`, in one
+text: `info["composed"]["text"]`. The lines of `source` stay where they were. That text is then read, translated and proved like
+any file of functions ([facts.md](facts.md)), and `info["source"]` is the digest of `source` alone.
+
+**Proved**, by the kernel, of the emitted text: each function means what the composed text says. **Checked** here, by the proposer:
+that the composed text is made of these files, and that no name of it finds another function than in its own file. **Tested**: the
+composed text and a real import do the same in CPython. **Supposed**, and listed in `info["supposed"]`: Python imports these
+very texts, and nothing else writes in the modules.
+
+## What is read
+
+- At the top of `source`: `from m import f`, `from m import f as g`, then functions. One step: a module that imports is refused.
+- A module is a list of functions, with no decorator, no default and no other annotation than the types of the rules, so that
+  loading it runs nothing. A function that is not taken may be anything else inside, but for `global` and `import`.
+- Refused: `import m` and `m.f(x)`, `*`, an import in a function, a name bound twice, any other statement at the top (so
+  `m.f = g` and `f = g`), and a name that would find the function of another file (`len` defined in one of them).
+- Recursion is refused, so two files that call each other are: the second imports.
+
+## The summaries
+
+A module whose functions have all their types needs no summary. Where a parameter has no annotation, a summary gives its type:
+
+```json
+{"schema": 1, "summaries": [
+  {"module": "rates", "function": "taken", "source": "<SHA-256 of the bytes of rates.py>", "code": "<SHA-256 of the function>",
+   "consumer": {"source": "<SHA-256 of the bytes of road.py>", "name": "taken"},
+   "arguments": ["live-int-list", "exact-int"], "result": "exact-int",
+   "writes": [0], "appends": [], "cuts": [], "returns": "perhaps",
+   "entry": {"from": "callers", "calls": [{"in": "road.crossed"}], "supposed": "no other caller"},
+   "assumed": [], "status": "verified", "certificate": {"any": "reference to the proof"}}]}
+```
+
+`code` is the digest of `ast.get_source_segment(text, d)` in UTF-8, where `d` is the function: no decorator is in it. `writes`,
+`appends` and `cuts` are the numbers of the arguments of which items may be replaced, appended, taken away. `entry` says where the
+types come from: `{"from": "declared"}`, `{"from": "uses"}`, or `callers` as above. `result` is a conclusion, or `none`.
+
+| What is given | `reason` |
+|---|---|
+| no summary for a function with a parameter without type | `summary-missing`; `detail` names each call, `road@6:16`, and the parameters |
+| another `source`, `code` or `consumer.source` than these files | `summary-stale` |
+| a `status` that is not `verified`, or something in `assumed` | `summary-supposed` |
+| a field that is unknown or absent, another schema, a type that is none of the rules, no certificate, two summaries of one name | `summary-refused` |
+| an effect of the text that it does not say, a type that is declared otherwise, another result | `summary-disagrees` |
+| types with which the text cannot be read | the reasons of [strict-rules.md](strict-rules.md) |
+| a file that is not given; a module that does more than define functions; a name bound twice; another way to bind a name | `module-missing`; `module-does-more`; `name-bound-twice`; `binding-not-read` |
+
+**A summary admits nothing wrong.** It gives types to be tried: the body is read again with them, and each argument must have
+the type of its parameter. What is false is refused, or was of no use. `returns` is not looked at: the rules say themselves which
+exceptions a call raises. With `entry` from the callers, `info["supposed"]` has "no other caller"; the translation does not rest on it.
+
+PastaLean does not open the certificate; `info["summaries"]` repeats the reference.
+
+Tests: `tests/test_modules.py`; `tests/modules/ferry` and `tests/modules/larder` were chosen before the rule.

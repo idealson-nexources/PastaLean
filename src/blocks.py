@@ -32,10 +32,9 @@ class Reading(calls.Reading):
         self.bound = set(self.names)
         self.turns = 0
         if self.result == "?":
-            values = [n.value for n in ast.walk(self.fn) if isinstance(n, ast.Return) and n.value is not None]
-            if len(values) > 0:
-                raise Outside("no annotation of the result")
-            self.result = None
+            # Without annotation, the first `return` says what the result is.
+            if not any(isinstance(n, ast.Return) and n.value is not None for n in ast.walk(self.fn)):
+                self.result = None
         said = self.block(body)
         self.loops = any(isinstance(n, ast.For) and not self.ranged(n.iter) and not self.quiet(n.body) for n in ast.walk(self.fn))
         if self.result is not None and self.falls(body):
@@ -150,6 +149,8 @@ class Reading(calls.Reading):
             case ast.Return(None) if self.result is None:
                 return "return; "
             case ast.Return(x) if x is not None and self.result is not None:
+                if self.result == "?" and self.kind(x) in ("int", "ints", "bool"):
+                    self.result = self.kind(x)
                 if self.kind(x) != self.result:
                     raise Outside("Return")
                 return f"return {dict(int=self.integer, ints=self.list, bool=self.truth)[self.result](x)}; "

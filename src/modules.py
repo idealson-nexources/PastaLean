@@ -1,0 +1,288 @@
+"""A file that takes functions of other files by `from m import f`: the texts are put together as the functions of one
+file, which `strict.py` then reads, translates and proves as any other (`docs/modules.md`).
+
+A summary gives the types that the other file does not write, and nothing else: the body is read again with these types,
+by the proposer and by the backend, so a wrong summary admits nothing. That Python imports these very texts, and that
+nobody writes in the modules, is supposed and said in the answer."""
+import ast
+import copy
+import re
+import sys
+
+from . import calls
+from .strict import RESULT_KINDS, TYPES, decoded, digest
+
+SCHEMA = 1
+FIELDS = {"module", "function", "source", "code", "consumer", "arguments", "result", "writes", "appends", "cuts", "returns",
+          "entry", "assumed", "status", "certificate"}
+ARGUMENTS = set(calls.CONCLUSIONS.values())
+#: What a method does to its list.
+EFFECTS = {"append": "appends", "pop": "cuts", "remove": "cuts"}
+
+
+class Refused(Exception):
+    def __init__(self, reason, detail):
+        super().__init__(detail)
+        self.reason, self.detail = reason, detail
+
+
+def parsed(source, what):
+    try:
+        text = decoded(source)
+        if "\r" in text:
+            raise SyntaxError("lines that end with a carriage return")
+        return text, ast.parse(text, feature_version=(3, 12))
+    except (UnicodeError, SyntaxError, ValueError):
+        raise Refused("invalid-source", what) from None
+
+
+def functions_only(tree, module):
+    """The functions of a module that does nothing else, and runs nothing when they are made."""
+    found = {}
+    for n in tree.body:
+        if not isinstance(n, ast.FunctionDef):
+            raise Refused("module-does-more", f"{module}:{n.lineno}: a statement that is not a function")
+        words = [a.annotation for a in ast.walk(n.args) if isinstance(a, ast.arg) and a.annotation] + [n.returns] * bool(n.returns)
+        if n.decorator_list or n.args.defaults or any(n.args.kw_defaults) or n.type_params or any(
+                ast.unparse(w) not in {*TYPES, "bool", "None"} for w in words):
+            raise Refused("module-does-more", f"{module}:{n.lineno}: `{n.name}` runs something when it is made")
+        if n.name in found:
+            raise Refused("name-bound-twice", f"{module}: {n.name}")
+        if any(isinstance(m, (ast.Global, ast.Import, ast.ImportFrom)) for m in ast.walk(n)):
+            raise Refused("module-does-more", f"{module}:{n.lineno}: `{n.name}` has a `global` or an import")
+        found[n.name] = n
+    return found
+
+
+def names(fn):
+    return ({n.id for n in ast.walk(fn) if isinstance(n, ast.Name)} | {a.arg for a in ast.walk(fn) if isinstance(a, ast.arg)})
+
+
+def imports_of(tree):
+    """`{name here: (module, name there)}` for the imports at the top, and these statements."""
+    bound, statements = {}, []
+    for n in tree.body:
+        if isinstance(n, ast.FunctionDef):
+            continue
+        if not isinstance(n, ast.ImportFrom) or n.level or not n.module or "." in n.module or any(a.name == "*" for a in n.names):
+            raise Refused("binding-not-read", f"line {n.lineno}: only functions, and `from m import f` before them")
+        if len(statements) != tree.body.index(n):
+            raise Refused("binding-not-read", f"line {n.lineno}: an import after a function")
+        statements.append(n)
+        for a in n.names:
+            if (here := a.asname or a.name) in bound:
+                raise Refused("name-bound-twice", here)
+            bound[here] = (n.module, a.name)
+    return bound, statements
+
+
+def without(text, statements):
+    """The text with these statements blanked, so that what is left stands where it stood."""
+    lines = [line.encode() for line in text.split("\n")]
+    for n in statements:
+        for i in range(n.lineno - 1, n.end_lineno):
+            start = n.col_offset if i == n.lineno - 1 else 0
+            end = n.end_col_offset if i == n.end_lineno - 1 else len(lines[i])
+            lines[i] = lines[i][:start] + b" " * (end - start) + lines[i][end:]
+    return b"\n".join(line.rstrip() for line in lines).decode()
+
+
+def renamed(fn, new):
+    fn = copy.deepcopy(fn)
+    fn.name = new.get(fn.name, fn.name)
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Name):
+            n.id = new.get(n.id, n.id)
+    return ast.dump(fn)
+
+
+def segment(text, fn, new):
+    """The text of a function, with the names of `new` written otherwise."""
+    lines = [line.encode() for line in text.split("\n")][fn.lineno - 1:fn.end_lineno]
+    lines[-1] = lines[-1][:fn.end_col_offset]
+    places = [(n.lineno - fn.lineno, n.col_offset, n.id) for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id in new]
+    if fn.name in new:
+        places.append((0, re.match(rb"def\s+", lines[0]).end(), fn.name))
+    for line, at, name in sorted(places, reverse=True):
+        lines[line] = lines[line][:at] + new[name].encode() + lines[line][at + len(name.encode()):]
+    return b"\n".join(lines).decode()
+
+
+def effects(functions, name):
+    """What the text of a function does to the lists that it is given, by the number of the argument."""
+    fn = functions[name]
+    params = [a.arg for a in fn.args.args]
+    done = {"writes": set(), "appends": set(), "cuts": set()}
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Subscript) and not isinstance(n.ctx, ast.Load) and isinstance(n.value, ast.Name) and n.value.id in params:
+            done["writes"].add(params.index(n.value.id))
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name):
+            if n.func.value.id in params and n.func.attr in EFFECTS:
+                done[EFFECTS[n.func.attr]].add(params.index(n.func.value.id))
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in functions and n.func.id != name:
+            inner = effects({k: v for k, v in functions.items() if k != name}, n.func.id)
+            for i, a in enumerate(n.args):
+                if isinstance(a, ast.Name) and a.id in params:
+                    for k in done:
+                        done[k] |= {params.index(a.id)} if i in inner[k] else set()
+    return done
+
+
+def checked(summaries, source, bound, given, used):
+    """The summaries of the functions that are taken, `{name here: summary}`; each is about these very texts."""
+    if summaries is None:
+        return {}
+    if not isinstance(summaries, dict) or set(summaries) != {"schema", "summaries"} or summaries["schema"] != SCHEMA \
+            or not isinstance(summaries["summaries"], list):
+        raise Refused("summary-refused", "the list of summaries has another schema")
+    found = {}
+    for s in summaries["summaries"]:
+        if not isinstance(s, dict) or set(s) != FIELDS:
+            wrong = sorted(map(str, set(s) ^ FIELDS)) if isinstance(s, dict) else ["no object"]
+            raise Refused("summary-refused", f"fields: {', '.join(wrong)}")
+        what = f"{s['module']}.{s['function']}"
+        # A function that is supposed has no text and no certificate: that comes before the form.
+        if s["status"] != "verified" or s["assumed"] != []:
+            raise Refused("summary-supposed", f"{what}: {s['status']}, assumed {s['assumed']}")
+        user = s["consumer"]
+        if not isinstance(user, dict) or set(user) != {"source", "name"}:
+            raise Refused("summary-refused", f"{what}: consumer")
+        if user["source"] != source:
+            raise Refused("summary-stale", f"{what}: made for another text of the file that calls it")
+        here = user["name"]
+        if not isinstance(here, str) or bound.get(here) != (s["module"], s["function"]) or here in found:
+            raise Refused("summary-refused", f"{what}: `{here}` is not bound to it, or has two summaries")
+        text, functions, sha = given[s["module"]]
+        if s["source"] != sha:
+            raise Refused("summary-stale", f"{what}: made for another text of `{s['module']}`")
+        fn = functions[s["function"]]
+        if s["code"] != digest(ast.get_source_segment(text, fn).encode("utf-8")):
+            raise Refused("summary-stale", f"{what}: made for another text of the function")
+        entry, certificate = s["entry"], s["certificate"]
+        if entry not in ({"from": "declared"}, {"from": "uses"}) and not (
+                isinstance(entry, dict) and set(entry) == {"from", "calls", "supposed"} and entry["from"] == "callers"
+                and entry["supposed"] == "no other caller" and isinstance(entry["calls"], list) and entry["calls"]
+                and all(isinstance(c, dict) and set(c) == {"in"} and isinstance(c["in"], str) for c in entry["calls"])):
+            raise Refused("summary-refused", f"{what}: entry")
+        if not certificate or not isinstance(certificate, dict):
+            raise Refused("summary-refused", f"{what}: verified, and no certificate is named")
+        size = len(fn.args.args)
+        if s["returns"] not in ("always", "perhaps") or not isinstance(s["arguments"], list) or len(s["arguments"]) != size \
+                or any(a not in ARGUMENTS for a in s["arguments"]) or s["result"] not in RESULT_KINDS.values():
+            raise Refused("summary-refused", f"{what}: a type that is none of this rule, or the number of arguments")
+        seen = effects(functions, s["function"])
+        for k, places in seen.items():
+            if not isinstance(s[k], list) or any(type(i) is not int or not 0 <= i < size for i in s[k]) or s[k] != sorted(set(s[k])):
+                raise Refused("summary-refused", f"{what}: {k}")
+            if lost := sorted(places - set(s[k])):
+                raise Refused("summary-disagrees", f"{what}: the text {k} argument {lost[0]}, and the summary does not say it")
+        found[here] = s
+    return {n: s for n, s in found.items() if n in used}
+
+
+def compose(source, modules, summaries, module):
+    """The text of one file, the facts that the summaries give to its calls, and what was put together."""
+    text, tree = parsed(source, module or "the file")
+    bound, statements = imports_of(tree)
+    own = functions_only(ast.Module([n for n in tree.body if isinstance(n, ast.FunctionDef)], []), module or "the file")
+    if both := sorted(set(own) & set(bound)):
+        raise Refused("name-bound-twice", ", ".join(both))
+    if missing := sorted({m for m, _ in bound.values()} - set(modules)):
+        raise Refused("module-missing", ", ".join(missing))
+    if ours := sorted({m for m, _ in bound.values()} & {*sys.stdlib_module_names, module}):
+        raise Refused("binding-not-read", f"{ours[0]}: a module of Python, or this one")
+    given = {}
+    for m in dict.fromkeys(m for m, _ in bound.values()):
+        other, there = parsed(modules[m], m)
+        given[m] = (other, functions_only(there, m), digest(modules[m]))
+    for here, (m, there) in bound.items():
+        if there not in given[m][1]:
+            raise Refused("binding-not-read", f"{m} has no function {there}")
+    used = {n: b for n, b in bound.items() if any(n in names(fn) for fn in own.values())}
+    if len(set(used.values())) != len(used):
+        raise Refused("name-bound-twice", "one function under two names")
+    said = checked(summaries, digest(source), bound, given, used)
+
+    # Each function that is taken, and those of its module that it speaks of.
+    parts, where = [without(text, statements).rstrip("\n") + "\n"], dict.fromkeys(own, module)
+    meant = {n: ast.dump(fn) for n, fn in own.items()}
+    for m, (other, functions, _) in given.items():
+        reached, left = [], [there for w, there in used.values() if w == m]
+        while left:
+            if (n := left.pop()) not in reached:
+                reached.append(n)
+                left += sorted(names(functions[n]) & set(functions))
+        new = {there: here for here, (w, there) in used.items() if w == m and here != there}
+        for n in sorted(reached, key=lambda n: functions[n].lineno):
+            here = new.get(n, n)
+            if here in where:
+                raise Refused("name-bound-twice", f"{here}: in {m} and in {where[here] or 'the file'}")
+            where[here] = m
+            meant[here] = renamed(functions[n], new)
+            # A name that is written there now has to be new in each text: `len`, `range`, a local.
+            if here != n and any(here in names(functions[k]) for k in reached):
+                raise Refused("name-bound-twice", f"{here}: in {m} already")
+            parts.append("\n\n" + segment(other, functions[n], new) + "\n")
+    whole = "".join(parts)
+    _, made = parsed(whole.encode(), "what was put together")
+    if [(f.name, ast.dump(f)) for f in made.body if isinstance(f, ast.FunctionDef)] != list(meant.items()) or len(made.body) != len(meant):
+        raise Refused("invalid-source", "what was put together is not made of these functions")
+    functions = {f.name: f for f in made.body}
+    for name, fn in functions.items():
+        for n in names(fn) & set(functions):
+            if where[n] != where[name] and not (where[name] == module and n in used):
+                raise Refused("name-bound-twice", f"`{n}` in `{name}` is not the one of {where[n] or 'the file'}")
+
+    facts, lost = [], []
+    for name, fn in functions.items():
+        for node in ast.walk(fn):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in used and where[name] == module):
+                continue
+            called, m = node.func.id, ".".join(used[node.func.id])
+            params = functions[called].args.args
+            at = f"{module or name}@{node.lineno}:{node.col_offset}"
+            if called not in said:
+                if bare := [a.arg for a in params if a.annotation is None]:
+                    lost.append((node.lineno, node.col_offset, f"{at}: {m}: no summary, and no type for " + ", ".join(bare)))
+                continue
+            for i, conclusion in enumerate(said[called]["arguments"][:len(node.args)]):
+                kind = TYPES.get(ast.unparse(params[i].annotation)) if params[i].annotation else None
+                if kind and calls.CONCLUSIONS[kind] != conclusion:
+                    raise Refused("summary-disagrees", f"{at}: {m}: `{params[i].arg}` is declared otherwise than {conclusion}")
+                facts.append(dict(obligation=f"{name}@{node.lineno}:{node.col_offset}/{i}", conclusion=conclusion, source=digest(whole.encode()),
+                                  status="verified", certificate=said[called]["certificate"]))
+    if lost:
+        raise Refused("summary-missing", "; ".join(d for *_, d in sorted(lost)))
+    supposed = [f"the text of `{m}` is the one that Python imports, and nothing else writes in it" for m in given]
+    supposed += [f"{s['module']}.{s['function']}: no other caller" for s in said.values() if s["entry"]["from"] == "callers"]
+    about = dict(modules={m: dict(source=sha, functions=[n for n, w in where.items() if w == m]) for m, (_, _, sha) in given.items()},
+                 supposed=supposed, summaries=[dict(module=s["module"], function=s["function"], name=n, certificate=s["certificate"])
+                                               for n, s in said.items()])
+    return whole, facts, about, said
+
+
+def candidate(session, source, modules, summaries=None, module=None, requested="auto", facts=None, types="rules", entry=None):
+    """As `strict.candidate`, for a file that imports. `modules`: the bytes of each file, by its name; `module`: the name of
+    this one, for the messages. `composed` in the answer has the text that was read: its lines are those of the file, and
+    the functions of the others come after."""
+    from .strict import candidate as one_file
+    refused = dict(schema=1, source=digest(source), requested=requested, mode=None, rule=None, facts=[], span=None, status="refused")
+    try:
+        whole, more, about, said = compose(source, dict(modules or {}), summaries, module)
+    except Refused as why:
+        return dict(refused, reason=why.reason, detail=why.detail), None
+    if facts is not None and isinstance(facts, dict) and isinstance(facts.get("facts"), list):
+        # What is said of this file is said of the one that is read: its calls stand at the same places.
+        facts = dict(facts, facts=[dict(f, source=digest(whole.encode())) if isinstance(f, dict) and f.get("source") == digest(source)
+                                   else f for f in facts["facts"]] + more)
+    elif facts is None and more:
+        facts = dict(schema=calls.FACTS_SCHEMA, facts=more)
+    info, result = one_file(session, whole.encode(), requested, facts, types, entry)
+    results = info.pop("results", {})
+    info.update(about, source=digest(source), composed=dict(source=digest(whole.encode()), text=whole))
+    for n, s in said.items():
+        if result is not None and results.get(n) != s["result"]:
+            info.update(status="refused", reason="summary-disagrees",
+                        detail=f"{s['module']}.{s['function']}: gives {results.get(n)}, and the summary says {s['result']}")
+            return info, None
+    return info, result

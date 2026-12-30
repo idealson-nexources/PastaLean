@@ -200,9 +200,14 @@ class Session:
             return self.client.certify(ir, certificate, code) or dict(result=False, error="no answer from the backend")
 
     def strict_candidate(self, source: bytes, requested: str = "auto", *, facts: dict | None = None,
-                         types: str = "rules", entry: str | None = None):
+                         types: str = "rules", entry: str | None = None, modules: dict | None = None,
+                         summaries: dict | None = None, module: str | None = None):
         """Select a candidate with explicit proof obligations, without certifying it. `facts`, `types` and `entry`
-        are for a file whose functions call each other (`docs/facts.md`)."""
+        are for a file whose functions call each other (`docs/facts.md`), `modules`, `summaries` and `module` for one that
+        imports functions of others (`docs/modules.md`)."""
+        if modules is not None or summaries is not None:
+            from .modules import candidate
+            return candidate(self, source, modules, summaries, module, requested, facts, types, entry)
         from .strict import candidate
         return candidate(self, source, requested, facts, types, entry)
 

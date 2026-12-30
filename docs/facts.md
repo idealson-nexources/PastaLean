@@ -50,8 +50,8 @@ the type of the parameter.
 | a function that no call of the file reaches | refused, `argument-type-unjustified`: no call gives a type |
 | a parameter of the entry without annotation, or its result | refused, `entry-type-missing`: these are hypotheses, and the text must say them |
 
-A result without annotation is read from the last statement, once the types of the parameters are known: `return e` gives the
-type of `e`, a function that ends otherwise gives `None`. This needs no fact, also when all the parameters have annotations.
+A result without annotation is read from the first `return`, once the types of the parameters are known: `return e` gives the
+type of `e`, a function without one gives `None`; every other `return` must agree. This needs no fact, also when all the parameters have annotations.
 
 The source is not changed, and `source` is the digest of its bytes. The types are put in the syntax tree that is translated:
 `info["given"]` has `{function, parameter, index, conclusion, type, obligations}` for each parameter, with the

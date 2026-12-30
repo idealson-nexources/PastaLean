@@ -1,0 +1,241 @@
+"""Two files, one of which takes functions of the other: the answer with a summary, without, with one that is stale or
+supposed, and what is refused (`docs/modules.md`). What is emitted for the file that calls is run against CPython.
+
+`modules/ferry` and `modules/larder` were chosen before the rule."""
+import ast
+import copy
+import hashlib
+import json
+import pathlib
+import sys
+
+from pastalean import Session
+from test_strict_calls import compared
+
+HERE = pathlib.Path(__file__).resolve().parent / "modules"
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def summary(source, other, module, function, arguments, result, name=None, **more):
+    """As a checker of the types would give it; PastaLean does not open the certificate."""
+    text = other.decode()
+    fn = next(n for n in ast.parse(text).body if n.name == function)
+    said = dict(module=module, function=function, source=sha(other), code=sha(ast.get_source_segment(text, fn).encode()),
+                consumer=dict(source=sha(source), name=name or function), arguments=arguments, result=result, writes=[], appends=[],
+                cuts=[], returns="perhaps", entry={"from": "uses"}, assumed=[], status="verified", certificate={"any": "reference"})
+    return dict(said, **more)
+
+
+def listed(*summaries):
+    return dict(schema=1, summaries=list(summaries))
+
+
+GATE = b"""from store import push
+
+
+def f(xs: list[int], n: int) -> int:
+    push(xs, n)
+    return push(xs, n + 1) * len(xs)
+"""
+STORE = b"""def push(xs, v):
+    xs.append(v)
+    return xs[0] - v
+
+
+def other(xs):
+    xs.pop()
+"""
+SAID = summary(GATE, STORE, "store", "push", ["live-int-list", "exact-int"], "exact-int", appends=[0])
+
+
+def change(**fields):
+    return listed(dict(SAID, **fields))
+
+
+#: Summary, reason, a part of the detail: for GATE and STORE as they are.
+REFUSED = [
+    (None, "summary-missing", "gate@5:4: store.push: no summary, and no type for xs, v; gate@6:11"),
+    (listed(), "summary-missing", "gate@5:4"),
+    (change(status="supposed"), "summary-supposed", "store.push"),
+    (change(status="supposed", source=None, code=None, certificate=None, assumed=["store.push"], entry={"from": "declared"}), "summary-supposed", ""),
+    (change(assumed=["vendor.step"]), "summary-supposed", "vendor.step"),
+    (change(source=sha(STORE + b"\n")), "summary-stale", "another text of `store`"),
+    (change(code=sha(b"def push(xs, v): ...")), "summary-stale", "another text of the function"),
+    (change(consumer=dict(source=sha(GATE + b"\n"), name="push")), "summary-stale", "the file that calls"),
+    (change(consumer=dict(source=sha(GATE), name="pull")), "summary-refused", "pull"),
+    (change(module="shop"), "summary-refused", "shop.push"),
+    (change(function="other"), "summary-refused", "store.other"),
+    (change(certificate=None), "summary-refused", "certificate"),
+    (change(certificate={}), "summary-refused", "certificate"),
+    (change(arguments=["live-int-list"]), "summary-refused", "arguments"),
+    (change(arguments=["live-int-list", "a text"]), "summary-refused", "type"),
+    (change(result="bool"), "summary-refused", "type"),
+    (change(returns="never"), "summary-refused", ""),
+    (change(entry={"from": "callers", "calls": [], "supposed": "no other caller"}), "summary-refused", "entry"),
+    (change(entry={"from": "callers", "calls": [{"in": "gate.f"}]}), "summary-refused", "entry"),
+    (change(appends=[1, 0]), "summary-refused", "appends"),
+    (change(appends=[2]), "summary-refused", "appends"),
+    (change(more=1), "summary-refused", "more"),
+    ({"schema": 2, "summaries": [SAID]}, "summary-refused", "schema"),
+    (listed(SAID, SAID), "summary-refused", "two summaries"),
+    ({"schema": 1, "summaries": [{k: v for k, v in SAID.items() if k != "entry"}]}, "summary-refused", "entry"),
+    # What it says is not what the text does; the types are wrong for the call, or for the body.
+    (change(appends=[]), "summary-disagrees", "appends argument 0"),
+    (change(result="none"), "summary-disagrees", "gives exact-int"),
+    (change(arguments=["exact-int", "exact-int"]), "unsupported-effects-or-types", ""),
+    (change(arguments=["live-int-list", "live-int-list"]), "unsupported-effects-or-types", ""),
+]
+
+BARE = STORE.replace(b"xs, v)", b"xs: list[int], v: int)", 1).replace(b"other(xs)", b"other(xs: list[int])")
+#: The file that calls, the other one, the reason: with every type written, so that no summary is needed.
+BINDINGS = [
+    (GATE + b"\npush = f\n", BARE, "binding-not-read"),
+    (GATE + b"\nstore.push = f\n", BARE, "binding-not-read"),
+    (GATE.replace(b"    push(xs, n)\n", b"    push(xs, n)\n    store.push = f\n"), BARE, "unsupported-effects-or-types"),
+    (GATE.replace(b"    push(xs, n)\n", b"    push(xs, n)\n    push = f\n"), BARE, "unsupported-effects-or-types"),
+    (GATE.replace(b"    push(xs, n)\n", b"    global push\n    push = f\n"), BARE, "module-does-more"),
+    (GATE + b"\ndef push(xs: list[int], v: int) -> int:\n    return v\n", BARE, "name-bound-twice"),
+    (b"from store import other as push\n" + GATE, BARE, "name-bound-twice"),
+    (GATE.replace(b"import push", b"import *"), BARE, "binding-not-read"),
+    (GATE.replace(b"from store import push", b"import store"), BARE, "binding-not-read"),
+    (GATE.replace(b"from store", b"from .store"), BARE, "binding-not-read"),
+    (GATE.replace(b"import push", b"import pull as push"), BARE, "binding-not-read"),
+    (GATE.replace(b"from store", b"from shop"), BARE, "module-missing"),
+    (GATE.replace(b"from store import push\n", b"").replace(b"    push(xs, n)\n", b"    from store import push\n    push(xs, n)\n"), BARE, "module-does-more"),
+    (GATE.replace(b"n: int", b"n: int = 1"), BARE, "module-does-more"),
+    (GATE, BARE + b"\npush = other\n", "module-does-more"),
+    (GATE, BARE + b"\nimport gate\n", "module-does-more"),
+    (GATE, b"from shop import push\n", "module-does-more"),
+    (GATE, BARE + b"\ndef push(xs: list[int], v: int) -> int:\n    return v\n", "name-bound-twice"),
+    (GATE, BARE + b"\n@other\ndef g() -> int:\n    return 1\n", "module-does-more"),
+    (GATE, BARE + b"\ndef g(x: int = other([1])) -> int:\n    return x\n", "module-does-more"),
+    (GATE, BARE + b"\ndef g(x: other([1])) -> int:\n    return x\n", "module-does-more"),
+    (GATE, BARE + b"\ndef g(x: int) -> None:\n    global push\n    push = x\n", "module-does-more"),
+    # `len` of the other file is not the one of this one, nor the other way.
+    (GATE, BARE.replace(b"xs[0] - v", b"len(xs) - v") + b"\ndef len(xs: list[int]) -> int:\n    return 7\n", "name-bound-twice"),
+    (GATE + b"\ndef len(xs: list[int]) -> int:\n    return 7\n", BARE.replace(b"xs[0] - v", b"len(xs) - v"), "name-bound-twice"),
+    # A helper with the name of a function of this file; one function under two names.
+    (GATE + b"\ndef other(xs: list[int]) -> int:\n    return 1\n", BARE.replace(b"    xs.append(v)", b"    other(xs)"), "name-bound-twice"),
+    (GATE.replace(b"import push", b"import push, push as pull").replace(b"return push", b"return pull"), BARE, "name-bound-twice"),
+    (GATE.replace(b"import push", b"import push as v").replace(b"push(", b"v("), BARE, "name-bound-twice"),
+    (GATE, b"def push(:\n", "invalid-source"),
+    (GATE.replace(b"from store import push", b"from store import push; from store import other"), BARE, "invalid-source"),
+    (GATE.replace(b"\n", b"\r\n"), BARE, "invalid-source"),
+    (b"# coding: latin-1\n" + GATE, BARE, "invalid-source"),
+    (GATE, b"# coding: latin-1\n" + BARE, "invalid-source"),
+]
+
+
+def answers(s):
+    for said, reason, part in REFUSED:
+        info, result = s.strict_candidate(GATE, modules={"store": STORE}, summaries=said, module="gate")
+        assert result is None and info["reason"] == reason and part in str(info.get("detail")), (said, info)
+    for source, other, reason in BINDINGS:
+        info, result = s.strict_candidate(source, modules={"store": other}, module="gate")
+        assert result is None and info["reason"] == reason, (source, other, info["reason"], info.get("detail"))
+    for name in ("time", "gate"):
+        info, result = s.strict_candidate(GATE.replace(b"store", name.encode()), modules={name: BARE}, module="gate")
+        assert result is None and info["reason"] == "binding-not-read", info
+    # Python reads the text of the exception as the first line says.
+    text = "# coding: {}\ndef f(xs: list[int]) -> int:\n    if len(xs) > 9:\n        raise ValueError(\"é\")\n    return xs[0]\n"
+    for coding, taken in ("utf-8", True), ("latin-1", False):
+        info, result = s.strict_candidate(text.format(coding).encode())
+        assert (result is not None) == taken and (taken or info["reason"] == "invalid-source"), info
+    # Two modules that call each other: a module that imports is not read.
+    info, result = s.strict_candidate(GATE, modules={"store": b"from gate import f\n" + BARE}, module="gate")
+    assert result is None and info["reason"] == "module-does-more", info
+
+
+def program(s, source, modules, summaries, calls):
+    info, result = s.strict_candidate(source, modules=modules, summaries=summaries, module="here")
+    assert result is not None, (info["reason"], info.get("detail"), info.get("error"))
+    assert info["source"] == sha(source) and set(info["modules"]) == set(modules) and info["supposed"], info
+    # CPython runs the files as they are, the emitted text comes from what was composed.
+    return info, (info["composed"]["text"], result.lean_code, calls), run_apart(source, modules, calls)
+
+
+def run_apart(source, modules, calls):
+    """Each call in CPython, by a real import of the files."""
+    import importlib
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        for name, text in dict(modules, here_=source).items():
+            pathlib.Path(d, name + ".py").write_bytes(text)
+        sys.path.insert(0, d)
+        try:
+            for name in (*modules, "here_"):
+                sys.modules.pop(name, None)
+            importlib.invalidate_caches()
+            return importlib.import_module("here_")
+        finally:
+            sys.path.remove(d)
+
+
+def same_as_apart(composed, there, calls):
+    """The text that was put together and the files themselves do the same, in CPython."""
+    env = {}
+    exec(composed, env)
+    for fn, setup, args in calls:
+        ends = []
+        for call in (env[fn], getattr(there, fn)):
+            local = {}
+            exec(setup, {}, local)
+            try:
+                ends.append((repr(eval(f"call({args})", {"call": call}, local)), repr(local)))
+            except Exception as e:
+                ends.append((type(e).__name__, repr(local)))
+        assert ends[0] == ends[1], (fn, setup, args, ends)
+
+
+def main():
+    ints, one = "live-int-list", "exact-int"
+    with Session(target="command", mode="run") as s:
+        answers(s)
+        programs = []
+
+        def takes(source, modules, summaries, calls, wrong=()):
+            info, done, there = program(s, source, modules, summaries, calls)
+            same_as_apart(info["composed"]["text"], there, calls)
+            for old, new in wrong:
+                code = done[1]
+                assert old in code, (old, code)
+                verdict = s.certify(info["trace"]["frontend"], info["certificate"], code.replace(old, new, 1))
+                assert not verdict.get("accepted"), (old, new)
+            programs.append(done)
+            return info
+
+        takes(GATE, {"store": STORE}, listed(SAID), [("f", "a=[3]", "a, 2"), ("f", "a=[]", "a, 5")], [("(1 : Int)", "(2 : Int)")])
+        # Every type is written: no summary is needed. The change of a function that is not taken changes nothing.
+        takes(GATE, {"store": BARE}, None, [("f", "a=[3]", "a, 2")])
+        takes(GATE, {"store": BARE.replace(b"pop()", b"pop(1)")}, None, [("f", "a=[3]", "a, 2")])
+
+        quay, fares = ((HERE / "ferry" / n).read_bytes() for n in ("quay.py", "fares.py"))
+        charge = summary(quay, fares, "fares", "charge", [ints, one, one], one, writes=[0], appends=[0],
+                         entry={"from": "callers", "calls": [{"in": "quay.crossings"}], "supposed": "no other caller"})
+        info = takes(quay, {"fares": fares}, listed(charge),
+                     [("crossings", f"a={a};b={b}", f"a, b, {n}") for a, b, n in (([50, 1], [2, 7, 4], 3), ([5], [1] * 4, 0), ([], [], 1), ([10 ** 30], [10 ** 29, -4], 2))]
+                     + [("crossings", "a=[9, 2]", "a, a, 1")])
+        assert info["modules"]["fares"]["functions"] == ["rebate", "charge"] and "fares.charge: no other caller" in info["supposed"], info
+        info, result = s.strict_candidate(quay, modules={"fares": fares}, module="quay")
+        assert result is None and info["reason"] == "summary-missing" and "quay@7:17: fares.charge" in info["detail"], info
+
+        cook, shelf = ((HERE / "larder" / n).read_bytes() for n in ("cook.py", "shelf.py"))
+        kitchen = listed(summary(cook, shelf, "shelf", "draw", [ints, one], one, "fetch", cuts=[0]),
+                         summary(cook, shelf, "shelf", "tidy", [ints, one], "none", appends=[0], cuts=[0]))
+        info = takes(cook, {"shelf": shelf}, kitchen,
+                     [("meal", "a=[8,9,10];b=[]", "a, b"), ("meal", "a=[8];b=[1]", "a, b"), ("meal", "a=[15,16,17]", "a, a"),
+                      ("close", "a=[3,4,3]", "a, 3"), ("close", "a=[5]", "a, 5"), ("close", "a=[1,2]", "a, 9")])
+        assert [e["name"] for e in info["entries"]] == ["meal", "close"] and "def fetch(jars, place):" in info["composed"]["text"], info
+        # The other file changes: the summary of before is refused, and so is that of the file that did not change its call.
+        for text in (shelf.replace(b"% 7", b"% 8"), shelf + b"\n"):
+            info, result = s.strict_candidate(cook, modules={"shelf": text}, summaries=copy.deepcopy(kitchen), module="cook")
+            assert result is None and info["reason"] == "summary-stale", info
+        count = compared(programs)
+    print(f"files that import passed: {len(programs)} taken, {count} calls as in Python, {len(REFUSED) + len(BINDINGS) + 6} refused")
+
+
+if __name__ == "__main__":
+    main()

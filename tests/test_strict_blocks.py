@@ -105,6 +105,11 @@ ADMITTED = [
      "    for i in range(n):\n        s -= xs[i] // 3 % 1000\n    return s % 1000000007 - s // 7\n",
      [("a=[9223372036854775807,-9223372036854775807]", "a, 2"), ("a=[5,-7,2]", "a, 3"), ("a=[1]", "a, 2"), ("a=[]", "a, 0")],
      [("(1000 : Int)", "(1001 : Int)"), ("(3 : Int)", "(4 : Int)")]),
+    # Results without annotation, read from the first `return`.
+    ("def over(n: int, m: int):\n    return n > m\n\ndef cap(xs: list[int], n: int, m: int):\n    if over(n, m):\n        xs[0] = m\n        return m\n"
+     "    return n\n\ndef caps(xs: list[int], n: int) -> int:\n    return cap(xs, n, 3) + cap(xs, 9, n)\n",
+     [("a=[7]", "a, 2"), ("a=[7]", "a, 5"), ("a=[7]", "a, 10"), ("a=[]", "a, 9")],
+     [("n > m", "n ≥ m"), ("return n\n", "return m\n")]),
     # A truth value that nobody reads, in a branch of a loop that ends the function.
     ("def unread(xs: list[int], k: int) -> int:\n    for i in range(3):\n        if k == 0:\n            xs.append(1)\n        else:\n"
      "            b = k != 2\n            k *= 2\n        if k != 1:\n            xs.append(2)\n    return k\n",
@@ -138,6 +143,11 @@ KEPT_OUT = [
     (LOOP.format("i in range(n)", "k += i").replace("return k", "return i"), "unbound name i"),
     ("def f(xs: list[int], n: int) -> int:\n    if n > 0:\n        k = xs.pop()\n    return k\n", "unbound name k"),
     (LOOP.format("i in range(n)", "t = i").replace("return k", "return t"), "unbound name t"),
+    # Two `return`s without annotation that give two kinds, or one that gives nothing.
+    ("def g(xs: list[int], n: int):\n    xs[0] = n\n    if n > 0:\n        return n\n    return n < -2\n\ndef f(xs: list[int], n: int) -> int:\n"
+     "    return g(xs, n)\n", "Return"),
+    ("def g(xs: list[int], n: int):\n    xs[0] = n\n    if n > 0:\n        return n\n    return\n\ndef f(xs: list[int], n: int) -> int:\n"
+     "    return g(xs, n)\n", "Return"),
     # A path that gives no result, one that gives another kind, a `return` in a loop.
     ("def f(xs: list[int], n: int) -> int:\n    xs[0] = n\n    if n > 0:\n        return 1\n", "end-without-return"),
     ("def f(xs: list[int], n: int) -> bool:\n    xs[0] = n\n    return n\n", "Return"),

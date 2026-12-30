@@ -7,11 +7,20 @@ Annotations alone do not establish the types of values at a call site.
 """
 import ast
 import hashlib
+import io
 import json
+import tokenize
 
 
 def span(node):
     return [node.lineno, node.col_offset, node.end_lineno, node.end_col_offset]
+
+
+def decoded(source: bytes) -> str:
+    """The text as Python reads it, when that is UTF-8: a declaration of another encoding is refused."""
+    if tokenize.detect_encoding(io.BytesIO(source).readline)[0] != "utf-8":
+        raise SyntaxError("another encoding")
+    return source.decode("utf-8")
 
 
 def digest(data):
@@ -20,6 +29,8 @@ def digest(data):
 
 FIXED = {"len", "int", "list", "range", "ValueError", "__builtins__"}  # their meaning is part of the fragment
 TYPES = {"int": "int", "list[int]": "ints", "list[list[int]]": "rows"}
+#: What a function gives, in the words of a summary (`modules.py`); a truth value is none of them.
+RESULT_KINDS = {"int": "exact-int", "ints": "live-int-list", None: "none"}
 #: The shapes of the first witnesses, now only names: they decide nothing.
 SHAPES = {
     (("int",), "return (v0 * v0)"): "int-square",
@@ -535,7 +546,7 @@ def candidate(session, source: bytes, requested="auto", facts=None, types="rules
         return info, None
 
     try:
-        text = source.decode("utf-8")
+        text = decoded(source)
         tree = ast.parse(text, feature_version=(3, 12))
     except (UnicodeError, SyntaxError):
         return reject("invalid-source")
@@ -588,6 +599,7 @@ def each_entry(session, source, requested, facts, types, roots):
     info, result = done[0]
     info["entries"] = [dict(name=i["name"], span=i["span"], facts=i["facts"], certificate=i["certificate"], proved=i["proved"])
                        for i, _ in done]
+    info["results"] = {n: r for i, _ in done for n, r in i["results"].items()}
     return info, result
 
 
@@ -614,6 +626,7 @@ def file_candidate(session, text, tree, info, reject, facts, types, entry):
         bare = {o for g in given for o in g["obligations"]}
         for o in info["obligations"]:
             o["declared"] = o["id"] not in bare
+        info["results"] = {n: RESULT_KINDS.get(r.result, r.result) for n, r in readings.items()}
         typed, results = calls.with_results(typed, readings)
         info["given"] = given + results
         fn = next(n for n in tree.body if n.name == certificate["entry"])
