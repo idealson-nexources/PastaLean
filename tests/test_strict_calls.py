@@ -12,7 +12,8 @@ import sys
 
 from pastalean import Session
 from pastalean.backend.lean import run_program
-from pastalean.strict import digest
+from pastalean.calls import propose
+from pastalean.strict import Outside, digest
 from bounded import watch
 from test_strict_rules import refused
 
@@ -90,7 +91,8 @@ LOOPS = [
      [("(-1 : Int)", "(0 : Int)"), ("x_2 := ys", "x_2 := xs")]),
 ]
 
-#: Near ones, refused: source, reason, a part of the detail or of the backend's answer.
+#: Near ones, refused: source, reason, a part of the detail or of the backend's answer. `blocks`: this rule refuses, for the
+#: reason that comes after, and the rule `blocks` takes it.
 KEPT_OUT = [
     ("def f(n: int) -> int:\n    return g(n)\n\ndef g(n: int) -> int:\n    return f(n)\n", "entry-not-unique", ""),
     ("def h(n: int) -> int:\n    return f(n)\n\ndef f(n: int) -> int:\n    return g(n)\n\ndef g(n: int) -> int:\n    return f(n)\n",
@@ -121,19 +123,19 @@ KEPT_OUT = [
     (LOOPS[0][0] + "\ndef f(a: list[int], b: list[int]) -> None:\n    put(a, b)\n", "unsupported-effects-or-types", "call-of-a-loop"),
     ("def f(a: list[int], b: list[int]) -> None:\n    for x in a:\n        b.append(x)\n    b.append(x)\n",
      "unsupported-effects-or-types", "unbound name x"),
-    ("def f(a: list[int], x: int) -> None:\n    for x in a:\n        a.append(x)\n", "unsupported-effects-or-types", "target"),
+    ("def f(a: list[int], x: int) -> None:\n    for x in a:\n        a.append(x)\n", "blocks", "target"),
     ("def f(a: list[int], b: list[int]) -> None:\n    for x in a:\n        for y in b:\n            b.append(x)\n",
-     "unsupported-effects-or-types", "loop"),
-    ("def f(a: list[int], b: list[int]) -> None:\n    for x in a:\n        b.append(x)\n    else:\n        b.append(1)\n", "", ""),
+     "blocks", "loop"),
+    ("def f(a: list[int], b: list[int]) -> None:\n    for x in a:\n        b.append(x)\n    else:\n        b.append(1)\n", "blocks", "For"),
     ("def f(a: list[int], b: list[int]) -> None:\n    n = 0\n    for x in a:\n        b.append(n)\n        n += 1\n",
-     "unsupported-effects-or-types", "in a loop: AugAssign"),
+     "blocks", "in a loop: AugAssign"),
     ("def f(a: list[int], b: list[int]) -> None:\n    for x in [1, 2]:\n        b.append(x)\n", "", ""),
     # Outside of this fragment.
-    (NOTE + "def f(a: list[int], n: int) -> None:\n    if n > 0:\n        note(a)\n", "unsupported-effects-or-types", "If"),
-    (NOTE + "def f(a: list[int], n: int) -> None:\n    for i in range(n):\n        note(a)\n", "unsupported-effects-or-types", "For"),
+    (NOTE + "def f(a: list[int], n: int) -> None:\n    if n > 0:\n        note(a)\n", "blocks", "If"),
+    (NOTE + "def f(a: list[int], n: int) -> None:\n    for i in range(n):\n        note(a)\n", "blocks", "For"),
     (NOTE + "def f(a: list[int], r: list[list[int]]) -> None:\n    note(a)\n    r.append(a)\n", "unsupported-effects-or-types", "name-or-type"),
-    (NOTE + "def f(a: list[int]) -> int:\n    note(a)\n    return a[0] // a[1]\n", "unsupported-effects-or-types", "BinOp"),
-    (NOTE + "def f(a: list[int]) -> int:\n    note(a)\n    return a.pop()\n", "unsupported-effects-or-types", "Call"),
+    (NOTE + "def f(a: list[int]) -> int:\n    note(a)\n    return a[0] // a[1]\n", "blocks", "BinOp"),
+    (NOTE + "def f(a: list[int]) -> int:\n    note(a)\n    return a.pop()\n", "blocks", "Call"),
     (NOTE + "def f(a: list[int]) -> None:\n    b = [a]\n    note(b)\n", "unsupported-effects-or-types", "name-or-type"),
     (NOTE + "def f(a: list[int]) -> int:\n    note(a)\n", "unsupported-effects-or-types", "end-without-return"),
 ]
@@ -147,7 +149,7 @@ def show_(f, names, args):
         x = f(*args)
         if type(x) is list:
             x = next((n for n, v in names if v is x), "new") + repr(x)
-    except (IndexError, ValueError) as e:
+    except (IndexError, ValueError, ZeroDivisionError) as e:
         x = f"{type(e).__name__} {e}"
     print(x, *(repr(v) for _, v in names))
 """]
@@ -164,6 +166,7 @@ SHOWN = """
 class Shown (α : Type) where shown : α → List (String × Ref (List Int)) → HeapM Val String
 instance : Shown Unit := ⟨fun _ _ => pure "None"⟩
 instance : Shown Int := ⟨fun n _ => pure (toString n)⟩
+instance : Shown Bool := ⟨fun b _ => pure (if b then "True" else "False")⟩
 instance : Shown (Ref (List Int)) := ⟨fun r names => do
   return ((names.find? (·.2 == r)).map (·.1)).getD "new" ++ toString (← readRef r)⟩
 def show_ (p : HeapM Val String) : IO Unit := match p.run ⟨fun _ => none, 0, fun _ _ => rfl⟩ with
@@ -206,9 +209,12 @@ def in_lean(code, calls):
         lines.append("  show_ (" + "\n".join(heap) + " : HeapM Val String)")
     head, _ = code.rsplit("end PastaLean.User.Root", 1)
     if "inductive Val" not in code:  # No list at all: the functions are values.
-        lines = [f"  IO.println ({name} {args.replace(',', '')} : Int)" for name, _, args in calls]
+        lines = [f"  IO.println ({name} {' '.join(f'({a})' for a in args.split(',') if a.strip())} : Int)" for name, _, args in calls]
         return head + "def main_ : IO Unit := do\n" + "\n".join(lines) + "\nend PastaLean.User.Root\n"
-    return head + SHOWN + "def main_ : IO Unit := do\n" + "\n".join(lines) + "\nend PastaLean.User.Root\n"
+    shown = SHOWN
+    if "Storable Val (List Int)" not in code:  # Cells, and no list among them.
+        shown = re.sub(r"instance : Shown \(Ref .*?(?=\ndef show_)", "", SHOWN, flags=re.S)
+    return head + shown + "def main_ : IO Unit := do\n" + "\n".join(lines) + "\nend PastaLean.User.Root\n"
 
 
 def compared(programs):
@@ -222,6 +228,9 @@ def compared(programs):
         said.append(in_python(source, calls))
     run = run_program(head + "\n".join(texts) + "\ndef main : IO Unit := do\n" + "\n".join(mains) + "\n", timeout=240)
     want, got = "".join(said).splitlines(), run.stdout.splitlines()
+    # An index beyond 64 bits: the same exception, with the text of a smaller one (docs/strict-rules.md).
+    far = "cannot fit 'int' into an index-sized integer"
+    got = [re.sub(r"list (assignment )?index out of range", far, g) if far in w else g for w, g in zip(want, got)] + got[len(want):]
     if want != got:
         at = next((i for i, (a, b) in enumerate(zip(want, got)) if a != b), min(len(want), len(got)))
         flat = [(s, c) for s, _, cs in programs for c in cs]
@@ -454,7 +463,10 @@ def bare(s):
     text = source.replace("append(v)", "append(1)")
     info, _ = ask(text, facts_of(text, *zip(places, ["live-int-list"] * 4)), "argument-type-unjustified", "f@5:4/1")
     assert [g["type"] for g in info["given"]] == ["list[int]"] * 2
-    for value in ("True", "'a'", "None", "1.0"):
+    # `True` is no integer, whatever the fact says: `blocks` knows its type, so the place is named.
+    text = source.replace("a[0]", "True")
+    ask(text, facts_of(text, *zip(places, kinds)), "argument-type-unjustified", places[3])
+    for value in ("'a'", "None", "1.0"):
         text = source.replace("a[0]", value)
         ask(text, facts_of(text, *zip(places, kinds)), "unsupported-effects-or-types", "Constant")
     # One parameter with its annotation: its rule is the one of before, and a fact that denies it is refused.
@@ -523,6 +535,15 @@ def main():
             programs.append((source, code, [(cert["entry"], *c) for c in calls]))
         for source, reason, part in KEPT_OUT:
             info, result = s.strict_candidate(source.encode())
+            if reason == "blocks":
+                assert result is not None and info["rule"] == "blocks", (source, info)
+                try:
+                    propose(ast.parse(source))
+                except Outside as why:
+                    assert part in str(why), (source, why)
+                else:
+                    raise AssertionError(source)
+                continue
             assert result is None and (info["reason"] == reason or not reason), (source, info)
             assert part in info.get("detail", "") + str(info.get("error")), (source, info)
         # An entry that is named, when no other function decides it; and the mode that was asked for.

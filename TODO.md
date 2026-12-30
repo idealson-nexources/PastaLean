@@ -135,9 +135,7 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   allocation or a Storable instance. Typed nested list indexing now follows checked edges.
   An argument may write to the receiver, replace the edge that led to it, or raise: the receiver
   is kept as a reference, then the arguments run, then the list is written from what it holds
-  (`tests/test_heap_order.py`). An augmented assignment whose target and value both act on the
-  heap is refused, because its target would be evaluated twice: evaluate it once, and admit it.
-  Cover slices, rebinding in control flow and list comprehensions before widening the fragment.
+  (`tests/test_heap_order.py`). Cover slices, rebinding in control flow and list comprehensions before widening the fragment.
 
 - **Cyclic lists: what is refused at run time.** `==` between lists and `is` between integers
   answer `Unsupported`, which is no exception of Python. Structural equality needs a check of
@@ -146,15 +144,16 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **Strict candidates** ([docs/strict-rules.md](docs/strict-rules.md)). The rules cover one straight
   function (exact integers with `+ - *`, `len`, `append` at a parameter or at a constant element of it,
   `ValueError` with a literal) or one function on integers and lists with branches, locals and loops over
-  `range(n)` or a list, or one function on a `dict[str, list[int]]`, or straight functions on lists that call each
-  other. Missing: nested loops, `return` in a loop,
-  `and`/`or`/`not`, `//` and `%`, loops in heap mode that do more
-  than append ([docs/loops-with-writes.md](docs/loops-with-writes.md)), two names for one list outside of a dict, an index inside its
-  list for a reason that needs an invariant, a loop over the keys of a dict, calls inside branches and loops, recursion,
+  `range(n)` or a list, or one function on a `dict[str, list[int]]`, or functions on lists that call each other,
+  with branches, loops, item writes and `pop`. Missing: `return` in a loop, `while`, calls next to a loop that ends only
+  when two lists are not one ([docs/loops-with-writes.md](docs/loops-with-writes.md)), two names for one list outside of a dict, an index inside its
+  list for a reason that needs an invariant, a loop over the keys of a dict, recursion,
   and a check of the facts where the function is called.
 - **A function without list that raises, called in heap mode**: `def no(n: int) -> None: raise ValueError("x")`, and
   `no(1)` in a function that writes in a list. `no` is emitted in `PyExcept`, whose `IO` has no way into `HeapM`: Lean refuses
-  the text. An item of a list display (`[1, 2][0]`) in heap mode has no `PyGetItem`: refused by Lean as well.
+  the text. An item of a list display (`[1, 2][0]`) in heap mode has no `PyGetItem`: refused by Lean as well. So is a list display
+  in a program where no annotation speaks of lists (`len([1, n])`): `Val` has no place for it.
+- **`pop` in a branch of a ternary, value mode**: refused by Lean (an unknown name). In heap mode it works.
 - **Split functions** ([docs/split.md](docs/split.md)). `split` finds the pure calls of one function and leaves the rest
   to an interpreter. Missing: loops, `try` and `d[k] = v` around the regions, a pure loop written in the function itself
   rather than called, arguments of `append` with effects, an implementation of `Runtime` here, the line that runs.

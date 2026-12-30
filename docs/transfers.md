@@ -8,7 +8,7 @@
 
 | Rule | Programs | State |
 |---|---|---|
-| `xs[k] = e`, `xs[k] += e`, branches that return, `bool` results | `parcel`, `dial` | to do |
-| `xs.pop()`, `xs.pop(k)` | `undo`, `counter_queue` | to do |
-| `//`, `%` | `coins`, `shift_plan` | to do |
-| `for` with integers that change and writes: `range`, a list | `water_meter`, `smooth` | to do |
+| `xs[k] = e`, `xs[k] += e`, branches that return, `bool` results | `parcel`, `dial` | all taken by `blocks`, unchanged |
+| `xs.pop()`, `xs.pop(k)` | `undo`, `counter_queue` | all taken by `blocks`, unchanged |
+| `//`, `%` | `coins`, `shift_plan` | all taken by `blocks`, unchanged |
+| `for` with integers that change and writes: `range`, a list | `water_meter`, `smooth` | all taken by `blocks`, unchanged |

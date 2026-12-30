@@ -1,10 +1,12 @@
 """Admission by rules: new functions and renamed ones pass; captures, invented facts and hidden writes do not.
 
-Needs a backend. Every admission here comes with a theorem that the kernel accepted on the emitted definition."""
+Needs a backend. Every admission here comes with a theorem that the kernel accepted on the emitted definition.
+Only the rules for one function are tried: `test_strict_blocks.py` runs what `calls` and `blocks` take of the forms that these
+refuse."""
 import copy
 import re
 
-from pastalean import Session
+from pastalean import Session, strict
 from pastalean.strict import candidate, propose, Outside
 import ast
 
@@ -468,6 +470,7 @@ def lists(s):
 
 def main():
     checks = 0
+    strict.file_candidate = lambda session, text, tree, info, reject, *others: reject("unsupported-effects-or-types")
     with Session(mode="run", best_effort=False) as s:
         for source, (mode, facts, reads, writes) in ADMITTED.items():
             info, result = s.strict_candidate(source.encode())

@@ -11,6 +11,8 @@ from .strict import FIXED, SIGNS, TYPES, Outside, signature, span
 
 FACTS_SCHEMA = 1
 CONCLUSIONS = {"int": "exact-int", "ints": "live-int-list", "rows": "live-list-of-int-lists"}
+#: The facts of the entry besides the types of its parameters, in the order of `CallsTask.lean`.
+ORDER = ("builtin-len", "builtin-ValueError", "append-succeeds", "allocation-unobserved", "functions-kept", "calls-succeed")
 RESULTS = {"int": "int", "list[int]": "ints", "None": None}
 
 
@@ -138,18 +140,20 @@ def prepare(tree, entry, facts, source, types):
 class Reading:
     """One function, numbered as `Calls.Fn`: the text of its body, its writes, the obligations of its calls."""
 
+    results = RESULTS
+
     def __init__(self, fn, before, module):
         self.fn, self.before, self.module = fn, before, module
         self.names = signature(fn)
         self.kinds = {a.arg: TYPES.get(ast.unparse(a.annotation)) if a.annotation else None for a in fn.args.args}
-        if None in self.kinds.values() or fn.returns and ast.unparse(fn.returns) not in RESULTS:
+        if None in self.kinds.values() or fn.returns and ast.unparse(fn.returns) not in self.results:
             raise Outside("type")
         if set(self.names) & module:
             raise Outside("name-capture")
         self.params = [self.kinds[n] for n in self.names]
         self.arguments = list(self.names)
         # Without annotation, the last statement says what the result is.
-        self.result = RESULTS[ast.unparse(fn.returns)] if fn.returns else "?"
+        self.result = self.results[ast.unparse(fn.returns)] if fn.returns else "?"
         self.writes, self.obligations, self.seen = [], [], set()
         self.loops = False
         self.body = self.steps(fn.body)
@@ -312,21 +316,21 @@ class Reading:
         return said
 
 
-def propose(tree, entry=None):
-    """The certificate of a file of functions, the obligations of its inner calls, and the readings."""
+def propose(tree, entry=None, rule="calls", reading=None, order=ORDER):
+    """The certificate of a file of functions, the obligations of its inner calls, and the readings. `reading` reads one
+    function, `order` is that of the facts besides the types of the parameters: `blocks.py` has its own."""
     functions, entry = functions_of(tree, entry)
     if functions[entry].returns is None:
         raise Outside(f"entry-type-missing: the result of `{entry}`")
     before = {}
     for fn in functions.values():
-        before[fn.name] = Reading(fn, dict(before), set(functions))
+        before[fn.name] = (reading or Reading)(fn, dict(before), set(functions))
     main = before[entry]
     facts = [[CONCLUSIONS[k], i] for i, k in enumerate(main.params)]
     seen = set().union(*(r.seen for r in before.values()))
-    facts += [[f] for f in ("builtin-len", "builtin-ValueError", "append-succeeds", "allocation-unobserved",
-                            "functions-kept", "calls-succeed") if f in seen]
+    facts += [[f] for f in order if f in seen]
     obligations = [o for r in before.values() for o in r.obligations]
-    return dict(rule="calls", mode="heap", entry=entry, functions=[[n, r.body, r.writes] for n, r in before.items()],
+    return dict(rule=rule, mode="heap", entry=entry, functions=[[n, r.body, r.writes] for n, r in before.items()],
                 facts=facts, obligations=[[o["id"], o["callee"], o["parameter"], o["conclusion"], *o["argument"][:2]]
                                           for o in obligations]), obligations, before
 
@@ -338,7 +342,7 @@ def with_results(tree, readings):
     tree, given = copy.deepcopy(tree), []
     for fn in tree.body:
         if fn.returns is None:
-            text = next(t for t, k in RESULTS.items() if k == readings[fn.name].result)
+            text = next(t for t, k in readings[fn.name].results.items() if k == readings[fn.name].result)
             fn.returns = with_type(fn, text)
             given.append(dict(function=fn.name, type=text))
     return tree, given
@@ -354,7 +358,7 @@ class Declared:
         self.loops = any(isinstance(n, ast.For) for n in ast.walk(fn))
 
 
-def refusals(tree):
+def refusals(tree, reading=None):
     """For each function of the file, why this rule does not read it, or `None`; the others are taken as they declare
     themselves. For `diagnose`: the selector stops at the first."""
     functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
@@ -366,7 +370,7 @@ def refusals(tree):
     found = {}
     for name, fn in order.items():
         try:
-            declared[name].result = Reading(fn, declared, set(functions)).result
+            declared[name].result = (reading or Reading)(fn, declared, set(functions)).result
             found[name] = "recursion" if name in called(fn, functions) else None
         except Outside as why:
             found[name] = str(why)

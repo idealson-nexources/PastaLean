@@ -561,9 +561,8 @@ class ASTToJsonLeanVisitorBase:
     def visit_Compare(self, node):
         """Translates ast.Compare (e.g., a <= b) to a JSON IR node.
 
-        Chained comparisons like `a < b < c` are expanded to `(a < b) and (b < c)`, the
-        same desugaring Python uses (each middle operand is evaluated once at the IR level
-        here; side-effecting middle operands are out of scope)."""
+        Chained comparisons like `a < b < c` are expanded to `(a < b) and (b < c)`,
+        marked `_chain`: the backend refuses it when a middle operand has an effect, which would run twice."""
         operands = [self.visit(node.left)] + [self.visit(c) for c in node.comparators]
         comparisons = [
             self._single_compare(operands[i], node.ops[i], operands[i + 1])
@@ -575,6 +574,7 @@ class ASTToJsonLeanVisitorBase:
             "node_type": "BoolOp",
             "op": "and",
             "values": comparisons,
+            "_chain": True,
         }
     
     def _node_segment(self, node):

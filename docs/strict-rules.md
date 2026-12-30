@@ -191,8 +191,35 @@ branches, other loops than the one below, a list put in another list.
 - `for x in xs:` with nothing but appends in it, in a function that calls none of the file and that none calls. The list is
   read again at each turn, as in Python, so the written list may be the same one ([loops-with-writes.md](loops-with-writes.md)).
 
-A file of one function goes to the rules above as before, unless `facts` or `entry` is given, or the rule for lists refuses it
-for `loop-in-heap-mode`.
+A file of one function goes to the rules above as before, unless `facts` or `entry` is given, or those rules refuse it, or the backend
+does (an index that nothing keeps inside: here it is an `IndexError`).
+
+## The same with branches, loops, item writes and `pop` (`Blocks.lean`)
+
+Rule `blocks`, tried when `calls` refuses the file. It has what `calls` has, and besides:
+
+- branches, with a `return` on some of the paths; the result may be `bool`; `and`, `or`, `not`, comparisons;
+- `//` and `%`, which may raise; `xs[k] = e`, `xs[k] += e`, `xs.pop()`, `xs.pop(k)`, on a list that has a name or `r[k]`;
+- `for i in range(e):` and `for x in xs:`, with `break`, `continue`, `else`, integers that change in the body, writes, calls
+  and loops in it. No `return` in a loop.
+
+Python's order: in `xs[k] = e` the value, the list, the index; in `xs[k] += e` the list, the index, the item, then `e`,
+and the place is looked at again for the write. The name that a loop binds first is not read after it.
+
+A loop over a list asks for the item at each turn, as in Python, when its body may change a list (`Source.items`): so
+a list that grows has more turns. When the body changes no list that was there before (`Block.quiet`), the certificate says
+`for v in kept(xs)`, a loop over the items of the start (`Source.kept`). `kept_is_live` and `kept_is_live_else` prove that this does what
+the first does.
+
+- `Blocks.table fns n` is the meaning, a tree where each step holds what comes after it. Theorem at each translation: as for `calls`,
+  `∀ x₀ …, f x₀ … = (table fns n).int [x₀, …]`, whatever the aliases. The state of a loop is the tuple of the integers that its
+  body changes, on both sides: the loops are equal turn by turn, whether they end or not.
+- `table_good`, `inner_arguments` (`BlocksSound.lean`): as for `calls`, with `ZeroDivisionError`, and the `OverflowError` of `pop`, among the ends; and the function ends. They
+  hold of the functions without a loop over a list that may change; one with such a loop calls nothing and nothing calls it.
+- The same theorems say that a function changes only what its arguments lead to, or what it has made.
+- A program with more than 400 paths and steps is refused (`too many paths`), or when the proof takes too long.
+
+Not read: recursion, `while`, slices, a comparison of three parts, a list put in another one, lists other than of integers.
 
 ## What is proved
 
@@ -212,6 +239,8 @@ What is not proved here:
   translation, not a theorem;
 - that `Flow.value` is what CPython does; `builtin-range` says that `range` is the built-in one;
 - that `Fn.run` is what CPython does: `readRef`, `modifyRef` and `listRefAt` are the runtime of `--heap`;
+- the text of the `IndexError` for `xs[k]` with `k` beyond 64 bits: CPython says `cannot fit 'int' into an index-sized
+  integer`, the runtime what it says of any other index. The exception, and the heap, are the same;
 - the facts. `exact-int` and `live-int-list` say the exact built-in types: a subclass of `list` with its own
   `__len__` satisfies the annotation and not the fact. `builtin-len`, `builtin-ValueError` and
   `append-succeeds` (no memory error) have no counterpart in the theorems.
@@ -221,4 +250,4 @@ What is not proved here:
 A refusal gives its first reason; [diagnose.md](diagnose.md) gives all of them.
 
 Tests: `tests/test_strict.py` (without backend), `tests/test_strict_rules.py`, `tests/test_strict_shelves.py`,
-`tests/test_strict_calls.py`.
+`tests/test_strict_calls.py`, `tests/test_strict_blocks.py` (`random SEED`: files at random, run by CPython too).

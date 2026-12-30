@@ -551,25 +551,45 @@ def candidate(session, source: bytes, requested="auto", facts=None, types="rules
         certificate, rule = propose(fn)
     except Outside as why:
         info["detail"] = str(why)
-        if "loop-in-heap-mode" in str(why):  # A loop that writes for the caller: only `calls.py` reads it.
+        # A loop that writes for the caller, an item write, a truth value: only `calls.py` and `blocks.py` read them.
+        if type(why) is Outside and str(why) not in ("signature", "name-capture"):
             return file_candidate(session, text, tree, info, reject, facts, types, entry)
         return reject("local-list-escapes" if isinstance(why, Escapes) else "unsupported-effects-or-types")
     mode = certificate["mode"]
     info.update(rule=rule, mode=mode, facts=labels(certificate["facts"]), certificate=certificate)
     if requested not in ("auto", mode):
         return reject("observable-state-requires-heap" if mode == "heap" else "mode-outside-rule")
-    return certified(session, text, info, reject)
+    info, result = certified(session, text, info, reject)
+    if result is None and requested in ("auto", "heap"):
+        # An index that nothing keeps inside, a loop in a loop: `blocks.py` says how these end.
+        other = dict(schema=1, source=info["source"], requested=requested, mode=None, rule=None, facts=[], span=None,
+                     status="refused", reason=None)
+        again = file_candidate(session, text, tree, other, lambda why: (other.update(reason=why) or other, None), facts, types, entry)
+        if again[1] is not None:
+            return again
+    return info, result
 
 
 def file_candidate(session, text, tree, info, reject, facts, types, entry):
-    """Functions that call each other (`calls.py`)."""
-    from . import calls
+    """Functions that call each other: the rule `calls`, or `blocks` for what the first does not read."""
+    from . import blocks, calls
     info.update(rule="calls", types=types, obligations=[], given=[], nodes=[
         [type(n).__name__, span(n)] for n in ast.walk(tree) if hasattr(n, "lineno")])
     try:
         typed, given = calls.prepare(tree, entry, facts, info["source"], types)
         info["given"] = given
-        certificate, info["obligations"], readings = calls.propose(typed, entry)
+        try:
+            certificate, info["obligations"], readings = calls.propose(typed, entry)
+        except calls.Unjustified:
+            raise
+        except Outside as why:
+            try:
+                certificate, info["obligations"], readings = blocks.propose(typed, entry)
+            except calls.Unjustified:
+                raise
+            except Outside as other:
+                raise Outside(f"{why}, {other}") from None
+            info["rule"] = "blocks"
         bare = {o for g in given for o in g["obligations"]}
         for o in info["obligations"]:
             o["declared"] = o["id"] not in bare
@@ -590,7 +610,9 @@ def file_candidate(session, text, tree, info, reject, facts, types, entry):
         info["detail"] = str(why)
         return reject("fact-refused")
     except Outside as why:
-        info["detail"] = ", ".join(filter(None, [info.get("detail"), str(why)]))
+        info["detail"] = ", ".join(dict.fromkeys(filter(None, f"{info.get('detail') or ''}, {why}".split(", "))))
+        if len(tree.body) == 1:  # refused by the rules for one function too
+            info["rule"] = None
         code = str(why).split(":")[0]
         return reject(code if code in ("entry-not-unique", "entry-type-missing") else "unsupported-effects-or-types")
     if unmet:

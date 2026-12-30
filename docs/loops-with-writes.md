@@ -30,30 +30,19 @@ Tried only when the rule for lists refuses a function for `loop-in-heap-mode` al
 functions. Tests: `LOOPS` in `tests/test_strict_calls.py`; one wrong translation there stops at the length that the list
 had before the first turn, and is refused.
 
-## 2. Next: integers that change in the body
+## 2. Open: integers, `range`, calls, branches, item writes, `pop` (`Blocks.lean`)
 
-`n += 1` in the body makes the emitted state a tuple of the names that the body assigns, in the order of their `let mut`,
-with the number of the turn; the meaning has an `Env`. Needed:
+See [strict-rules.md](strict-rules.md). The meaning is written on a state of the same type as the emitted one, the tuple of the integers that
+change, with the number of the turn for a loop that asks for the item at each turn, and a `Bool` for `else` with `break`. So both
+loops are equal turn by turn, with no word on the end and no fact on aliases.
 
-1. `Step.each` with a list of steps as its body (`set`, `push`), and `turnsFrom` over `Nat × Env`.
-2. The two loops then have states of different types, and equality is lost when the loop does not end: `Lean.Loop` takes *some*
-   solution of its equation, not the least one (`repeatM_eq`), so two loops without end cannot be compared. Either
-   the loop ends, by `turns_fixed` (the list is made in the function and not written, or `range`), and a relation `R` kept by
-   each turn gives related ends by induction; or the meaning is written on a state of the same type as the emitted one, the tuple
-   of the names that change, and both loops are equal turn by turn as in 1, with no word on the end. The second needs
-   no fact on aliases: try it first.
-3. The names that the body assigns, slot by slot. `Lists.replaceLoop` already finds them for value mode.
+A loop ends when it goes over `range(n)`, or over a list with a body that changes no list that was there before: only then may
+the function call others and be called.
 
-## 3. Next: `range(n)`
+## 3. Left
 
-The emitted loop is a `for` over `pyRange n`, a list that nobody can write: `List.forM`, no unrolling. The
-meaning goes through the same list; `loop_same` by induction on the list. It ends, so calls inside of it may be allowed at once.
-
-## 4. Then: calls and branches in a loop
-
-- `inner_arguments` for a loop that may not end: either state it for every number of turns (each turn made from a heap where
-  the declared types hold gives such a heap again: `Grows` already says it for one append), or admit the call only when
-  `turns_fixed` applies: a list made in the function and never given away, or `range`.
-- Branches: `ite` in `Step`, both sides split as `closeHeap` does in `Lists`.
-- `pop`, `xs[k] = e` and `insert` in a loop come after their straight forms: `Grows` no longer holds of what they do to the lengths,
-  though the types stay.
+- Calls for a loop that may not end: state `inner_arguments` for every number of turns (each turn made from a heap where the
+  declared types hold gives such a heap again).
+- A loop over `xs` whose body writes only to other lists, `for x in xs: ys.append(x)`: it ends when the two are not one list, which
+  needs a fact on aliases. Item writes `xs[k] = e` in the body do not change the length, so the loop ends then too.
+- `return` in a loop, `while`, `range(a, b)`.

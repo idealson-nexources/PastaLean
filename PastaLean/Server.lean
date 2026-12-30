@@ -5,6 +5,7 @@ import PastaLean.PyAPI.Heap.Cyclic
 import PastaLean.PyVerify.Strict.Task
 import PastaLean.PyVerify.Strict.SplitTask
 import PastaLean.PyVerify.Strict.CallsTask
+import PastaLean.PyVerify.Strict.BlocksTask
 import TypeInfer
 
 /-!
@@ -73,12 +74,14 @@ def runTranslateTask (jsonTask : Json) (ctx : Core.Context) (env : Environment) 
     | .error message => return errorResponse s!"Error generating code: {message}"
   -- Syntactic desugaring (nested `for` targets, walrus, chained assign) runs before codegen; see
   -- `PyGens/Transform/Desugar.lean`.
-  let json ← if alreadyInferred then pure json else match PastaLean.desugarAst json with
+  let json ← if alreadyInferred then pure json else match PastaLean.desugarAst json (← PastaLean.heapModeRef.get) with
     | .ok desugared => pure desugared
     | .error message => return errorResponse s!"Error generating code: {message}"
   -- Type inference stamps `_ty` on binders whose Lean type the code generator would otherwise
   -- leave for Lean to guess (and get stuck on). See `TypeInfer/`.
   let json := if alreadyInferred then json else TypeInfer.stampNode (TypeInfer.ssaModule json)
+  -- Here too: the calls that write in the heap are marked after inference.
+  if let .error message := PastaLean.refuseRepeatedMiddle json then return errorResponse s!"Error generating code: {message}"
   let code? ← getCodeIO json target.toName ctx env checkCode
   pure <| match code? with
     | .ok code => successResponse target code
@@ -160,7 +163,8 @@ def runCertifyTask (jsonTask : Json) (env : Environment) : IO Json := do
   let .ok code := jsonTask.getObjValAs? String "code"
     | return errorResponse "certify: missing 'code' field or it is not a string"
   let check := if PastaLean.Strict.Splits.asks jsonTask then PastaLean.Strict.Splits.certify
-    else if PastaLean.Strict.Calls.asks jsonTask then PastaLean.Strict.Calls.certify else PastaLean.Strict.certify
+    else if PastaLean.Strict.Calls.asks jsonTask then PastaLean.Strict.Calls.certify
+      else if PastaLean.Strict.Blocks.asks jsonTask then PastaLean.Strict.Blocks.certify else PastaLean.Strict.certify
   check jsonTask code fun code => do
     let st ← Lean.Elab.IO.processCommands (Parser.mkInputContext (stripImports code) "<certify>") {}
       (Command.mkState env {} {})
@@ -183,7 +187,7 @@ def runInferTypesTask (jsonTask : Json) : IO Json := do
   match PastaLean.lowerGenerators ast with
   | .error message => pure <| errorResponse message
   | .ok ast =>
-    match PastaLean.desugarAst ast with
+    match PastaLean.desugarAst ast (jsonTask.getObjValAs? Bool "heap" |>.toOption.getD false) with
     | .error message => pure <| errorResponse message
     | .ok ast => pure <| Json.mkObj [("result", Json.bool true), ("ast", TypeInfer.inferModule (TypeInfer.ssaModule ast))]
 

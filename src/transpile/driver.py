@@ -3086,7 +3086,7 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
     # per-statement translate loop, which cannot see across functions. Ferries JSON only — the
     # inference logic lives in Lean (`TypeInfer.inferModule`). On any failure the AST is unchanged.
     if ast_json.get("node_type") == "Module":
-        ast_json = client.infer_types(ast_json)
+        ast_json = client.infer_types(ast_json, heap=heap)
         if mode != "run":
             _LAST_FLOAT_DECIDES.extend(float_decides(ast_json))
         # Inference stamps operators that dispatch to a raising dunder; propagate those effects.

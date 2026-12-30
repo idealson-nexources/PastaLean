@@ -15,7 +15,7 @@ import itertools
 import json
 import sys
 
-from . import calls, split, strict
+from . import blocks, calls, split, strict
 from .strict import FIXED, RELATIONS, SIGNS, Outside, digest, span
 
 SCHEMA = 1
@@ -813,16 +813,25 @@ def file_structure(tree):
 
 
 def for_calls(tree):
-    """The rule for a file of functions that call each other: its refusal, and one for each function."""
+    """The two rules for a file of functions that call each other: their refusal, and one for each function, which are
+    those of the second, that reads more."""
+    rule = "calls"
     try:
         typed, _ = calls.prepare(tree, None, None, None, "rules")
-        certificate, obligations, _ = calls.propose(typed)
+        try:
+            certificate, obligations, _ = calls.propose(typed)
+        except calls.Unjustified:
+            raise
+        except calls.Outside:
+            rule = "blocks"
+            certificate, obligations, _ = blocks.propose(typed)
         why = None
     except calls.Untyped as no:
         certificate, obligations, why = None, no.obligations, f"argument-type-unjustified: {no}"
     except calls.Outside as no:
         certificate, obligations, why = None, [getattr(no, "obligation", None)], str(no)
-    return dict(taken=why is None, why=why, entry=certificate and certificate["entry"], functions=calls.refusals(tree),
+    return dict(taken=why is None, rule=rule, why=why, entry=certificate and certificate["entry"],
+                functions=calls.refusals(tree, blocks.Reading if rule == "blocks" else None),
                 obligations=[o for o in obligations if o])
 
 
@@ -857,8 +866,7 @@ def diagnose(source, session=None):
             taken_by=[r for r in RULES if not any(o["stage"] == "selector" for o in stops(obstacles, r))],
             split=for_split(tree, name) if where == "module" else f"defined in a {where}",
             counterfactual=counterfactual(fn, functions, module)))
-    if len(functions) == len(tree.body) == 1 and any(
-            o["code"] == "loop-in-heap-mode" for o in report["functions"][0]["obstacles"]):
+    if len(functions) == len(tree.body) == 1:  # what the selector tries when the rules for one function fail
         report["calls"] = for_calls(tree)
     if session is not None:
         info, _ = session.strict_candidate(data)
@@ -871,7 +879,7 @@ def diagnose(source, session=None):
             report["functions"][at]["obstacles"].append(dict(
                 phase="certificate", code=f"refused-{stage}", function=fn.name, node=type(fn).__name__, span=span(fn),
                 says=str(error.get("why") if isinstance(error, dict) else error)[:500], stage="backend",
-                rules=[info["rule"] if info["rule"] in (*RULES, "calls") else "straight"]))
+                rules=[info["rule"] if info["rule"] in (*RULES, "calls", "blocks") else "straight"]))
     return report
 
 

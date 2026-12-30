@@ -1,0 +1,335 @@
+"""Functions with branches, loops, item writes and `pop` (`PastaLean/PyVerify/Strict/Blocks.lean`).
+
+Needs a backend. `CPYTHON` is the interpreter that the emitted programs are compared with. `python3 test_strict_blocks.py
+random [seed]`: only the files at random;
+`elsewhere`: the forms that the rules for one function refuse and that this one takes."""
+import ast
+import copy
+import json
+import random
+import re
+import sys
+from pathlib import Path
+
+from pastalean import Session
+from bounded import watch
+from test_strict_calls import Maker, compared, refused, rename
+
+HERE = Path(__file__).resolve().parent / "transfers"
+
+
+def transfer(name):
+    """A program that was chosen before the rule, and its calls, in the form that `compared` takes."""
+    case = next(c for c in json.loads((HERE / "cases.json").read_text())["cases"] if c["file"] == f"{name}.py")
+    calls = []
+    for call in case["calls"]:
+        # `compared` takes a name with `r` for a list of lists.
+        *made, last = re.sub(r"\br\b", "q", call).split("; ")
+        calls.append((";".join(m.replace(" ", "") for m in made), last[last.index("(") + 1:-1]))
+    return (HERE / case["file"]).read_text(), calls
+
+
+#: The body of a loop that reads the list as it was before the first turn.
+FROZEN = ("PastaLean.iterStepM p'_hc_of_x_1 p'_hc_size_x_1 p'_hc_at_x_1",
+          "(if p'_hc_at_x_1 < p'_hc_size_x_1 then PastaLean.iterStepM p'_hc_of_x_1 p'_hc_size_x_1 p'_hc_at_x_1 else pure none)")
+#: Source, calls, wrong translations: a change of the emitted text.
+ADMITTED = [
+    (*transfer("parcel"), [("> limit", "≥ limit"), ("return Bool.false", "return Bool.true")]),
+    (*transfer("dial"), [("value < low", "value ≤ low")]),
+    (*transfer("undo"), [("popItemM moves (-1 : Int)", "popItemM moves (0 : Int)"), ("≤ kept", "< kept")]),
+    (*transfer("counter_queue"), [("popItemM waiting place", "getItemM waiting place")]),
+    (*transfer("coins"), [("pyFloorDivM amount coin", "pyFloorDivM coin amount")]),
+    (*transfer("shift_plan"), [("setItemM plan there saved", "setItemM plan here saved")]),
+    (*transfer("water_meter"), [("total +ₚ (1 : Int)", "total +ₚ (2 : Int)"), ("p'_broke_1 := true", "p'_broke_1 := false")]),
+    (*transfer("smooth"), [("changed +ₚ (1 : Int)", "changed"), ("p'_hc_at_level_1 + 1", "p'_hc_at_level_1 + 2")]),
+    # The list grows while the loop goes over it, up to `n` items.
+    ("def grow(xs: list[int], n: int) -> int:\n    turns = 0\n    for x in xs:\n        turns += 1\n        if len(xs) < n:\n"
+     "            xs.append(x + 1)\n    return turns\n",
+     [("a=[1]", "a, 5"), ("a=[]", "a, 5"), ("a=[1,2,3]", "a, 2")],
+     [FROZEN, ("turns +ₚ (1 : Int)", "turns +ₚ x"), ("< n", "≤ n")]),
+    # `continue`, `break`, `else`, and what the loop has changed read after it.
+    ("def total(xs: list[int], cap: int) -> int:\n    s = 0\n    seen = 0\n    for x in xs:\n        if x == 0:\n            continue\n"
+     "        if s > cap:\n            seen = -1\n            break\n        s += x\n        xs[0] = s\n    else:\n        seen = len(xs)\n"
+     "    return s * 10 + seen\n",
+     [("a=[1,0,2]", "a, 9"), ("a=[4,4,4]", "a, 3"), ("a=[]", "a, 0"), ("a=[0,0]", "a, -1")],
+     [FROZEN, ("p'_broke_1 := true", "p'_broke_1 := false"), ("seen := -(1 : Int)", "seen := (1 : Int)"), ("(!p'_broke_1)", "(p'_broke_1)")]),
+    # Loops in loops: `break` leaves the inner one only.
+    ("def grid(xs: list[int], n: int) -> int:\n    k = 0\n    for i in range(n):\n        for j in range(i):\n"
+     "            if (i + j) % 2 == 0 and not j == 1:\n                xs.append(i * j)\n            elif j > 3 or i < 2:\n                break\n"
+     "            k += 1\n        k -= 1\n    return k\n",
+     [("a=[]", "a, 6"), ("a=[1]", "a, 0"), ("a=[1]", "a, -4")],
+     [("j > (3 : Int)", "j > (2 : Int)"), ("pyRange i", "pyRange n"), ("k -ₚ (1 : Int)", "k")]),
+    # Integers beyond 64 bits in the middle of a sum, and back.
+    ("def swing(xs: list[int], n: int) -> int:\n    s = 0\n    for i in range(n):\n        s += xs[i] * 1000000000000000000000\n        xs[i] = s\n"
+     "    for i in range(n):\n        s -= xs[i] // 3 % 1000\n    return s % 1000000007 - s // 7\n",
+     [("a=[9223372036854775807,-9223372036854775807]", "a, 2"), ("a=[5,-7,2]", "a, 3"), ("a=[1]", "a, 2"), ("a=[]", "a, 0")],
+     [("(1000 : Int)", "(1001 : Int)"), ("(3 : Int)", "(4 : Int)")]),
+    # Truth values: `and` and `or` stop, `not`, a comparison of three parts, a call that writes in a condition.
+    ("def between(a: int, b: int, c: int) -> bool:\n    return a < b <= c\n\ndef push(xs: list[int], n: int) -> bool:\n    if between(0, n, 9):\n"
+     "        xs.append(n)\n        return True\n    raise ValueError(\"no\")\n\ndef both(xs: list[int], n: int) -> bool:\n"
+     "    return push(xs, n) and push(xs, n + 1) or len(xs) == 0\n",
+     [("a=[]", "a, 1"), ("a=[]", "a, 9"), ("a=[]", "a, 0")],
+     [("b ≤ c", "b < c"), ("== (0 : Int)", "!= (0 : Int)"), ("n +ₚ (1 : Int)", "n +ₚ (2 : Int)")]),
+    # What is written before `pop` is read before it; an item of an inner list; the target is evaluated once.
+    ("def pops(xs: list[int], rows: list[list[int]], n: int) -> int:\n    k = xs[0] + xs.pop(0) * len(xs)\n    rows[0][-1] -= xs.pop()\n"
+     "    xs.pop(n)\n    rows[n].pop()\n    return k // n - k % n\n",
+     [("a=[1,2,3,4,5];r=[a,[7]]", "a, r, 1"), ("a=[1,2,3];b=[4];r=[b,[7]]", "a, r, 0"), ("a=[1];r=[a]", "a, r, 0"), ("a=[];r=[a]", "a, r, 0")],
+     [("popItemM xs n", "popItemM xs (0 : Int)"), ("pyModM k n", "pyModM n k")]),
+    # Calls: in a loop, with a summary that writes; the result of one is the index of the other.
+    ("def step(cursor: list[int]) -> int:\n    cursor[0] += 1\n    return cursor[0] - 1\n\ndef reset(scores: list[int], factor: int) -> int:\n"
+     "    total = 0\n    for i in range(len(scores)):\n        total += scores[i] * factor\n        scores[i] = 0\n    return total\n\n"
+     "def turns(scores: list[int], cursor: list[int], n: int) -> int:\n    for i in range(n):\n        scores[step(cursor) % len(scores)] += reset(scores, i)\n"
+     "    return cursor[0]\n",
+     [("a=[1,2,3];c=[0]", "a, c, 4"), ("a=[1,2]", "a, a, 3"), ("a=[];c=[5]", "a, c, 1"), ("a=[1];c=[]", "a, c, 0"), ("a=[1];c=[]", "a, c, 1")],
+     [("reset scores i", "reset scores (1 : Int)"), ("step cursor", "step scores")]),
+]
+
+HEAD = "def note(xs: list[int]) -> None:\n    xs.append(len(xs))\n\n"
+LOOP = "def f(xs: list[int], n: int) -> int:\n    k = 0\n    xs[0] = k\n    for {}:\n        {}\n    return k\n"
+#: Near ones, refused: source, a part of the detail.
+KEPT_OUT = [
+    # A name that Python may not have bound.
+    (LOOP.format("i in range(n)", "k += i").replace("return k", "return i"), "unbound name i"),
+    ("def f(xs: list[int], n: int) -> int:\n    if n > 0:\n        k = xs.pop()\n    return k\n", "unbound name k"),
+    (LOOP.format("i in range(n)", "t = i").replace("return k", "return t"), "unbound name t"),
+    # A path that gives no result, one that gives another kind, a `return` in a loop.
+    ("def f(xs: list[int], n: int) -> int:\n    xs[0] = n\n    if n > 0:\n        return 1\n", "end-without-return"),
+    ("def f(xs: list[int], n: int) -> bool:\n    xs[0] = n\n    return n\n", "Return"),
+    (LOOP.format("i in range(n)", "return xs[i]"), "a return in a loop"),
+    # `range` with a start, and a `range` that is another function.
+    (LOOP.format("i in range(1, n)", "xs[i] = k"), "range with a start"),
+    ("def range(n: int) -> list[int]:\n    return [n]\n\n" + LOOP.format("i in range(n)", "xs[i] = k"), ""),
+    (LOOP.format("i in range(n)", "xs[i] = k").replace("n: int", "range: int").replace("(n)", "(range)"), "name-capture"),
+    # A truth value is no integer here, nor the other way.
+    (LOOP.format("x in xs", "k += x > 0"), "Compare"),
+    (LOOP.format("x in xs", "b = x > 0"), "type of a local"),
+    ("def f(xs: list[int], n: int) -> int:\n    xs[0] = 1\n    if n:\n        return 1\n    return 0\n", "condition: Name"),
+    # A comparison of three parts whose middle writes, a slice, a list of lists that changes, `while`.
+    ("def f(xs: list[int]) -> bool:\n    return 0 < xs.pop() < 9\n", "a comparison of three parts"),
+    ("def f(xs: list[int]) -> None:\n    xs[:] = [1]\n", "target"),
+    ("def f(rows: list[list[int]]) -> None:\n    rows[0] = [1]\n", "an item that is no integer"),
+    ("def f(rows: list[list[int]]) -> None:\n    rows.pop()\n", "name-or-type"),
+    ("def f(xs: list[int]) -> None:\n    while len(xs) > 0:\n        xs.pop()\n", "While"),
+    # The name of a function is another object between two calls.
+    (HEAD + "def g(xs: list[int]) -> None:\n    xs.pop()\n\ndef f(xs: list[int]) -> None:\n    note(xs)\n    note = g\n    note(xs)\n", ""),
+    (HEAD + "def g(xs: list[int]) -> None:\n    xs.pop()\n\nnote = g\n\ndef f(xs: list[int]) -> None:\n    note(xs)\n", ""),
+    # Recursion, also through a loop; a call of a function that may not end.
+    ("def f(xs: list[int], n: int) -> int:\n    if n > 0:\n        return f(xs, n - 1) + xs.pop()\n    return 0\n", "recursion"),
+    ("def g(xs: list[int], n: int) -> int:\n    for i in range(n):\n        f(xs, i)\n    return n\n\ndef f(xs: list[int], n: int) -> int:\n"
+     "    return g(xs, n)\n", ""),
+    ("def g(xs: list[int]) -> int:\n    k = 0\n    for x in xs:\n        k += x\n        xs[0] = k\n    return k\n\ndef f(xs: list[int]) -> int:\n    return g(xs)\n",
+     "call-of-a-loop"),
+    (HEAD + "def f(xs: list[int]) -> int:\n    k = 0\n    for x in xs:\n        note(xs)\n        k += x\n    return k\n", "loop-with-calls"),
+]
+
+
+class Bodies(Maker):
+    """Files at random: branches, loops, item writes and `pop`, with calls of the functions before."""
+
+    def integer(self, env, depth=0):
+        flat = [n for n, t in env.items() if t == "ints"]
+        k = self.rand.randrange(16)
+        if depth < 3 and k == 0 and flat:
+            return f"{self.rand.choice(flat)}.pop({self.rand.choice(['', '0', '-1'])})"
+        if depth < 3 and k in (1, 2):
+            return f"({self.integer(env, depth + 1)} {self.rand.choice(['//', '%'])} {self.rand.choice(['2', '3', '-2', self.integer(env, depth + 1)])})"
+        return super().integer(env, depth)
+
+    def truth(self, env, depth=0):
+        k = self.rand.randrange(8 if depth < 2 else 5)
+        if k == 5:
+            return f"not ({self.truth(env, depth + 1)})"
+        if k > 5:
+            return f"({self.truth(env, depth + 1)} {self.rand.choice(['and', 'or'])} {self.truth(env, depth + 1)})"
+        return f"{self.integer(env, 2)} {self.rand.choice(['<', '<=', '>', '>=', '==', '!='])} {self.integer(env, 2)}"
+
+    def place(self, env):
+        flat = [n for n, t in env.items() if t == "ints"]
+        return self.rand.choice(flat) if flat else None
+
+    def block(self, env, depth, loop):
+        """`loop`: 0 out of a loop, 1 in one over `range`, 2 in one over a list, where a list does not grow for ever."""
+        out = []
+        for _ in range(self.rand.randrange(1, 4)):
+            k, at, self.count = self.rand.randrange(12), self.place(env), self.count + 1
+            if k < 2:
+                name = f"v{self.count}"
+                out.append(f"{name} = {self.integer(env)}")
+                env[name] = "int"
+            elif k < 4 and (names := [n for n, t in env.items() if t == "int" and n[0] in "vp"]):
+                out.append(f"{self.rand.choice(names)} {self.rand.choice(['+', '-', '*'])}= {self.integer(env, 2)}")
+            elif k < 6 and at:
+                i = self.rand.choice(["0", "-1", self.integer(env, 2)])
+                out.append(f"{at}[{i}] {self.rand.choice(['', '+', '-', '*'])}= {self.integer(env, 1)}")
+            elif k == 6 and at:
+                add = f"{at}.append({self.integer(env, 2)})"
+                out += [f"if len({at}) < 6:", f"    {add}"] if loop == 2 else [add]
+            elif k == 7 and at:
+                out.append(f"{at}.pop()")
+            elif k < 10 and depth < 3:
+                out.append(f"if {self.truth(env)}:")
+                out += ["    " + s for s in self.block(dict(env), depth + 1, loop) + ([self.rand.choice(["break", "continue"])]
+                        if loop and self.rand.randrange(3) == 0 else [])]
+                if self.rand.randrange(2):
+                    out += ["else:"] + ["    " + s for s in self.block(dict(env), depth + 1, loop)]
+            elif k < 12 and depth < 2:
+                over = self.lists and at and self.rand.randrange(2)
+                out.append(f"for i{self.count} in {at if over else f'range({self.rand.choice(['2', '3', f'len({at})' if at else '4'])})'}:")
+                inner = dict(env)
+                inner[f"i{self.count}"] = "int"
+                out += ["    " + s for s in self.block(inner, depth + 1, 2 if over or loop == 2 else 1)]
+                if self.rand.randrange(3) == 0:
+                    out += ["else:"] + ["    " + s for s in self.block(dict(env), depth + 1, loop)]
+        return out or ["pass"]
+
+    def function(self, name, result, lists=False):
+        self.lists, self.count = lists, 0
+        done, self.done = self.done, [] if lists else self.done
+        kinds = [self.rand.choice(["int", "ints", "ints"]) for _ in range(self.rand.randrange(1, 4))]
+        env = {f"p{i}": k for i, k in enumerate(kinds)}
+        words = {"int": "int", "ints": "list[int]", "bool": "bool"}
+        lines = self.block(env, 0, 0)
+        ends = {"int": self.integer, "bool": self.truth}[result]
+        if self.rand.randrange(3) == 0:
+            lines += [f"if {self.truth(env)}:", f"    return {ends(env)}"]
+        lines.append(f"return {ends(env)}")
+        self.done = done
+        head = f"def {name}({', '.join(f'p{i}: {words[k]}' for i, k in enumerate(kinds))}) -> {result}:"
+        return "\n".join([head, *("    " + s for s in lines)]) + "\n", kinds
+
+    def file(self):
+        self.done, parts = [], []
+        lists = self.rand.randrange(3) == 0
+        if not lists:
+            for i in range(self.rand.randrange(3)):
+                text, kinds = self.function(f"g{i}", "int")
+                parts.append(text)
+                self.done.append((f"g{i}", kinds, "int"))
+        text, kinds = self.function("entry", self.rand.choice(["int", "int", "bool"]), lists)
+        parts.append(text)
+        calls = []
+        for _ in range(4):
+            made, args = [], []
+            for i, k in enumerate(kinds):
+                if k == "int":
+                    args.append(str(self.rand.choice([-3, -1, 0, 1, 2, 5, 10 ** 20])))
+                elif made and self.rand.randrange(3) == 0:
+                    args.append(made[0].split("=")[0])
+                else:
+                    made.append(f"a{i}=[{','.join(str(self.rand.randrange(-3, 6)) for _ in range(self.rand.randrange(5)))}]")
+                    args.append(f"a{i}")
+            calls.append((";".join(made), ", ".join(args)))
+        return "\n".join(parts), calls
+
+
+def at_random(s, seed, wanted):
+    """Files that this rule takes, or `calls`, or one for a function without a list: what is emitted is as in Python."""
+    maker, programs, tried, rules = Bodies(random.Random(seed)), [], 0, {}
+    while len(programs) < wanted:
+        source, calls = maker.file()
+        info, result = s.strict_candidate(source.encode(), entry="entry")
+        tried += 1
+        if result is None:
+            # A list written in the text has no cell when no annotation speaks of lists; else only the size is an excuse.
+            assert info["reason"] == "failed-or-degraded" or any(w in str(info["error"]) for w in (
+                "too many paths", "number of heartbeats", "maximum recursion depth", "identifier `Val`", "Storable Val (List")), source + str(info["error"])
+            assert tried - len(programs) < 6 + wanted // 5, (source, info)
+            continue
+        rules[info["rule"]] = rules.get(info["rule"], 0) + 1
+        if info["mode"] == "heap" and "inductive Val" in result.lean_code:
+            programs.append((source, result.lean_code, [("entry", *c) for c in calls]))
+    return sum(compared(programs[i:i + 6]) for i in range(0, len(programs), 6)), tried, rules
+
+
+def elsewhere(s):
+    """The forms that the rules for one function refuse, and that `calls` or `blocks` takes: what is emitted is as in Python."""
+    import test_strict_rules as rules
+    forms = [k[0] for k in rules.KEPT_OUT] + [f"def f({p}) -> int:\n    {b}\n" for p, b, _ in rules.FAILING] + rules.PATHS + rules.OUTSIDE
+    programs, taken = [], []
+    for source in forms:
+        if "ud800" in source:
+            continue
+        info, result = s.strict_candidate(source.encode())
+        if result is None:
+            continue
+        taken.append(source)
+        assert info["rule"] in ("calls", "blocks"), (source, info["rule"])
+        calls = []
+        for ints, items in (("0", "[]"), ("3", "[4,1]"), ("-2", "[0,2,5]")):
+            made, args = [], []
+            for a in ast.parse(source).body[0].args.args:
+                if ast.unparse(a.annotation) == "int":
+                    args.append(ints)
+                else:
+                    assert ast.unparse(a.annotation) == "list[int]", source
+                    made.append(f"{a.arg}={items}")
+                    args.append(a.arg)
+            calls.append(("f", ";".join(made), ", ".join(args)))
+        programs.append((source, result.lean_code, calls))
+    assert len(taken) >= 20, taken
+    return len(taken), sum(compared(programs[i:i + 12]) for i in range(0, len(programs), 12))
+
+
+def main():
+    watch()
+    wrong = forged = 0
+    with Session(mode="run", best_effort=False) as s:
+        if sys.argv[1:2] == ["random"]:
+            count, tried, rules = at_random(s, int((sys.argv + [35])[2]), 25)
+            print(f"files at random: {count} calls as in Python, {tried} files tried, rules {rules}")
+            return
+        if sys.argv[1:2] == ["elsewhere"]:
+            print("forms that other rules refuse: %d, %d calls as in Python" % elsewhere(s))
+            return
+        programs = []
+        for source, calls, changes in ADMITTED:
+            info, result = s.strict_candidate(source.encode())
+            assert result is not None and info["rule"] == "blocks", (source, info)
+            cert, code, ir = info["certificate"], result.lean_code, info["trace"]["frontend"]
+            assert info["mode"] == "heap" and set(info["proved"]["axioms"]) <= {"propext", "Classical.choice", "Quot.sound"}
+            other, again = s.strict_candidate(rename(source).encode())
+            assert again is not None and other["proved"]["function"] == info["proved"]["function"], other
+            for old, new in changes:
+                assert old in code, (old, code)
+                refused(s, ir, cert, code.replace(old, new, 1), "emitted")
+                wrong += 1
+            for part in ("facts", "obligations"):
+                for i in range(len(cert[part])):
+                    refused(s, ir, {**cert, part: cert[part][:i] + cert[part][i + 1:]}, code, "certificate", part)
+                    forged += 1
+            fs = cert["functions"]
+            refused(s, ir, {**cert, "functions": [[n, b + "return 0; ", w] for n, b, w in fs]}, code, "certificate", "body")
+            refused(s, ir, {**cert, "functions": [[n, b, w[1:] or ["v9"]] for n, b, w in fs]}, code, "certificate", "body")
+            assert not s.certify(ir, {**cert, "rule": "calls"}, code).get("accepted")
+            forged += 3
+            programs.append((source, code, [(cert["entry"], *c) for c in calls]))
+        for source, part in KEPT_OUT:
+            info, result = s.strict_candidate(source.encode())
+            assert result is None and part in info.get("detail", "") + str(info.get("error")), (source, info)
+        # A summary that is out of date: the callee has changed since the certificate, or since the translation.
+        source = ADMITTED[-1][0]
+        later = source.replace("cursor[0] += 1", "cursor[0] += 2")
+        old, new = (s.strict_candidate(t.encode()) for t in (source, later))
+        ir = new[0]["trace"]["frontend"]
+        refused(s, ir, old[0]["certificate"], old[1].lean_code, "certificate", "body")
+        refused(s, ir, old[0]["certificate"], new[1].lean_code, "certificate", "body")
+        refused(s, ir, new[0]["certificate"], old[1].lean_code, "emitted")
+        # The proposer is not trusted: recursion in the IR, and a name read before it is bound, hidden by the certificate.
+        source = KEPT_OUT[[k[1] for k in KEPT_OUT].index("recursion")][0]
+        assert not s.certify(s.to_json_ir(source), dict(rule="blocks", mode="heap", entry="f", functions=[["f", "return 0; ", []]],
+                                                        facts=[], obligations=[]), "").get("accepted")
+        source = KEPT_OUT[0][0]
+        body = "v2 = 0; v0[0] = v2; for v3 in range(v1): [v2 = (v2 + v3); ]; return v3; "
+        said = s.certify(s.to_json_ir(source), dict(
+            rule="blocks", mode="heap", entry="f", functions=[["f", body, []]], obligations=[],
+            facts=[["live-int-list", 0], ["exact-int", 1], ["builtin-range"]]), "")
+        assert not said.get("accepted"), said
+        print("a name that may not be bound:", said)
+        count = sum(compared(programs[i:i + 8]) for i in range(0, len(programs), 8))
+        print("forms that other rules refuse: %d, %d calls as in Python" % elsewhere(s))
+    print(f"functions with branches, loops and writes passed: {len(ADMITTED)} files and their renamed variants, {count} calls as in "
+          f"Python, {wrong} wrong translations, {forged} forged certificates, {len(KEPT_OUT)} forms refused")
+
+
+if __name__ == "__main__":
+    main()

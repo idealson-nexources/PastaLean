@@ -426,14 +426,14 @@ class LeanBackendClient:
     def cyclic_program(self, ir):
         return self._long_task({"task": "cyclicProgram", "ast": ir}, self.request_timeout)
 
-    def infer_types(self, ast_json, timeout=None):
+    def infer_types(self, ast_json, timeout=None, heap=False):
         """Run whole-module type inference in the warm backend and return the AST stamped with
         `_ty` on its binders. Returns the original `ast_json` unchanged on any failure, so this is a
         pure best-effort enrichment — the per-statement translate still runs its intraprocedural
         fallback."""
         self.start()
         assert self.proc is not None and self.proc.stdin is not None
-        json_task = json.dumps({"task": "inferTypes", "ast": ast_json}, separators=(",", ":"))
+        json_task = json.dumps({"task": "inferTypes", "ast": ast_json, "heap": heap}, separators=(",", ":"))
         try:
             self.proc.stdin.write(json_task + "\n")
             self.proc.stdin.flush()

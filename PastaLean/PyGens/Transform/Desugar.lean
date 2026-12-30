@@ -329,14 +329,54 @@ private def isValueMutateCall (j : Json) : Bool :=
 (`d.setdefault(k, []).append(v)`); binding it to a temporary would append to the temporary and
 silently lose the write, which is worse than the current clear error. -/
 
+/-- Does a value-and-mutate call (`uf.union(a,b)`, `xs.pop()`) appear anywhere in `j`? -/
+private partial def hasValueMutate (j : Json) : Bool :=
+  isValueMutateCall j ||
+    (match j with
+     | .obj fs => fs.toList.any (fun (_, v) => hasValueMutate v)
+     | .arr xs => xs.any hasValueMutate
+     | _ => false)
+
+/-- The variables that the value-and-mutate calls of `json` change. -/
+private partial def mutatedNames (json : Json) : Array String :=
+  let here := if isValueMutateCall json then
+      let func := (json.getObjVal? "func").toOption.getD Json.null
+      let args := (json.getObjValAs? (Array Json) "args").toOption.getD #[]
+      (rootName? ((func.getObjVal? "value").toOption.getD Json.null)).toArray ++ (args[0]?.bind rootName?).toArray
+    else #[]
+  here ++ match json with
+    | .arr xs => xs.flatMap mutatedNames
+    | .obj fs => fs.toList.toArray.flatMap fun (_, v) => mutatedNames v
+    | _ => #[]
+where
+  rootName? (j : Json) : Option String :=
+    match jsonNodeType? j with
+    | some "Name" => (j.getObjValAs? String "id").toOption
+    | some "Subscript" | some "Attribute" => (j.getObjVal? "value").toOption.bind rootName?
+    | _ => none
+
+/-- `part` is evaluated before a call that changes `names`: when it reads one of them, its value is kept first. A bare
+name stays: it is the object, not what is in it. -/
+private def keepBefore (names : Array String) (part : Json) : DesugarM (Json × Array Json) := do
+  if !(["Name", "Constant", "Starred", ""].contains ((jsonNodeType? part).getD "")) && jsonMentionsAnyName names part then
+    let tmp ← freshVar "__popb_"
+    return (nameLoad tmp, #[assignStmt (nameLoad tmp) part])
+  return (part, #[])
+
 /-- Replace each value-and-mutate call in `expr` with a fresh name, returning the assignments that
-must run first. `x = xs.pop()` is already lowered directly, so only NESTED occurrences are hoisted. -/
+must run first. `x = xs.pop()` is already lowered directly, so only NESTED occurrences are hoisted.
+What Python evaluates before such a call, and which the call may change, is assigned before it. -/
 private partial def hoistMutatingExpr (expr : Json) : DesugarM (Json × Array Json) := do
   match expr with
   | .arr elems =>
       let mut out := #[]; let mut prelude := #[]
       for elem in elems do
+        let names := mutatedNames elem
         let (elem, pre) ← hoistMutatingExpr elem
+        if !pre.isEmpty then
+          for i in [0:out.size] do
+            let (part, kept) ← keepBefore names out[i]!
+            out := out.set! i part; prelude := prelude ++ kept
         out := out.push elem; prelude := prelude ++ pre
       return (Json.arr out, prelude)
   | .obj fields =>
@@ -350,7 +390,14 @@ private partial def hoistMutatingExpr (expr : Json) : DesugarM (Json × Array Js
         return (expr, #[])
       let mut rewritten := []; let mut prelude := #[]
       for (key, value) in fields.toList do
+        let names := mutatedNames value
         let (value, pre) ← hoistMutatingExpr value
+        if !pre.isEmpty && key == "right" then
+          let mut before := []
+          for (k, v) in rewritten do
+            let (v, kept) ← if k == "left" then keepBefore names v else pure (v, #[])
+            before := before ++ [(k, v)]; prelude := prelude ++ kept
+          rewritten := before
         prelude := prelude ++ pre
         rewritten := rewritten ++ [(key, value)]
       return (Json.mkObj rewritten, prelude)
@@ -363,6 +410,15 @@ def hoistMutatingCalls (stmts : Array Json) : DesugarM (Array Json) := do
   let mut out := #[]
   for stmt in stmts do
     let mut stmt := stmt
+    -- `xs[i] += xs.pop()` reads the item first: it becomes `xs[i] = xs[i] + xs.pop()`.
+    if jsonNodeType? stmt == some "AugAssign" then
+      if let (some target, some value) := ((stmt.getObjVal? "target").toOption, (stmt.getObjVal? "value").toOption) then
+        if jsonNodeType? target == some "Subscript" && !hasValueMutate target
+            && jsonMentionsAnyName (mutatedNames value) target then
+          let op := (stmt.getObjValAs? String "op").toOption.getD ""
+          let op := if ["and", "or", "xor"].contains op then "bit" ++ op else op
+          stmt := assignStmt target (Json.mkObj [("node_type", Json.str "BinOp"), ("op", Json.str op), ("left", target),
+            ("right", value)])
     -- Hoist from the primary field, and also from an assignment TARGET — the mutation may sit in the
     -- target's subscript index (`vis[stk.pop()] = False`), not only in the RHS.
     let isAssign := #["Assign", "AugAssign"].contains (jsonNodeType? stmt |>.getD "")
@@ -375,7 +431,9 @@ def hoistMutatingCalls (stmts : Array Json) : DesugarM (Array Json) := do
         -- hoisted, since those positions expect a plain value, not the `(value, self)` pair.
         let nodeTy := jsonNodeType? stmt |>.getD ""
         let directLowerField := field == "value" && #["Expr", "Assign", "Return"].contains nodeTy
-        let leaveWholeExpr := directLowerField && isValueMutateCall expr
+        -- The value comes before a target that has such a call too.
+        let alone := !(isAssign && hasValueMutate ((stmt.getObjVal? "target").toOption.getD Json.null))
+        let leaveWholeExpr := directLowerField && isValueMutateCall expr && alone
         let guarded := conditionalContexts.any (fun c =>
           jsonNodeType? expr == some c
           || (match expr with
@@ -390,14 +448,6 @@ def hoistMutatingCalls (stmts : Array Json) : DesugarM (Array Json) := do
   return out
 
 /-! ### Short-circuit value-and-mutate calls -/
-
-/-- Does a value-and-mutate call (`uf.union(a,b)`, `xs.pop()`) appear anywhere in `j`? -/
-private partial def hasValueMutate (j : Json) : Bool :=
-  isValueMutateCall j ||
-    (match j with
-     | .obj fs => fs.toList.any (fun (_, v) => hasValueMutate v)
-     | .arr xs => xs.any hasValueMutate
-     | _ => false)
 
 private def constBool (b : Bool) : Json :=
   Json.mkObj [("node_type", Json.str "Constant"), ("value", Json.bool b)]
@@ -838,8 +888,57 @@ private partial def rewriteDefaultFactory (facts : List (String × Json)) : Json
       | none => j
     else j
 
-/-- Run every desugaring over one translation request's AST. -/
-def desugarAst (json : Json) : Except String Json := do
+/-- `a[i][j] += v` evaluates `a[i]` and `j` once, before `v` (`--heap`): they get names, unless a second evaluation is
+the same by its form. -/
+def nameAugTarget (stmts : Array Json) : DesugarM (Array Json) := do
+  let mut out := #[]
+  for stmt in stmts do
+    let mut stmt := stmt
+    if jsonNodeType? stmt == some "AugAssign" then
+      if let some target := (stmt.getObjVal? "target").toOption then
+        if jsonNodeType? target == some "Subscript" then
+          let part (field : String) := (target.getObjVal? field).toOption.getD Json.null
+          let calls (j : Json) := jsonContainsNodeType j ["Call"]
+          let effects := calls target || calls ((stmt.getObjVal? "value").toOption.getD Json.null)
+          let mut target := target
+          if jsonNodeType? (part "value") == some "Subscript" || calls (part "value") then
+            let tmp ← freshVar "__of_"
+            out := out.push (assignStmt (nameLoad tmp) (part "value"))
+            target := target.setObjVal! "value" (nameLoad tmp)
+          let index := part "slice"
+          if (effects || jsonContainsNodeType index ["Subscript"])
+              && !(["Name", "Constant", "Slice"].contains ((jsonNodeType? index).getD "")) then
+            let tmp ← freshVar "__at_"
+            out := out.push (assignStmt (nameLoad tmp) index)
+            target := target.setObjVal! "slice" (nameLoad tmp)
+          stmt := stmt.setObjVal! "target" target
+    out := out.push stmt
+  return out
+
+/-- `a < f() < b` is written as `a < f() and f() < b`: right only when `f()` may run twice. -/
+partial def refuseRepeatedMiddle (json : Json) : Except String Unit := do
+  if json.getObjValAs? Bool "_chain" == .ok true then
+    for part in (json.getObjValAs? (Array Json) "values").toOption.getD #[] |>.extract 1 do
+      if hasEffect ((part.getObjVal? "left").toOption.getD Json.null) then
+        throw "a chained comparison whose middle part has an effect is not supported: it would run twice"
+  match json with
+  | .arr xs => xs.forM refuseRepeatedMiddle
+  | .obj fs => fs.toList.forM fun (_, v) => refuseRepeatedMiddle v
+  | _ => return
+where
+  hasEffect (j : Json) : Bool :=
+    isValueMutateCall j || jsonNodeType? j == some "NamedExpr" || j.getObjValAs? String "effect_mode" == .ok "io"
+      || j.getObjValAs? Bool "_heap_call" == .ok true
+      || ["_class_ctor", "_receiver_class"].any (fun k => (j.getObjValAs? String k).toOption.isSome)
+      || match j with
+        | .arr xs => xs.any hasEffect
+        | .obj fs => fs.toList.any fun (_, v) => hasEffect v
+        | _ => false
+
+/-- Run every desugaring over one translation request's AST. Under `--heap`, `xs.pop()` is an action that stays where
+it is written. -/
+def desugarAst (json : Json) (heap : Bool := false) : Except String Json := do
+  refuseRepeatedMiddle json
   let json := rewriteZipCount json
   let facts := collectConstFactories json
   let json := if facts.isEmpty then json else rewriteDefaultFactory facts json
@@ -853,6 +952,7 @@ def desugarAst (json : Json) : Except String Json := do
     let json ← rewriteStatementLists hoistWalrus json
     let json ← rewriteStatementLists unfoldMutatingComprehension json
     let json ← rewriteStatementLists hoistShortCircuitMutator json
+    if heap then return ← rewriteStatementLists nameAugTarget json
     let json ← rewriteStatementLists hoistConditionalMutator json
     rewriteStatementLists hoistMutatingCalls json
   return (← pass.run 0).1

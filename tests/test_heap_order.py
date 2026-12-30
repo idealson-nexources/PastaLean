@@ -170,6 +170,53 @@ if __name__ == "__main__":
     print(test(a, a))
     print(test([1, 2], [3, 4]))
 ''',
+    # `pop` runs where it is written: what is on its left was read before
+    "pop": '''
+def pair(x: int, y: int) -> int:
+    return x * 10 + y
+
+def test(a: list[int]) -> int:
+    k = a[0] + a.pop(0)
+    k = k * 10 + len(a) * a.pop()
+    a[0] += a.pop(0)
+    a.append(5)
+    a[a.pop() % 1] = a.pop()
+    return pair(k, pair(a[0], a.pop(0)))
+
+if __name__ == "__main__":
+    print(test([1, 2, 3, 4, 6, 7]))
+    b = [3, 1, 4, 1, 5]
+    print(test(b))
+    print(b)
+''',
+    # the target of an augmented assignment is evaluated once, and first
+    "target": '''
+def test(rows: list[list[int]]) -> int:
+    old = rows[0]
+    rows[0][0] += replace(rows)
+    old[mutate(old) - 9] += mutate(old)
+    rows[0][-1] -= len(old)
+    return old[0]
+
+if __name__ == "__main__":
+    rows = [[1]]
+    print(test(rows))
+    print(rows[0])
+''',
+    "pop choice": '''
+def test(a: list[int]) -> int:
+    k = a[0] + (a.pop() if len(a) > 2 else a[0])
+    while a.pop() > 1 and len(a) > 1:
+        k += 1
+    if a[0] > 0 and a.pop() > 0:
+        k += 100
+    return k
+
+if __name__ == "__main__":
+    a = [1, 2, 3, 4]
+    print(test(a))
+    print(a)
+''',
 }
 
 # An item that is not there raises the exception of Python: nothing changes, nothing after it runs.
@@ -179,6 +226,8 @@ MISSING = {
     "set": ("a: list[int], k: int", "a[k] = 5\n    return a[0]", "[1, 2], 2",
             "IndexError: list assignment index out of range"),
     "pop": ("a: list[int], k: int", "a.pop(k)\n    return a[0]", "[1, 2], 2", "IndexError: pop index out of range"),
+    "pop far": ("a: list[int], k: int", "a.pop(k)\n    return a[0]", "[1, 2], -2 ** 63 - 1",
+                "OverflowError: Python int too large to convert to C ssize_t"),
     "pop empty": ("a: list[int]", "return a.pop()", "[]", "IndexError: pop from empty list"),
     "del": ("a: list[int], k: int", "del a[k]\n    return a[0]", "[1, 2], 2",
             "IndexError: list assignment index out of range"),
@@ -211,15 +260,16 @@ def main : IO Unit := do
     | _ => IO.println "no setup"
 '''
 
-# `rows[0][0] += g(rows)`: the target would be evaluated a second time, after `g` changed it.
-REFUSED = '''
-def test(rows: list[list[int]]) -> int:
-    rows[0][0] += replace(rows)
-    return len(rows[0])
-
-if __name__ == "__main__":
-    print(test([[1]]))
+# `0 < a.pop() < 9`: the middle would run twice.
+CHAINED = '''
+def test(a: list[int]) -> int:
+    if 0 < {} < 9:
+        return 1
+    return 0
 '''
+BY_VALUE = ["return a[0] + a.pop(0)", "return len(a) * a.pop()", "a[0] += a.pop(0)\n    return a[0]",
+            "a[a.pop() % 1] = a.pop()\n    return a[0] * 10 + len(a)", "return max(a[0], a.pop(0), a[0]) + a[0]",
+            "return (a[0] + len(a)) * (a[1] - a.pop(0))"]
 
 
 def reference(source):
@@ -255,7 +305,7 @@ if __name__ == "__main__":
             try:
                 reference(source)
                 raise AssertionError(name)
-            except (LookupError, RuntimeError) as got:
+            except (LookupError, RuntimeError, OverflowError) as got:
                 assert f"{type(got).__name__}: {got}" == error, (name, got)
             result = session.translate(source)
             run = run_program(result.lean_code, timeout=60) if result.ok and not result.degraded else result
@@ -277,9 +327,18 @@ if __name__ == "__main__":
             failed.append(f"raise: expected {expected}, got {run}")
         else:
             print("raise agrees", expected)
-        refused = session.translate(HEAD + REFUSED)
-        if refused.ok or "augmented assignment" not in str(refused.error):
-            failed.append(f"augmented assignment: not refused: {refused.error}")
+        for middle in ("a.pop()", "mutate(a)", "(k := a[0])"):
+            refused = session.translate(HEAD + CHAINED.format(middle))
+            if refused.ok or "would run twice" not in str(refused.error):
+                failed.append(f"chained comparison with {middle}: not refused: {refused.error}")
+    # By value a list has one name, and the same order holds for it.
+    with Session(mode="run", best_effort=False) as session:
+        for body in BY_VALUE:
+            source = f"def test(a: list[int]) -> int:\n    {body}\n\nif __name__ == \"__main__\":\n    print(test([1, 2, 3, 4]))\n"
+            result = session.translate(source)
+            run = run_program(result.lean_code) if result.ok and not result.degraded else result
+            if not run.ok or run.stdout != reference(source):
+                failed.append(f"by value: {body}: expected {reference(source)}, got {run}")
     if failed:
         raise SystemExit("\n".join(failed))
     print("order of effects under --heap passed")
