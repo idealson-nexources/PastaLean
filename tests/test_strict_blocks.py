@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from pastalean import Session
+from pastalean.backend.lean import run_program
 from bounded import watch
 from test_strict_calls import Maker, compared, refused, rename
 
@@ -25,7 +26,7 @@ def transfer(name):
     for call in case["calls"]:
         # `compared` takes a name with `r` for a list of lists.
         *made, last = re.sub(r"\br\b", "q", call).split("; ")
-        calls.append((";".join(m.replace(" ", "") for m in made), last[last.index("(") + 1:-1]))
+        calls.append((last[:last.index("(")], ";".join(m.replace(" ", "") for m in made), last[last.index("(") + 1:-1]))
     return (HERE / case["file"]).read_text(), calls
 
 
@@ -42,6 +43,8 @@ ADMITTED = [
     (*transfer("shift_plan"), [("setItemM plan there saved", "setItemM plan here saved")]),
     (*transfer("water_meter"), [("total +ₚ (1 : Int)", "total +ₚ (2 : Int)"), ("p'_broke_1 := true", "p'_broke_1 := false")]),
     (*transfer("smooth"), [("changed +ₚ (1 : Int)", "changed"), ("p'_hc_at_level_1 + 1", "p'_hc_at_level_1 + 2")]),
+    (*transfer("locker"), [("uses i (0 : Int)", "uses i (1 : Int)"), ("≤ limit", "< limit"), ("seen +ₚ", "seen -ₚ")]),
+    (*transfer("ferry"), [("> best", "≥ best"), ("(-1 : Int)", "(0 : Int)")]),
     # The list grows while the loop goes over it, up to `n` items.
     ("def grow(xs: list[int], n: int) -> int:\n    turns = 0\n    for x in xs:\n        turns += 1\n        if len(xs) < n:\n"
      "            xs.append(x + 1)\n    return turns\n",
@@ -110,6 +113,9 @@ KEPT_OUT = [
     ("def f(rows: list[list[int]]) -> None:\n    rows[0] = [1]\n", "an item that is no integer"),
     ("def f(rows: list[list[int]]) -> None:\n    rows.pop()\n", "name-or-type"),
     ("def f(xs: list[int]) -> None:\n    while len(xs) > 0:\n        xs.pop()\n", "While"),
+    # Two functions called from outside, and one of them is not read; two that call each other beside one that is.
+    (HEAD + "def f(xs: list[int]) -> None:\n    xs.pop()\n\ndef g(xs: list[int]) -> None:\n    while len(xs) > 0:\n        note(xs)\n", "While"),
+    ("def f(xs: list[int]) -> None:\n    xs.pop()\n\ndef g(xs: list[int]) -> None:\n    h(xs)\n\ndef h(xs: list[int]) -> None:\n    g(xs)\n", ""),
     # The name of a function is another object between two calls.
     (HEAD + "def g(xs: list[int]) -> None:\n    xs.pop()\n\ndef f(xs: list[int]) -> None:\n    note(xs)\n    note = g\n    note(xs)\n", ""),
     (HEAD + "def g(xs: list[int]) -> None:\n    xs.pop()\n\nnote = g\n\ndef f(xs: list[int]) -> None:\n    note(xs)\n", ""),
@@ -270,6 +276,30 @@ def elsewhere(s):
     return len(taken), sum(compared(programs[i:i + 12]) for i in range(0, len(programs), 12))
 
 
+#: Programs, and what is proved of the run of the emitted text: it ends, with this result and this heap.
+SUMS = [
+    ("def total(xs: list[int]) -> int:\n    s = 0\n    for x in xs:\n        s += x\n    return s\n",
+     "runFrom (total xs) H = (.ok l.sum, H) := sum_items h", ("s +ₚ x", "s +ₚ (2 : Int)")),
+    ("def total(xs: list[int], n: int) -> int:\n    s = 0\n    for i in range(n):\n        s += xs[i]\n    return s\n",
+     "runFrom (total xs n) H = (if n ≤ l.length then .ok (l.take n.toNat).sum else .error Lists.indexError, H) := sum_range h n",
+     ("getItemM xs i", "getItemM xs (0 : Int)")),
+    ("def total(xs: list[int], n: int) -> int:\n    s = 0\n    for x in xs:\n        s += x * n\n    for x in xs:\n        s -= x * n\n    return s\n",
+     "runFrom (total xs n) H = (.ok 0, H) := sum_swing h n", ("s -ₚ", "s +ₚ")),
+]
+
+
+def sums(s):
+    for source, said, change in SUMS:
+        code = s.translate(source, heap=True).lean_code
+        assert change[0] in code, code
+        claim = ("\nopen PastaLean.Strict PastaLean.Strict.Blocks in\ntheorem PastaLean.User.Root.said (H : Heap Val) (xs : Ref (List Int)) (l : List Int) (n : Int)\n"
+                 f"    (h : Cell H xs l) : {said}\n\ndef main : IO Unit := IO.println \"proved\"\n")
+        for text, holds in ((code, True), (code.replace(*change), False)):
+            run = run_program(text + claim, timeout=240)
+            assert (run.ok and run.stdout == "proved\n") == holds, (source, holds, run)
+            assert holds or "ype mismatch" in run.stderr + run.stdout, run
+
+
 def main():
     watch()
     wrong = forged = 0
@@ -302,7 +332,10 @@ def main():
             refused(s, ir, {**cert, "functions": [[n, b, w[1:] or ["v9"]] for n, b, w in fs]}, code, "certificate", "body")
             assert not s.certify(ir, {**cert, "rule": "calls"}, code).get("accepted")
             forged += 3
-            programs.append((source, code, [(cert["entry"], *c) for c in calls]))
+            for e in info.get("entries", []):
+                one, same = s.strict_candidate(source.encode(), entry=e["name"])
+                assert same.lean_code == code and one["certificate"] == e["certificate"] and one["proved"] == e["proved"]
+            programs.append((source, code, [c if len(c) == 3 else (cert["entry"], *c) for c in calls]))
         for source, part in KEPT_OUT:
             info, result = s.strict_candidate(source.encode())
             assert result is None and part in info.get("detail", "") + str(info.get("error")), (source, info)
@@ -327,6 +360,7 @@ def main():
         print("a name that may not be bound:", said)
         count = sum(compared(programs[i:i + 8]) for i in range(0, len(programs), 8))
         print("forms that other rules refuse: %d, %d calls as in Python" % elsewhere(s))
+        sums(s)
     print(f"functions with branches, loops and writes passed: {len(ADMITTED)} files and their renamed variants, {count} calls as in "
           f"Python, {wrong} wrong translations, {forged} forged certificates, {len(KEPT_OUT)} forms refused")
 

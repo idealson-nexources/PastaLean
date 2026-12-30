@@ -522,7 +522,8 @@ def labels(facts):
 def candidate(session, source: bytes, requested="auto", facts=None, types="rules", entry=None):
     """Return a versioned decision and, only for supported shapes, a strict translation.
 
-    For a file of several functions: `entry` is the one that is called from outside, `facts` says the types of the
+    For a file of several functions: `entry` is the one that is called from outside (without it, each function that no
+    other calls is one, and `entries` has the certificate of each), `facts` says the types of the
     arguments of the inner calls, and with `types="facts"` nothing else may say them (`docs/facts.md`)."""
     if types not in ("rules", "facts"):
         raise ValueError(f"types must be 'rules' or 'facts', got {types!r}")
@@ -538,9 +539,12 @@ def candidate(session, source: bytes, requested="auto", facts=None, types="rules
         tree = ast.parse(text, feature_version=(3, 12))
     except (UnicodeError, SyntaxError):
         return reject("invalid-source")
+    from . import calls
     several = len(tree.body) > 1 and all(isinstance(n, ast.FunctionDef) for n in tree.body)
     if not several and (len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef)):
         return reject("single-function-required")
+    if several and entry is None and len(roots := calls.entries(tree)) > 1:
+        return each_entry(session, source, requested, facts, types, roots)
     if several or facts is not None or entry is not None:
         return file_candidate(session, text, tree, info, reject, facts, types, entry)
     fn = tree.body[0]
@@ -567,6 +571,23 @@ def candidate(session, source: bytes, requested="auto", facts=None, types="rules
         again = file_candidate(session, text, tree, other, lambda why: (other.update(reason=why) or other, None), facts, types, entry)
         if again[1] is not None:
             return again
+    return info, result
+
+
+def each_entry(session, source, requested, facts, types, roots):
+    """A file where several functions are called from outside: a certificate for each, of the same emitted text."""
+    done = []
+    for root in roots:
+        info, result = candidate(session, source, requested, facts, types, root)
+        done.append((info, result))
+        if result is None:
+            return info, None
+        if result.lean_code != done[0][1].lean_code:
+            info.update(status="refused", reason="entries-disagree")
+            return info, None
+    info, result = done[0]
+    info["entries"] = [dict(name=i["name"], span=i["span"], facts=i["facts"], certificate=i["certificate"], proved=i["proved"])
+                       for i, _ in done]
     return info, result
 
 

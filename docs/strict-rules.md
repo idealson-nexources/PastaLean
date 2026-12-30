@@ -169,7 +169,8 @@ was written before.
 The annotations of a function that is called in the file may be missing: verified facts then give the types of its parameters
 ([facts.md](facts.md)). Those of the entry are needed.
 
-One function is the entry: the one that no other calls, or the one named by `entry=`. Refused: recursion, a
+The entry is the function that no other calls, or the one named by `entry=`. When no other calls several of them, each is
+an entry: `entries` has a certificate and a theorem for each, of one emitted text. Refused: recursion, a
 function defined twice, a decorator, a default, a name of the file bound again, any other statement in the file, keywords,
 branches, other loops than the one below, a list put in another list.
 
@@ -218,6 +219,10 @@ the first does.
   hold of the functions without a loop over a list that may change; one with such a loop calls nothing and nothing calls it.
 - The same theorems say that a function changes only what its arguments lead to, or what it has made.
 - A program with more than 400 paths and steps is refused (`too many paths`), or when the proof takes too long.
+
+`BlocksSum.lean` says what the emitted loops of a sum give, result and heap, so also that they end: `sum_items` for a list,
+`sum_range` for `range(n)` (`IndexError` when `n` is beyond the list), `sum_swing` for what goes up and comes back, however
+large.
 
 Not read: recursion, `while`, slices, a comparison of three parts, a list put in another one, lists other than of integers.
 

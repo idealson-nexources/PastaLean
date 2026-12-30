@@ -98,7 +98,6 @@ KEPT_OUT = [
     ("def h(n: int) -> int:\n    return f(n)\n\ndef f(n: int) -> int:\n    return g(n)\n\ndef g(n: int) -> int:\n    return f(n)\n",
      "unsupported-effects-or-types", "recursion"),
     ("def g(n: int) -> int:\n    return n\n\ndef f(n: int) -> int:\n    return f(n) + g(n)\n", "unsupported-effects-or-types", "recursion"),
-    (NOTE + "def f(a: list[int]) -> None:\n    note(a)\n\ndef g(a: list[int]) -> None:\n    note(a)\n", "entry-not-unique", "f, g"),
     (NOTE + "def f(a: list[int]) -> None:\n    note(a)\n\nnote = f\n", "single-function-required", ""),
     (NOTE + "import os\ndef f(a: list[int]) -> None:\n    note(a)\n", "single-function-required", ""),
     (NOTE + NOTE + "def f(a: list[int]) -> None:\n    note(a)\n", "unsupported-effects-or-types", "defined twice"),
@@ -546,8 +545,10 @@ def main():
                 continue
             assert result is None and (info["reason"] == reason or not reason), (source, info)
             assert part in info.get("detail", "") + str(info.get("error")), (source, info)
-        # An entry that is named, when no other function decides it; and the mode that was asked for.
-        source = KEPT_OUT[3][0].encode()
+        # Several functions called from outside, each with its certificate; one that is named; and the mode that was asked for.
+        source = (NOTE + "def f(a: list[int]) -> None:\n    note(a)\n\ndef g(a: list[int]) -> None:\n    note(a)\n").encode()
+        info, result = s.strict_candidate(source)
+        assert result is not None and info["rule"] == "calls" and [e["name"] for e in info["entries"]] == ["f", "g"], info
         assert s.strict_candidate(source, entry="g")[0]["certificate"]["entry"] == "g"
         assert s.strict_candidate(source, "value", entry="g")[0]["reason"] == "observable-state-requires-heap"
         assert s.strict_candidate(source, entry="h")[1] is None

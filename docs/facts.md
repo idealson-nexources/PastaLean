@@ -11,7 +11,7 @@ info, result = session.strict_candidate(source, facts=None, types="rules", entry
 - `facts`: the list below, or `None`.
 - `types="rules"`: an obligation without fact may be met by the rules themselves (`by: "rule"`).
 - `types="facts"`: only verified facts count. The difference between the two modes measures what facts bring.
-- `entry`: the function that is called from outside, when the file has several that no other one calls.
+- `entry`: the function that is called from outside, when the file has several that no other one calls. Without it, each of these is one.
 
 ## Obligations
 

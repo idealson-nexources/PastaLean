@@ -12,4 +12,4 @@
 | `xs.pop()`, `xs.pop(k)` | `undo`, `counter_queue` | all taken by `blocks`, unchanged |
 | `//`, `%` | `coins`, `shift_plan` | all taken by `blocks`, unchanged |
 | `for` with integers that change and writes: `range`, a list | `water_meter`, `smooth` | all taken by `blocks`, unchanged |
-| a file where several functions are called from outside | `locker`, `ferry` | chosen, the rule is not written |
+| a file where several functions are called from outside | `locker`, `ferry` | all taken by `blocks`, unchanged |

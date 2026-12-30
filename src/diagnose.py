@@ -815,16 +815,16 @@ def file_structure(tree):
 def for_calls(tree):
     """The two rules for a file of functions that call each other: their refusal, and one for each function, which are
     those of the second, that reads more."""
-    rule = "calls"
+    rule, entry = "calls", calls.entries(tree)[0]
     try:
-        typed, _ = calls.prepare(tree, None, None, None, "rules")
+        typed, _ = calls.prepare(tree, entry, None, None, "rules")
         try:
-            certificate, obligations, _ = calls.propose(typed)
+            certificate, obligations, _ = calls.propose(typed, entry)
         except calls.Unjustified:
             raise
         except calls.Outside:
             rule = "blocks"
-            certificate, obligations, _ = blocks.propose(typed)
+            certificate, obligations, _ = blocks.propose(typed, entry)
         why = None
     except calls.Untyped as no:
         certificate, obligations, why = None, no.obligations, f"argument-type-unjustified: {no}"

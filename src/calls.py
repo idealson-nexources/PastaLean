@@ -55,9 +55,20 @@ def ordered(functions):
     return done
 
 
+def roots_of(functions):
+    """The functions that no other one of the file calls."""
+    return [n for n in functions if not any(n in called(f, functions) for m, f in functions.items() if m != n)]
+
+
+def entries(tree):
+    """The functions that the file is for, when it does not say which: `None` alone when there is one, or none."""
+    roots = roots_of({n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)})
+    return roots if len(roots) > 1 else [None]
+
+
 def entry_of(functions, entry=None):
     """The function that the file is for: the one asked for, else the only one that no other calls."""
-    roots = [n for n in functions if not any(n in called(f, functions) for m, f in functions.items() if m != n)]
+    roots = roots_of(functions)
     if entry is None and len(roots) != 1:
         raise Outside("entry-not-unique: " + ", ".join(roots))
     if entry is not None and entry not in functions:
