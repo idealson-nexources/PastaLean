@@ -149,6 +149,9 @@ instance [DecidableEq α] [PyPrintable α] [PyNoRef α] : PyIndexFrom (List α) 
     | some i => .ok (lo + i)
     | none => .error (.Raise "ValueError" s!"{pyReprify x} is not in list")
 
+instance [PyIndexFrom (List α) α] : PyIndexFrom (Array α) α where
+  indexFrom xs := PyIndexFrom.indexFrom xs.toList
+
 instance : PyIndexFrom String String where
   indexFrom s sub start :=
     let lo := pyStartAt s.length start

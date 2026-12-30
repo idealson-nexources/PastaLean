@@ -35,4 +35,17 @@ time it also records the error kind in `pyErrorLog`. -/
 @[never_extract, implemented_by pyPanicImpl]
 def pyPanic {α : Type u} [Inhabited α] (msg : String) : α := panic msg
 
+@[never_extract, noinline]
+unsafe def pyRaiseOrImpl {α : Type} (msg : String) (v : α) (ok : Bool := false) : α :=
+  if ok then v else @pyPanicImpl α ⟨v⟩ msg
+
+/-- The value `v`, for an operation whose total model keeps a value (e.g. `a % 0 = a`) while Python raises. Proofs see `v`,
+whatever `ok` is. At run time, when `ok` is false, there is also a panic with Python's error `msg`
+(`"ZeroDivisionError: …"`), which `pyErrorLog` keeps: the value is the same, and the failure is not silent.
+This is the one place where that is said to the compiler. -/
+@[never_extract, implemented_by pyRaiseOrImpl]
+def pyRaiseOr {α : Type} (_msg : String) (v : α) (_ok : Bool := false) : α := v
+
+@[simp, grind =] theorem pyRaiseOr_eq {α : Type} (msg : String) (v : α) (ok : Bool) : pyRaiseOr msg v ok = v := rfl
+
 end PastaLean

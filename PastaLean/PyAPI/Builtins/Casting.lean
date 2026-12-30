@@ -63,11 +63,14 @@ instance : PyIntCast String where
 instance : PyIntCast Float where
   pyInt := pyFloatToInt
 
+@[macro_inline]
+def pyBadLiteral : Int := pyRaiseOr "ValueError: invalid literal for int() with this base" 0
+
 /-- Python `int(s, base)`: parse the string `s` as an integer in `base` (2–36), with an optional
 sign and the usual `0x`/`0b`/`0o` prefix for base 16/2/8. Malformed input yields `0`. -/
 def pyIntBase (s : String) (base : Int) : Int := Id.run do
   let b := base.toNat
-  if b < 2 then return 0
+  if b < 2 then return pyBadLiteral
   let mut chars := s.trimAscii.toString.toList
   let mut neg := false
   match chars with
@@ -79,7 +82,7 @@ def pyIntBase (s : String) (base : Int) : Int := Id.run do
   | 2,  '0' :: c :: rest => if c == 'b' || c == 'B' then chars := rest
   | 8,  '0' :: c :: rest => if c == 'o' || c == 'O' then chars := rest
   | _, _ => pure ()
-  if chars.isEmpty then return 0
+  if chars.isEmpty then return pyBadLiteral
   let digit? (c : Char) : Option Nat :=
     if c.isDigit then some (c.toNat - '0'.toNat)
     else if c.isAlpha then some (c.toLower.toNat - 'a'.toNat + 10)
@@ -87,8 +90,8 @@ def pyIntBase (s : String) (base : Int) : Int := Id.run do
   let mut acc : Nat := 0
   for c in chars do
     match digit? c with
-    | some d => if d < b then acc := acc * b + d else return 0
-    | none => return 0
+    | some d => if d < b then acc := acc * b + d else return pyBadLiteral
+    | none => return pyBadLiteral
   return if neg then -(acc : Int) else (acc : Int)
 
 /--

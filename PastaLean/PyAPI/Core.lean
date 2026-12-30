@@ -105,7 +105,7 @@ def pyRange (stop : Int) (start : Int := 0) (step : Int := 1) : List Int := do
   else if step < 0 then
     List.map (fun i => start - i) (List.range' 0 ((start - stop + (-step) - 1) / (-step)).toNat (-step).toNat)
   else
-    []
+    pyRaiseOr "ValueError: range() arg 3 must not be zero" []
 
 /-- Pad `s` to `width` with `fill`, honouring alignment (`<` left, `>` right, `^` centre). -/
 def pyFmtPad (s : String) (width : Nat) (fill : Char) (align : Char) : String :=

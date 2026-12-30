@@ -64,12 +64,12 @@ class PyPopValSeq (σ : Type) (α : outParam Type) where popValAt : σ → Int �
 instance : PyPopRestSeq (List α) where
   popRestAt xs idx :=
     let i := pyPopIndex xs.length idx
-    if 0 ≤ i ∧ i < xs.length then xs.eraseIdx i.toNat else xs
+    if 0 ≤ i ∧ i < xs.length then xs.eraseIdx i.toNat else pyRaiseOr "IndexError: pop index out of range" xs
 
 instance [Inhabited α] : PyPopValSeq (List α) α where
   popValAt xs idx :=
     let i := pyPopIndex xs.length idx
-    if 0 ≤ i ∧ i < xs.length then xs[i.toNat]! else default
+    if 0 ≤ i ∧ i < xs.length then xs[i.toNat]! else pyRaiseOr "IndexError: pop index out of range" default
 
 /-- The element `pop(idx)` returns (defaulting to the last). Out-of-range yields `default`. -/
 def pyPopValue {σ α : Type} [PyPopValSeq σ α] (xs : σ) (idx : Int := -1) : α :=
@@ -94,7 +94,7 @@ class PyDictKeyPop (δ : Type) (κ : outParam Type) (ν : outParam Type) where
   keyPopRest  : δ → κ → δ          -- the dict without `key`
 
 instance [BEq α] [Hashable α] [Inhabited β] : PyDictKeyPop (Std.HashMap α β) α β where
-  keyPopValue m key := (m.get? key).getD default
+  keyPopValue m key := pyRaiseOr "KeyError: pop of a missing key" ((m.get? key).getD default) (m.contains key)
   keyGetOr m key d := (m.get? key).getD d
   keyPopRest m key := m.erase key
 

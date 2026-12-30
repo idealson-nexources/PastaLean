@@ -77,6 +77,7 @@ section
 variable {m : Type → Type} [Monad m] [MonadExceptOf PyException m]
 
 /-- `v`, once there is no error. -/
+@[macro_inline]
 def orRaiseM (error? : Option PyException) (v : α) : m α :=
   match error? with
   | some e => throw e

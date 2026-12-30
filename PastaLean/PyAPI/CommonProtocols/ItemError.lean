@@ -29,6 +29,9 @@ def pyIndexError? (use : ItemUse) (n : Nat) (i : Int) : Option PyException :=
 instance {β : Type} : PyItemError (List β) Int where
   itemError? use xs i := pyIndexError? use xs.length i
 
+instance {β : Type} : PyItemError (Array β) Int where
+  itemError? use xs i := pyIndexError? use xs.size i
+
 /-- Assignment inserts; the other uses need the key. Python's message is the `repr` of the key. -/
 def pyKeyError? (use : ItemUse) (found : Bool) (key : String) : Option PyException :=
   if found || use = .set then none else some (.Raise "KeyError" key)

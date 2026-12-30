@@ -15,6 +15,7 @@ open PastaLean
 variable {α β γ : Type} {m : Type → Type} [Monad m] [MonadExceptOf PyException m]
 
 /-- `r`, unless the argument is outside of the domain. -/
+@[macro_inline]
 def domainM (outside : Bool) (r : γ) (message : String := "math domain error") : m γ :=
   orRaiseM (if outside then some (.Raise "ValueError" message) else none) r
 

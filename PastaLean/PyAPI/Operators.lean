@@ -255,7 +255,7 @@ exponent would be a rational), so we raise to `b.toNat`; this matches competitiv
 use, where exponents are non-negative. -/
 @[default_instance]
 instance (priority := high) : PyHPow Int Int Int where
-  hPow := fun a b => a ^ b.toNat
+  hPow := fun a b => pyRaiseOr "ZeroDivisionError or a float: an integer to a negative power" (a ^ b.toNat) (0 ≤ b)
 
 instance : PyHPow Nat Nat Nat where
   hPow := fun a b => a ^ b
@@ -551,8 +551,8 @@ def pyShiftLeft {α β γ : Type} [PyShiftLeft α β γ] (a : α) (b : β) : γ 
 /-- Python `a >> b` (floor division by `2 ^ b`). -/
 def pyShiftRight {α β γ : Type} [PyShiftRight α β γ] (a : α) (b : β) : γ := PyShiftRight.shiftRight a b
 
-instance : PyShiftLeft Int Int Int where shiftLeft a b := a * (2 ^ b.toNat)
-instance : PyShiftRight Int Int Int where shiftRight a b := Int.fdiv a (2 ^ b.toNat)
+instance : PyShiftLeft Int Int Int where shiftLeft a b := pyRaiseOr "ValueError: negative shift count" (a * (2 ^ b.toNat)) (0 ≤ b)
+instance : PyShiftRight Int Int Int where shiftRight a b := pyRaiseOr "ValueError: negative shift count" (Int.fdiv a (2 ^ b.toNat)) (0 ≤ b)
 
 -- Shifts with a `Nat` or `bool` operand (bool coerces to int: `flag << 1`, `1 << n` with `n : Nat`).
 instance : PyShiftLeft Nat Nat Nat where shiftLeft a b := a * (2 ^ b)

@@ -24,11 +24,11 @@ DIAGNOSTIC_RE = re.compile(
 )
 
 
-def run_group(command: list[str], *, stdin: str = "", timeout: float | None, cwd: Path) -> subprocess.CompletedProcess:
+def run_group(command: list[str], *, stdin: str = "", timeout: float | None, cwd: Path, env: dict | None = None) -> subprocess.CompletedProcess:
     """`subprocess.run` for a command that starts others: at the time limit, or if we are interrupted, all of
     them are killed. Killing `lake` alone leaves the `lean` that it started, for ever if the program loops."""
     with subprocess.Popen(command, cwd=cwd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, preexec_fn=apply_memory_cap, start_new_session=True) as proc:
+                          stderr=subprocess.PIPE, env=env, preexec_fn=apply_memory_cap, start_new_session=True) as proc:
         try:
             out, err = proc.communicate(stdin, timeout=timeout)
         except BaseException:
@@ -187,8 +187,9 @@ def run_program(
             lean_code, lean_path = Path(lean_path).read_text(encoding="utf-8"), None
         path = _materialise(with_root_main(lean_code), None, temps)
         try:
+            # An operation that fails in Python is a panic by value: the program stops there, with status 134.
             proc = run_group([lake_executable(), "env", "lean", "--run", str(path)], stdin=stdin, cwd=repo_root,
-                             timeout=timeout)
+                             timeout=timeout, env=os.environ | {"LEAN_ABORT_ON_PANIC": "1"})
         except subprocess.TimeoutExpired as err:
             return RunResult(
                 ok=False,

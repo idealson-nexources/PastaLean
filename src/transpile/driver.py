@@ -305,7 +305,7 @@ def _collect_scope_function_defs(body):
 def _body_has_direct_exception_syntax(body):
     for stmt in body:
         for node in _walk_json_nodes(stmt, skip_nested_function_bodies=True):
-            if _node_type(node) in {"Try", "Raise"}:
+            if _node_type(node) in {"Try", "Raise"} or not _HEAP_MODE and node.get("_may_fail"):
                 return True
             if _node_type(node) == "Call" and _is_raising_library_call(node.get("func")):
                 return True
@@ -1049,6 +1049,65 @@ def annotate_failing_operations(module_json):
         if failing:
             node["_may_fail"] = found = True
     return found
+
+
+def _runs(node):
+    func = node.get("func") or {}
+    return node.get("_class_ctor") or func.get("id") or func.get("attr")
+
+
+def _unchecked(node, written):
+    """What fails in Python and has no operation that raises by value, or `None`."""
+    nt, func = node.get("node_type"), node.get("func") or {}
+    if nt == "Delete":
+        return "`del`"
+    if nt == "Call" and func.get("node_type") == "Attribute" and node.get("_receiver_class") is None and func.get("library_member") is None:
+        if func.get("attr") in ("pop", "popitem", "popleft", "remove") and not (func["attr"] == "pop" and len(node.get("args") or []) == 2):
+            return f"`{func['attr']}`"
+    if nt == "Subscript" and id(node) in written and (node.get("slice") or {}).get("node_type") != "Slice":
+        kind = _ann_name((node.get("value") or {}).get("_ty"))
+        return None if kind in ("dict", "defaultdict", "Counter") and written[id(node)] != "AugAssign" else "a change of an item"
+    return None
+
+
+def _ann_name(ty):
+    ty = ty if isinstance(ty, dict) else {}
+    return ty.get("id") or (ty.get("value") or {}).get("id")
+
+
+def annotate_failing_in_try(module_json):
+    """By value an operation that fails gives a default. In a `try`, and in what a `try` calls, it raises as in Python: the
+    stamp `_may_fail` stays there alone. Returns the line and the name of what cannot raise there, or `None`."""
+    tries = [n for n in _walk_json_nodes(module_json) if isinstance(n, dict) and n.get("node_type") == "Try"]
+    if not tries:
+        return None
+    annotate_failing_operations(module_json)
+    functions = {}
+    for n in _walk_json_nodes(module_json):
+        if isinstance(n, dict) and n.get("node_type") == "FunctionDef":
+            functions.setdefault(n.get("name"), []).append(n)
+        elif isinstance(n, dict) and n.get("node_type") == "ClassDef":
+            functions.setdefault(n.get("name"), []).extend(m for m in n.get("methods") or [] if m.get("name") == "__init__")
+    inside, todo = {}, [t.get("body") for t in tries]
+    while todo:
+        for node, _ in _code_nodes(todo.pop()):
+            if id(node) in inside:
+                continue
+            inside[id(node)] = node
+            if node.get("node_type") == "Call":
+                todo.extend(f.get("body") for f in functions.pop(_runs(node), []))
+    written = {id(t): n["node_type"] for n in inside.values() for t in [n.get("target"), *(n.get("targets") or [])] if isinstance(t, dict)}
+    for n in _walk_json_nodes(module_json):
+        if isinstance(n, dict) and id(n) not in inside:
+            n.pop("_may_fail", None)
+            n.pop("_checked_function", None)
+    for n in inside.values():
+        if n.get("_may_fail"):
+            n["_raises_by_value"] = True
+        if what := _unchecked(n, written):
+            return n.get("_line"), what
+    annotate_exception_effects(module_json)
+    return None
 
 
 def annotate_heap_effects(module_json):
@@ -2165,7 +2224,7 @@ def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=
                 raise WouldDiffer(text)
             logger.warning(text)
     if not _BEST_EFFORT and not infer_only and (line := lone_tuple(ast_tree)):
-        raise WouldDiffer(f"line {line}: a tuple of one is no tuple in Lean")
+        raise WouldDiffer(f"line {line}: a tuple of one, or an empty one that is shown, is no tuple in Lean")
     strip_contract_decorators(ast_tree)
     _none_for_valueless_returns(ast_tree)
     _mark_called_functions(ast_tree)
@@ -3131,6 +3190,8 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
         if mode != "run":
             _LAST_FLOAT_DECIDES.extend(float_decides(ast_json))
         # Inference stamps operators that dispatch to a raising dunder; propagate those effects.
+        if not heap and not best_effort and (found := annotate_failing_in_try(ast_json)):
+            return {"result": False, "error": f"line {found[0]}: {found[1]} in a `try`, or in what it calls, may raise, and by value it would not"}
         annotate_class_exception_effects(ast_json)
         if heap:
             # Heap-effect propagation runs AFTER class dispatch (keys off `_class_ctor`/`_receiver_class`)

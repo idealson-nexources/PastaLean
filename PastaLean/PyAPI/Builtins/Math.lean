@@ -64,7 +64,7 @@ instance : PyAbs Rat where pyAbs x := if x < 0 then -x else x
 so the remainder `a - b*q` carries the divisor's sign, like Python. `divmod(-21, 10) = (-3, 9)`. -/
 def pyDivmod (a b : Int) : Int × Int :=
   let q := Int.fdiv a b
-  (q, a - b * q)
+  pyRaiseOr "ZeroDivisionError: integer division or modulo by zero" (q, a - b * q) (b != 0)
 
 /-! ### `round` -/
 

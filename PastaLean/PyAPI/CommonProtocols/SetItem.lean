@@ -100,10 +100,11 @@ instance {β : Type} : PyDelItem (List β) Int where
   delItem xs idx :=
     let len := xs.length
     let trueIdx := if idx < 0 then (len : Int) + idx else idx
-    if 0 ≤ trueIdx && trueIdx < len then xs.eraseIdx trueIdx.toNat else xs
+    if 0 ≤ trueIdx && trueIdx < len then xs.eraseIdx trueIdx.toNat
+    else pyRaiseOr "IndexError: list assignment index out of range" xs
 
 /-- `del d[k]` removes the key from a dictionary. -/
 instance {κ ν : Type} [BEq κ] [Hashable κ] : PyDelItem (Std.HashMap κ ν) κ where
-  delItem m k := m.erase k
+  delItem m k := pyRaiseOr "KeyError: del of a missing key" (m.erase k) (m.contains k)
 
 end PastaLean

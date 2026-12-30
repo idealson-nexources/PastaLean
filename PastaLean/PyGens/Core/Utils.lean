@@ -593,9 +593,16 @@ def derefBuiltinArgCodes (argsArray : Array Json) (argsCodes : Array (TSyntax `t
           out := out.set i deref
   return out
 
+/-- Stamped in value mode by `annotate_failing_in_try`: an operation that raises as in Python. -/
+partial def raisesByValue (json : Json) : Bool :=
+  json.getObjValAs? Bool "_raises_by_value" == .ok true || match json with
+    | .arr elems => elems.any raisesByValue
+    | .obj fields => fields.toList.any (fun (_, value) => raisesByValue value)
+    | _ => false
+
 /-- Detect whether a statement list uses translated exceptions and therefore should not run under `Id`. -/
 def bodyNeedsExceptionMonad (bodyElems : Array Json) : Bool :=
-  bodyElems.toList.any jsonUsesExceptionEffect
+  bodyElems.any fun e => jsonUsesExceptionEffect e || raisesByValue e
 
 /-- Detect whether a statement list uses translated `IO` effects and therefore should run under `IO`. -/
 def bodyNeedsIOMonad (bodyElems : Array Json) : Bool :=

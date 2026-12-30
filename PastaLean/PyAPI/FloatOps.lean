@@ -14,19 +14,6 @@ double (`floatDecode`) and one correctly rounded conversion back (`roundToFloat`
 
 namespace PastaLean
 
-/-- The value `v`; at run time also records the Python error `msg` (`"ZeroDivisionError: …"`) in
-`pyErrorLog`. For an operation whose total model keeps a value (e.g. `a % 0 = a`) while Python raises:
-proofs see `v`, `pastalean refute` sees the raise. -/
-@[never_extract, noinline]
-unsafe def pyRaiseOrImpl {α : Type} (msg : String) (v : α) : α :=
-  -- The value comes out of the IO action, so the write cannot be dropped as dead code.
-  unsafeBaseIO (do pyErrorLog.set (some ((msg.splitOn ":").headD msg)); pure v)
-
-@[never_extract, implemented_by pyRaiseOrImpl]
-def pyRaiseOr {α : Type} (_msg : String) (v : α) : α := v
-
-@[simp] theorem pyRaiseOr_eq {α : Type} (msg : String) (v : α) : pyRaiseOr msg v = v := rfl
-
 /-- `|x| = m · 2^e` for a finite double, with its sign. -/
 def floatDecode (x : Float) : Bool × Nat × Int :=
   let bits := x.toBits

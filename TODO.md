@@ -98,8 +98,9 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   `zip`, comprehensions, `map`, annotated functions and methods). A field of an object, a lambda, `next(iter(d.values()))` or the result
   of a function without annotation may still print `(a, b, c)`. A tuple of one is refused where it is made. `+`, `*` and a loop on a
   tuple are refused where its type is known.
-- **`tuple(xs)`, `combinations`, `permutations` and `product` give lists**: `print(tuple([1, 2]))` prints `[1, 2]`; `print(())` prints `None`.
-- **By value, `int("x")` does not raise**, so `try: t = int(s)` with `except ValueError` keeps going with 0, without a word.
+- **`tuple(xs)`, `combinations`, `permutations` and `product` give lists**: refused where they are shown and their type is known, as `()` is.
+- **By value, outside of a `try`, these fail without a word** ([docs/value-errors.md](docs/value-errors.md)): `assert`, `a, b = xs` with a list
+  that is too long, an operation whose result is never used. `PastaBench/pastaeval.py` starts its programs itself and does not stop at a panic.
 - **A method that prints or reads is refused by value**, and Lean refuses it with `--heap`. One that raises too, or that calls a function
   that prints, is refused by Lean.
 - **`--heap`: `xs.extend(<generator>)` adds all or nothing**: refused in the `try` itself, not in a function that the `try` calls.
@@ -194,9 +195,7 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   modulus, `round` of what is no number and `a, b = v` of a list of another length. What still goes on in heap mode: a
   float and an integer that no float holds, in `+ - * // %` or a comparison (0.0 is taken, with a message on the error
   stream). A digit or space outside of ASCII in a number, `int(s, 0)` and `chr` of a surrogate end with `Unsupported`,
-  which is no exception of Python. Value mode, without `--heap`, goes on for all of these, and says nothing for `%`,
-  `divmod`, `0 ** -1`, `range` of step 0, `assert`, `pop` and `del`; `while a[i] != k` never ends there when `k` is
-  not in `a`. The strict rules admit none of them (`FAILING` in `tests/test_strict_rules.py`).
+  which is no exception of Python. Value mode, without `--heap`, stops at them ([docs/value-errors.md](docs/value-errors.md)). The strict rules admit none of them (`FAILING` in `tests/test_strict_rules.py`).
 - **Heap mode loses writes to locals made in a `try` that raises**: `t = 0`, then `try: t = 1; t = int(s)`: the handler
   sees 0. The body of `try` is one action, whose state the exception does not carry.
 - **Heap mode, refused around operations that may fail**: in a `lambda`, in a generator given to `any`, `all` or
