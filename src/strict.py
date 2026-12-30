@@ -564,15 +564,25 @@ def candidate(session, source: bytes, requested="auto", facts=None, types="rules
 def file_candidate(session, text, tree, info, reject, facts, types, entry):
     """Functions that call each other (`calls.py`)."""
     from . import calls
-    info.update(rule="calls", types=types, obligations=[], nodes=[
+    info.update(rule="calls", types=types, obligations=[], given=[], nodes=[
         [type(n).__name__, span(n)] for n in ast.walk(tree) if hasattr(n, "lineno")])
     try:
-        certificate, info["obligations"] = calls.propose(tree, entry)
+        typed, given = calls.prepare(tree, entry, facts, info["source"], types)
+        info["given"] = given
+        certificate, info["obligations"], readings = calls.propose(typed, entry)
+        bare = {o for g in given for o in g["obligations"]}
+        for o in info["obligations"]:
+            o["declared"] = o["id"] not in bare
+        typed, results = calls.with_results(typed, readings)
+        info["given"] = given + results
         fn = next(n for n in tree.body if n.name == certificate["entry"])
         info.update(name=fn.name, span=span(fn), mode="heap", certificate=certificate,
                     facts=labels(certificate["facts"]))
         info.pop("detail", None)
         unmet = calls.settle(info["obligations"], facts, info["source"], types)
+    except calls.Untyped as why:
+        info.update(detail=str(why), obligations=why.obligations)
+        return reject("argument-types-disagree" if isinstance(why, calls.Disagree) else "argument-type-unjustified")
     except calls.Unjustified as why:
         info.update(detail=str(why), obligations=[dict(why.obligation, by=None)])
         return reject("argument-type-unjustified")
@@ -581,22 +591,24 @@ def file_candidate(session, text, tree, info, reject, facts, types, entry):
         return reject("fact-refused")
     except Outside as why:
         info["detail"] = ", ".join(filter(None, [info.get("detail"), str(why)]))
-        return reject("entry-not-unique" if str(why).startswith("entry-not-unique") else "unsupported-effects-or-types")
+        code = str(why).split(":")[0]
+        return reject(code if code in ("entry-not-unique", "entry-type-missing") else "unsupported-effects-or-types")
     if unmet:
-        info["detail"] = "; ".join(f"{o['id']}: {o['conclusion']}" for o in unmet)
+        info["detail"] = calls.missing_types(unmet)
         return reject("argument-type-unjustified")
     if info["requested"] not in ("auto", "heap"):
         return reject("observable-state-requires-heap")
-    return certified(session, text, info, reject)
+    return certified(session, text, info, reject, typed if info["given"] else None)
 
 
-def certified(session, text, info, reject):
-    """The translation, once the backend has proved it; `info` has the certificate."""
+def certified(session, text, info, reject, tree=None):
+    """The translation, once the backend has proved it; `info` has the certificate. `tree`: the one to translate, when
+    it has types that the text has not."""
     mode, certificate = info["mode"], info["certificate"]
     trace = {}
     result = session.translate(text, target="command", mode="run", best_effort=False, heap=mode == "heap",
                                generic_element=None, library_namespace=None, imports_add=True,
-                               prove_asserts=False, trace=trace)
+                               prove_asserts=False, trace=trace, tree=tree)
     if not result.ok or result.degraded or result.counterexamples:
         info["error"] = result.error
         return reject("failed-or-degraded")

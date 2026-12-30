@@ -2100,7 +2100,7 @@ def resolve_local_imports(source_code, module_dir, as_tree=False):
 
 
 def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=False,
-                      resolve_imports=True):
+                      resolve_imports=True, tree=None):
     """
     Parses Python source code and translates it to a JSON IR.
     If `filepath` is provided, it first runs the annotator code to add type annotations,
@@ -2122,8 +2122,9 @@ def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=
     # in the IR) so the Lean `inferRepo` task does all cross-file resolution itself.
     # Under `infer_only` the combined program is taken as an AST, not as unparsed source, so the
     # checked file's own nodes keep their real line numbers for diagnostics.
-    ast_tree = None
-    if filepath and resolve_imports:
+    # `tree` is the caller's: the tree of `source_code`, with types that the text has not.
+    ast_tree = tree
+    if ast_tree is None and filepath and resolve_imports:
         _resolved = resolve_local_imports(source_code, str(Path(filepath).resolve().parent),
                                           as_tree=infer_only)
         if _resolved is not None:
@@ -3032,7 +3033,7 @@ def inject_class_libraries(module_json, client):
     return sorted(used)
 
 
-def translate_to_lean(source_code, target="term", filepath = None, imports_add = True, best_effort=False, mode="both", prove_asserts=False, heap=False, client=None, generic_element=None, library_namespace=None, trace=None, cyclic=False):
+def translate_to_lean(source_code, target="term", filepath = None, imports_add = True, best_effort=False, mode="both", prove_asserts=False, heap=False, client=None, generic_element=None, library_namespace=None, trace=None, cyclic=False, tree=None):
     """Translate Python source to Lean via JSON IR and the Lean backend executable.
 
     `mode` selects the numeric semantics: "prove" (exact ℚ/ℝ, provable), "run" (Float, runnable), or
@@ -3069,7 +3070,7 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
     _LAST_FLOAT_DECIDES.clear()
     # Library facts (raising / IO members) drive the effect passes inside `translate_to_json`.
     refresh_library_info(client)
-    json_ir = translate_to_json(source_code, filepath, best_effort=best_effort)
+    json_ir = translate_to_json(source_code, filepath, best_effort=best_effort, tree=tree)
     ast_json = json.loads(json_ir)
     if trace is not None:
         trace["frontend"] = json.loads(json_ir)

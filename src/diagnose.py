@@ -815,8 +815,11 @@ def file_structure(tree):
 def for_calls(tree):
     """The rule for a file of functions that call each other: its refusal, and one for each function."""
     try:
-        certificate, obligations = calls.propose(tree)
+        typed, _ = calls.prepare(tree, None, None, None, "rules")
+        certificate, obligations, _ = calls.propose(typed)
         why = None
+    except calls.Untyped as no:
+        certificate, obligations, why = None, no.obligations, f"argument-type-unjustified: {no}"
     except calls.Outside as no:
         certificate, obligations, why = None, [getattr(no, "obligation", None)], str(no)
     return dict(taken=why is None, why=why, entry=certificate and certificate["entry"], functions=calls.refusals(tree),

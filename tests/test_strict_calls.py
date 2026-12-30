@@ -375,6 +375,115 @@ def facts(s):
     return count + 1
 
 
+def without_types(source, entry):
+    """The file with no annotation but those of its entry."""
+    lines = source.splitlines(keepends=True)
+    for fn in ast.parse(source).body:
+        if fn.name != entry:
+            head = f"def {fn.name}({', '.join(a.arg for a in fn.args.args)}):"
+            lines[fn.lineno - 1] = head + "\n" * lines[fn.lineno - 1].endswith("\n")
+    return "".join(lines)
+
+
+def bare(s):
+    """Functions without annotations: only verified facts give their types."""
+    programs, count = [], 0
+
+    def ask(source, given, reason, *parts, types="rules", entry=None):
+        nonlocal count
+        info, result = s.strict_candidate(source.encode(), facts=given, types=types, entry=entry)
+        assert (result is None) == (reason is not None) and info["reason"] == reason, (source, info)
+        assert all(p in info["detail"] for p in parts), (parts, info["detail"])
+        assert info["source"] == digest(source.encode())
+        count += 1
+        return info, result
+    for written, calls, changes in ADMITTED:
+        full, same = s.strict_candidate(written.encode())
+        source = without_types(written, full["name"])
+        if not full["obligations"]:  # Functions without parameters: the last statement gives the result.
+            info, result = ask(source, None, None)
+            assert result.lean_code == same.lean_code and [g["type"] for g in info["given"]] == ["int"]
+            continue
+        given = {**list_of_facts(full), "facts": [{**f, "source": digest(source.encode())} for f in list_of_facts(full)["facts"]]}
+        ids = [o["id"] for o in full["obligations"]]
+        for types in ("rules", "facts"):
+            # No fact, and facts that are only proposed: every place is named, and nothing says its type.
+            for less in (None, {**given, "facts": [{**f, "status": "unverified"} for f in given["facts"]]}):
+                info, _ = ask(source, less, "argument-type-unjustified", *ids, types=types)
+                assert sorted(o["id"] for o in info["obligations"]) == sorted(ids) and not info["given"]
+                assert all(o["conclusion"] is None and o["by"] is None and not o["declared"] for o in info["obligations"])
+            # All of them: the program and the theorem are those of the file with annotations.
+            info, result = ask(source, given, None, types=types)
+            assert result.lean_code == same.lean_code and info["certificate"] == full["certificate"]
+            assert info["proved"] == full["proved"] and info["emitted"] == full["emitted"]
+            assert [o["by"] for o in info["obligations"]] == ["fact"] * len(ids)
+            assert sorted(i for g in info["given"] for i in g.get("obligations", [])) == sorted(ids)
+            # One less: this one is named, and no other.
+            for i, name in enumerate(o["obligation"] for o in given["facts"]):
+                less = {**given, "facts": given["facts"][:i] + given["facts"][i + 1:]}
+                info, _ = ask(source, less, "argument-type-unjustified", name, types=types)
+                assert info["detail"].startswith(name) and ";" not in info["detail"]
+        for old, new in changes:
+            refused(s, info_ir(s, source, given), full["certificate"], same.lean_code.replace(old, new, 1), "emitted")
+        programs.append((source, same.lean_code, [(full["name"], *c) for c in calls]))
+
+    def facts_of(source, *said):
+        return dict(schema=1, facts=[dict(obligation=o, conclusion=c, source=digest(source.encode()), status="verified",
+                                          certificate="test") for o, c in said])
+    note = "def note(xs, v):\n    xs.append(v)\n\n"
+    source = note + "def f(a: list[int]) -> None:\n    note(a, len(a))\n    note(a, a[0])\n"
+    places = ["f@5:4/0", "f@5:4/1", "f@6:4/0", "f@6:4/1"]
+    kinds = ["live-int-list", "exact-int"] * 2
+    good = facts_of(source, *zip(places, kinds))
+    ask(source, good, None)
+    # Two calls that do not agree.
+    wrong = facts_of(source, *zip(places, [*kinds[:3], "live-int-list"]))
+    ask(source, wrong, "argument-types-disagree", "f@5:4/1: exact-int", "f@6:4/1: live-int-list")
+    # One place, two conclusions; a conclusion that is no type here; another source; another place; no certificate.
+    twice = facts_of(source, *zip(places, kinds), (places[1], "live-int-list"))
+    ask(source, twice, "fact-refused", "says exact-int and live-int-list")
+    ask(source, facts_of(source, *zip(places, ["live-int-list", "exact-bool"] * 2)), "fact-refused", "no type of this rule")
+    for change, part in [(dict(source=digest(b"other")), "another source"), (dict(obligation="f@5:4/2"), "no such obligation"),
+                         (dict(certificate=None), "no certificate"), (dict(status="proved"), "status")]:
+        bad = copy.deepcopy(good)
+        bad["facts"][1].update(change)
+        ask(source, bad, "fact-refused", part)
+    # Facts that agree and are false: the file read with these types does not hold together.
+    ask(source, facts_of(source, *zip(places, ["exact-int"] * 4)), "unsupported-effects-or-types")
+    ask(source, facts_of(source, *zip(places, ["live-int-list"] * 4)), "unsupported-effects-or-types")
+    text = source.replace("append(v)", "append(1)")
+    info, _ = ask(text, facts_of(text, *zip(places, ["live-int-list"] * 4)), "argument-type-unjustified", "f@5:4/1")
+    assert [g["type"] for g in info["given"]] == ["list[int]"] * 2
+    for value in ("True", "'a'", "None", "1.0"):
+        text = source.replace("a[0]", value)
+        ask(text, facts_of(text, *zip(places, kinds)), "unsupported-effects-or-types", "Constant")
+    # One parameter with its annotation: its rule is the one of before, and a fact that denies it is refused.
+    half = source.replace("(xs, v)", "(xs: list[int], v)")
+    ask(half, None, "argument-type-unjustified", places[1], places[3])
+    some = facts_of(half, (places[1], "exact-int"), (places[3], "exact-int"))
+    info, _ = ask(half, some, None)
+    assert [o["by"] for o in info["obligations"]] == ["rule", "fact"] * 2
+    info, _ = ask(half, some, "argument-type-unjustified", places[0], places[2], types="facts")
+    assert places[1] not in info["detail"]
+    ask(half, facts_of(half, *zip(places, ["exact-int"] * 4)), "fact-refused", "is asked")
+    # The entry: its types are hypotheses that its text must say.
+    text = source.replace("(a: list[int])", "(a)")
+    ask(text, facts_of(text, *zip(places, kinds)), "entry-type-missing", "`a` of `f`")
+    text = source.replace(" -> None", "")
+    ask(text, facts_of(text, *zip(places, kinds)), "entry-type-missing", "the result of `f`")
+    # A function that no call reaches: nothing gives its types.
+    text = source + "\ndef other(z):\n    note(z, 1)\n"
+    ask(text, facts_of(text, *zip(places, kinds), ("other@9:4/0", "live-int-list"), ("other@9:4/1", "exact-int")),
+        "argument-type-unjustified", "no call gives a type to `z` of `other`", entry="f")
+    text = source.replace("note(a, a[0])", "note(a)")
+    ask(text, None, "unsupported-effects-or-types", "number of arguments")
+    return programs, count
+
+
+def info_ir(s, source, given):
+    return s.strict_candidate(source.encode(), facts=given)[0]["trace"]["frontend"]
+
+
 def main():
     watch()
     wrong = count = forged = 0
@@ -440,6 +549,8 @@ def main():
         ir = copy.deepcopy(s.strict_candidate(ADMITTED[2][0].encode())[0]["trace"]["frontend"])
         refused(s, ir, info["certificate"], result.lean_code, "certificate", "body")
         asked = facts(s)
+        untyped, answers = bare(s)
+        programs += untyped
         rand = random.Random(34)
         maker, taken, tried = Maker(rand), 0, 0
         while taken < 60:
@@ -455,7 +566,7 @@ def main():
         count = sum(compared(programs[i:i + 12]) for i in range(0, len(programs), 12))
     print(f"calls between functions passed: {len(ADMITTED) + len(LOOPS)} files and their renamed variants, {taken} files at random of {tried}, "
           f"{count} calls as in Python, {wrong} wrong translations, {forged} forged certificates, {len(KEPT_OUT)} forms refused, "
-          f"{asked} answers with facts")
+          f"{asked} answers with facts, {len(untyped)} files without annotations and {answers} answers on such files")
 
 
 if __name__ == "__main__":

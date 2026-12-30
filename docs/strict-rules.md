@@ -166,6 +166,9 @@ Python's order is the one of the meaning: the place of an `append` before its ar
 each one with the lists as the calls before it left them, then the called function. Its exceptions go out with all that
 was written before.
 
+The annotations of a function that is called in the file may be missing: verified facts then give the types of its parameters
+([facts.md](facts.md)). Those of the entry are needed.
+
 One function is the entry: the one that no other calls, or the one named by `entry=`. Refused: recursion, a
 function defined twice, a decorator, a default, a name of the file bound again, any other statement in the file, keywords,
 branches, other loops than the one below, a list put in another list.

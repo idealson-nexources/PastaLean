@@ -1,10 +1,11 @@
 """Functions of one file that call each other: the certificate, and the types that the inner calls need.
 
 Like the rest of `strict.py` this only proposes: the backend reads every function again from the IR and refuses any
-difference (`PastaLean/PyVerify/Strict/CallsTask.lean`). What is decided here is `settle`: which fact meets which
-obligation (`docs/facts.md`).
+difference (`PastaLean/PyVerify/Strict/CallsTask.lean`). What is decided here is which fact meets which obligation
+(`settle`), and which types the facts give to parameters that have none in the text (`prepare`): see `docs/facts.md`.
 """
 import ast
+import copy
 
 from .strict import FIXED, SIGNS, TYPES, Outside, signature, span
 
@@ -19,6 +20,18 @@ class Unjustified(Outside):
     def __init__(self, why, obligation):
         super().__init__(why)
         self.obligation = obligation
+
+
+class Untyped(Outside):
+    """Calls that give no type to a parameter without annotation; `obligations` are all those of the file."""
+
+    def __init__(self, why, obligations):
+        super().__init__(why)
+        self.obligations = obligations
+
+
+class Disagree(Untyped):
+    """Calls whose facts give two types to one parameter."""
 
 
 class FactRefused(Exception):
@@ -50,6 +63,78 @@ def entry_of(functions, entry=None):
     return entry or roots[0]
 
 
+def functions_of(tree, entry=None):
+    """The functions of the file, each after those that it calls, and the entry."""
+    functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    if len(functions) != len(tree.body):
+        raise Outside("a function defined twice" if all(isinstance(n, ast.FunctionDef) for n in tree.body)
+                      else "a statement that is not a function")
+    entry = entry_of(functions, entry)
+    return {fn.name: fn for fn in ordered(functions)}, entry
+
+
+def obligation(caller, node, callee, i, parameter, conclusion):
+    return dict(id=f"{caller}@{node.lineno}:{node.col_offset}/{i}", function=caller, call=span(node), callee=callee,
+                parameter=parameter, index=i, argument=span(node.args[i]), conclusion=conclusion)
+
+
+def with_type(node, text):
+    """`node`, an annotation made of `text`; it stands where `node` is, since it is nowhere in the source."""
+    made = ast.parse(text, mode="eval").body
+    for n in ast.walk(made):
+        ast.copy_location(n, node)
+    return made
+
+
+def missing_types(ids):
+    return "; ".join(f"{o['id']}: " + (o["conclusion"] or f"no type for `{o['parameter']}` of `{o['callee']}`") for o in ids)
+
+
+def prepare(tree, entry, facts, source, types):
+    """The tree with the types that verified facts give to the parameters without annotation, and what was given.
+
+    Nothing is inferred: each call must have its own fact, and all of them the same conclusion. The tree that comes in is
+    not changed. A wrong fact admits nothing: `propose` and the backend read the file with these types as if they were
+    written, and every argument must have the type of its parameter."""
+    functions, entry = functions_of(tree, entry)
+    bare = {(n, i) for n, f in functions.items() for i, a in enumerate(f.args.args) if a.annotation is None}
+    if not bare:
+        return tree, []
+    for fn in functions.values():
+        signature(fn)
+    if lost := [functions[n].args.args[i].arg for n, i in sorted(bare) if n == entry]:
+        raise Outside("entry-type-missing: " + ", ".join(f"`{x}` of `{entry}`" for x in lost))
+    asked = []
+    for name, fn in functions.items():
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in functions:
+                params = functions[node.func.id].args.args
+                if node.keywords or len(node.args) != len(params):
+                    raise Outside("number of arguments")
+                asked += [obligation(name, node, node.func.id, i, p.arg, CONCLUSIONS.get(
+                    TYPES.get(ast.unparse(p.annotation))) if p.annotation else None) for i, p in enumerate(params)]
+    asked.sort(key=lambda o: (list(functions).index(o["function"]), o["call"][:2], o["index"]))
+    for o in asked:
+        o["declared"] = (o["callee"], o["index"]) not in bare
+    if unmet := settle(asked, facts, source, types):
+        raise Untyped(missing_types(unmet), asked)
+    given, tree = [], copy.deepcopy(tree)
+    typed = {n.name: n for n in tree.body}
+    for name, i in sorted(bare, key=lambda p: (list(functions).index(p[0]), p[1])):
+        sites = [o for o in asked if (o["callee"], o["index"]) == (name, i)]
+        a = typed[name].args.args[i]
+        if not sites:
+            raise Untyped(f"no call gives a type to `{a.arg}` of `{name}`", asked)
+        if len({o["conclusion"] for o in sites}) > 1:
+            raise Disagree("; ".join(f"{o['id']}: {o['conclusion']}" for o in sites), asked)
+        said = sites[0]["conclusion"]
+        kind = next(k for k, c in CONCLUSIONS.items() if c == said)
+        a.annotation = with_type(a, next(t for t, k in TYPES.items() if k == kind))
+        given.append(dict(function=name, parameter=a.arg, index=i, conclusion=said, type=ast.unparse(a.annotation),
+                          obligations=[o["id"] for o in sites]))
+    return tree, given
+
+
 class Reading:
     """One function, numbered as `Calls.Fn`: the text of its body, its writes, the obligations of its calls."""
 
@@ -57,16 +142,19 @@ class Reading:
         self.fn, self.before, self.module = fn, before, module
         self.names = signature(fn)
         self.kinds = {a.arg: TYPES.get(ast.unparse(a.annotation)) if a.annotation else None for a in fn.args.args}
-        if None in self.kinds.values() or fn.returns is None or ast.unparse(fn.returns) not in RESULTS:
+        if None in self.kinds.values() or fn.returns and ast.unparse(fn.returns) not in RESULTS:
             raise Outside("type")
         if set(self.names) & module:
             raise Outside("name-capture")
         self.params = [self.kinds[n] for n in self.names]
         self.arguments = list(self.names)
-        self.result = RESULTS[ast.unparse(fn.returns)]
+        # Without annotation, the last statement says what the result is.
+        self.result = RESULTS[ast.unparse(fn.returns)] if fn.returns else "?"
         self.writes, self.obligations, self.seen = [], [], set()
         self.loops = False
         self.body = self.steps(fn.body)
+        if self.result == "?":
+            self.result = None
         if self.loops and called(fn, before):
             raise Outside("loop-with-calls")
 
@@ -134,9 +222,8 @@ class Reading:
         if len(node.args) != len(g.params):
             raise Outside("number of arguments")
         self.seen |= {"functions-kept", "calls-succeed"}
-        asked = [dict(id=f"{self.fn.name}@{node.lineno}:{node.col_offset}/{i}", function=self.fn.name, call=span(node),
-                      callee=node.func.id, parameter=x, index=i, argument=span(a), conclusion=CONCLUSIONS[k])
-                 for i, (a, x, k) in enumerate(zip(node.args, g.arguments, g.params))]
+        asked = [obligation(self.fn.name, node, node.func.id, i, x, CONCLUSIONS[k])
+                 for i, (x, k) in enumerate(zip(g.arguments, g.params))]
         self.obligations += asked
         said = ""
         for a, k, o in zip(node.args, g.params, asked):
@@ -164,12 +251,14 @@ class Reading:
                 case ast.Pass():
                     pass
                 case ast.Return(x) if x is not None and last and self.result is not None:
+                    if self.result == "?" and self.kind(x) in ("int", "ints"):
+                        self.result = self.kind(x)
                     if self.kind(x) != self.result:
                         raise Outside("Return")
                     said += f"return {self.integer(x) if self.result == 'int' else self.list(x)}; "
                     ends = True
                 case ast.Raise(ast.Call(ast.Name("ValueError"), [ast.Constant(value=str() as text)], []), None) \
-                        if last and self.result is None:
+                        if last and self.result in (None, "?"):
                     try:
                         text.encode()
                     except UnicodeEncodeError:
@@ -216,20 +305,18 @@ class Reading:
                     said += f"{self.call(call)}; "
                 case _:
                     raise Outside(type(node).__name__)
-        if self.result is not None and not ends:
+        if self.result not in (None, "?") and not ends:
             raise Outside("end-without-return")
         return said
 
 
 def propose(tree, entry=None):
-    """The certificate of a file of functions, and the obligations of its inner calls."""
-    functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
-    if len(functions) != len(tree.body):
-        raise Outside("a function defined twice" if all(isinstance(n, ast.FunctionDef) for n in tree.body)
-                      else "a statement that is not a function")
-    entry = entry_of(functions, entry)
+    """The certificate of a file of functions, the obligations of its inner calls, and the readings."""
+    functions, entry = functions_of(tree, entry)
+    if functions[entry].returns is None:
+        raise Outside(f"entry-type-missing: the result of `{entry}`")
     before = {}
-    for fn in ordered(functions):
+    for fn in functions.values():
         before[fn.name] = Reading(fn, dict(before), set(functions))
     main = before[entry]
     facts = [[CONCLUSIONS[k], i] for i, k in enumerate(main.params)]
@@ -239,7 +326,20 @@ def propose(tree, entry=None):
     obligations = [o for r in before.values() for o in r.obligations]
     return dict(rule="calls", mode="heap", entry=entry, functions=[[n, r.body, r.writes] for n, r in before.items()],
                 facts=facts, obligations=[[o["id"], o["callee"], o["parameter"], o["conclusion"], *o["argument"][:2]]
-                                          for o in obligations]), obligations
+                                          for o in obligations]), obligations, before
+
+
+def with_results(tree, readings):
+    """The tree with the result of each function that has no annotation for it, as `propose` read it."""
+    if all(fn.returns for fn in tree.body):
+        return tree, []
+    tree, given = copy.deepcopy(tree), []
+    for fn in tree.body:
+        if fn.returns is None:
+            text = next(t for t, k in RESULTS.items() if k == readings[fn.name].result)
+            fn.returns = with_type(fn, text)
+            given.append(dict(function=fn.name, type=text))
+    return tree, given
 
 
 class Declared:
@@ -257,20 +357,25 @@ def refusals(tree):
     themselves. For `diagnose`: the selector stops at the first."""
     functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
     declared = {n: Declared(f) for n, f in functions.items()}
+    try:
+        order = {f.name: f for f in ordered(functions)}
+    except Outside:
+        order = functions
     found = {}
-    for name, fn in functions.items():
+    for name, fn in order.items():
         try:
-            Reading(fn, declared, set(functions))
+            declared[name].result = Reading(fn, declared, set(functions)).result
             found[name] = "recursion" if name in called(fn, functions) else None
         except Outside as why:
             found[name] = str(why)
-    return found
+    return {n: found[n] for n in functions}
 
 
 def settle(obligations, facts, source, types):
-    """Who meets each obligation: `by` is `fact`, `rule` or `None`. A fact that is not one of these is refused."""
+    """Who meets each obligation: `by` is `fact`, `rule` or `None`. A fact that is not one of these is refused. Where the
+    parameter has no annotation (`declared` is false) only a fact does, and it gives the conclusion."""
     asked = {o["id"]: o for o in obligations}
-    met = {}
+    met, said = {}, {}
     if facts is not None:
         if not isinstance(facts, dict) or facts.get("schema") != FACTS_SCHEMA or not isinstance(facts.get("facts"), list):
             raise FactRefused("the list of facts has another schema")
@@ -282,7 +387,12 @@ def settle(obligations, facts, source, types):
                 raise FactRefused(f"{name}: about another source")
             if not isinstance(name, str) or name not in asked:
                 raise FactRefused(f"{name}: no such obligation")
-            if f.get("conclusion") != asked[name]["conclusion"]:
+            if not asked[name]["declared"]:
+                if f.get("status") == "verified" and f.get("conclusion") not in CONCLUSIONS.values():
+                    raise FactRefused(f"{name}: says {f.get('conclusion')}, which is no type of this rule")
+                if name in met and f.get("status") == "verified" and f["conclusion"] != said[name]:
+                    raise FactRefused(f"{name}: says {said[name]} and {f['conclusion']}")
+            elif f.get("conclusion") != asked[name]["conclusion"]:
                 raise FactRefused(f"{name}: says {f.get('conclusion')} where {asked[name]['conclusion']} is asked")
             if f.get("status") not in ("verified", "unverified"):
                 raise FactRefused(f"{name}: status")
@@ -290,8 +400,10 @@ def settle(obligations, facts, source, types):
                 if not f.get("certificate"):
                     raise FactRefused(f"{name}: verified, and no certificate is named")
                 met.setdefault(name, f["certificate"])
+                said[name] = f["conclusion"]
     for o in obligations:
-        o["by"] = "fact" if o["id"] in met else "rule" if types == "rules" else None
+        o["by"] = "fact" if o["id"] in met else "rule" if types == "rules" and o["declared"] else None
         if o["id"] in met:
+            o["conclusion"] = said[o["id"]]
             o["certificate"] = met[o["id"]]
     return [o for o in obligations if o["by"] is None]
