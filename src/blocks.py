@@ -12,7 +12,9 @@ RESULTS = {**calls.RESULTS, "bool": "bool"}
 #: The facts of the entry besides the types of its parameters, in the order of `BlocksTask.lean`.
 ORDER = ("builtin-len", "builtin-range", "builtin-ValueError", "append-succeeds", "allocation-unobserved", "functions-kept",
          "calls-succeed")
-WORDS = {ast.FloorDiv: "//", ast.Mod: "%"}
+WORDS = {ast.FloorDiv: "//", ast.Mod: "%", ast.BitAnd: "&", ast.BitOr: "|", ast.BitXor: "^"}
+#: By a constant only: `<<` is a product and `>>` a division, by a power of 2.
+POWERS = {ast.LShift: "*", ast.RShift: "//", ast.Pow: "**"}
 ENDS = (ast.Return, ast.Raise, ast.Break, ast.Continue)
 
 
@@ -71,10 +73,20 @@ class Reading(calls.Reading):
                 return "bool"
         return super().kind(node)
 
+    def operation(self, x, op, y):
+        """`x` has been read."""
+        if type(op) not in POWERS:
+            return f"({x} {(SIGNS | WORDS)[type(op)]} {self.integer(y)})"
+        if not isinstance(y, ast.Constant) or type(y.value) is not int or y.value > 1024:
+            raise Outside(f"{type(op).__name__} by what is no constant up to 1024")
+        return f"({x} {POWERS[type(op)]} {y.value if isinstance(op, ast.Pow) else 2 ** y.value})"
+
     def integer(self, node):
         match node:
-            case ast.BinOp(x, op, y) if type(op) in WORDS:
-                return f"({self.integer(x)} {WORDS[type(op)]} {self.integer(y)})"
+            case ast.UnaryOp(ast.Invert(), x):
+                return f"((-{self.integer(x)}) - 1)"
+            case ast.BinOp(x, op, y) if type(op) in WORDS or type(op) in POWERS:
+                return self.operation(self.integer(x), op, y)
             case ast.Call(ast.Attribute(xs, "pop"), [] | [_] as at, []) if not isinstance(xs, ast.List):
                 xs = self.list(xs)
                 self.writes.append(xs)
@@ -175,9 +187,9 @@ class Reading(calls.Reading):
                 e = self.integer(e)
                 self.writes.append(at)
                 return f"{at}[{k}] {SIGNS[type(op)]}= {e}; "
-            case ast.AugAssign(ast.Name() as x, op, e) if type(op) in SIGNS or type(op) in WORDS:
+            case ast.AugAssign(ast.Name() as x, op, e) if type(op) in SIGNS | WORDS | POWERS:
                 x = self.slot(x, "int")
-                return f"{x} = ({x} {(SIGNS | WORDS)[type(op)]} {self.integer(e)}); "
+                return f"{x} = {self.operation(x, op, e)}; "
             case ast.Expr(ast.Call(ast.Attribute(_, "pop")) as call):
                 return f"{self.integer(call)}; "
             case ast.Expr(ast.Call(ast.Attribute(xs, "append" | "remove" as method), [e], [])) if not isinstance(xs, ast.List):

@@ -625,7 +625,8 @@ theorem pyContains_shelf (c : Shelf) (k : String) : pyContains c k = c.has k := 
 /-- `decide_eq_true_eq` for any instance: the one of `Rel.holds` is not the one that is found for `<`. -/
 theorem decide_iff {p : Prop} {i : Decidable p} : (@decide p i = true) = p := by simp
 
-theorem is_same (a b : Ref (List Int)) : pyIs a b = a.same b := rfl
+-- not `rfl`: `simp` would rewrite below the `Decidable` instance of an `if` and leave it ill-typed
+theorem is_same (a b : Ref (List Int)) : pyIs a b = a.same b := (rfl)
 theorem beq_int (a b : Int) : (a == b) = decide (a = b) := rfl
 
 /-- One normal form for the emitted `do` and for `Prog.run`. -/

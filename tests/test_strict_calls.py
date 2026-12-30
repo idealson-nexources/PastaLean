@@ -171,7 +171,7 @@ instance : Shown Unit := ⟨fun _ _ => pure "None"⟩
 instance : Shown Int := ⟨fun n _ => pure (toString n)⟩
 instance : Shown Bool := ⟨fun b _ => pure (if b then "True" else "False")⟩
 instance : Shown (Ref (List Int)) := ⟨fun r names => do
-  return ((names.find? (·.2 == r)).map (·.1)).getD "new" ++ toString (← readRef r)⟩
+  return ((names.find? (·.2.same r)).map (·.1)).getD "new" ++ toString (← readRef r)⟩
 def show_ (p : HeapM Val String) : IO Unit := match p.run ⟨fun _ => none, 0, fun _ _ => rfl⟩ with
   | .ok s _ => IO.println s | .error e _ => IO.println s!"!{e.kind}"
 """

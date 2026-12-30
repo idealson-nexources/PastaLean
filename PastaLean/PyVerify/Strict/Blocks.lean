@@ -1,4 +1,5 @@
 import PastaLean.PyVerify.Strict.Calls
+import PastaLean.PyVerify.Strict.Bits
 import Mathlib.Logic.Equiv.List
 
 /-!
@@ -32,6 +33,8 @@ inductive Term
   | lit (n : Int) | var (x : Nat) | neg (a : Term) | bin (o : Op) (a b : Term)
   /-- `a // b` and `a % b`. -/
   | quo (a b : Term) | rem (a b : Term)
+  /-- `a & b`, `a | b`, `a ^ b`; and `a ** n`, where `n` is written in the source. -/
+  | bits (o : Bits.Op) (a b : Term) | pow (a : Term) (n : Nat)
   | len (xs : Term) | rowCount (x : Nat) | item (xs k : Term) | pop (xs k : Term)
   | row (x : Nat) (k : Term) | new (items : Term)
   | call (f : Nat) (args : Term)
@@ -166,6 +169,11 @@ def Term.runInt (T : Table V) (e : Env) (r : REnv) (w : WEnv) : Term → HeapM V
     let m ← a.runInt T e r w
     let n ← b.runInt T e r w
     return o.eval m n
+  | .bits o a b => do
+    let m ← a.runInt T e r w
+    let n ← b.runInt T e r w
+    return o.eval m n
+  | .pow a n => do return (← a.runInt T e r w) ^ n
   | .quo a b => do
     let m ← a.runInt T e r w
     let n ← b.runInt T e r w
@@ -414,8 +422,8 @@ def Term.is (k : Known) : Term → Want → Bool
   | .lit _, .int => true
   | .var x, .int => k.ints.contains x
   | .var x, .ref => k.refs.contains x
-  | .neg a, .int => a.is k .int
-  | .bin _ a b, .int | .quo a b, .int | .rem a b, .int => a.is k .int && b.is k .int
+  | .neg a, .int | .pow a _, .int => a.is k .int
+  | .bin _ a b, .int | .bits _ a b, .int | .quo a b, .int | .rem a b, .int => a.is k .int && b.is k .int
   | .len a, .int => a.is k .ref
   | .rowCount x, .int => k.rows.contains x
   | .item a i, .int | .pop a i, .int => a.is k .ref && i.is k .int
@@ -447,8 +455,8 @@ def Known.apart (k : Known) (f : Nat) : Bool := (k.fn? f).any fun g => g.params.
 def Term.quiet (k : Known) : Term → Bool
   | .pop .. => false
   | .call f as => k.apart f && as.quiet k
-  | .neg a | .len a | .new a | .row _ a | .rows _ a | .not a | .last _ a => a.quiet k
-  | .bin _ a b | .quo a b | .rem a b | .item a b | .int a b | .ref a b | .cmp _ a b | .both a b | .either a b
+  | .neg a | .pow a _ | .len a | .new a | .row _ a | .rows _ a | .not a | .last _ a => a.quiet k
+  | .bin _ a b | .bits _ a b | .quo a b | .rem a b | .item a b | .int a b | .ref a b | .cmp _ a b | .both a b | .either a b
   | .chain a b | .link _ a b =>
     a.quiet k && b.quiet k
   | _ => true
@@ -605,6 +613,11 @@ theorem fmod_eq (a b : Int) (h : b ≠ 0) : (a %ₚ b : Int) = a.fmod b := by
   have := Int.dvd_iff_emod_eq_zero (a := b) (b := a)
   split_ifs <;> omega
 
+/-- `<<` and `>>` by a number that is written. -/
+theorem shiftLeft_eq (a n : Int) : pyShiftLeft a n = a * 2 ^ n.toNat := rfl
+theorem shiftRight_eq (a n : Int) : pyShiftRight a n = a.fdiv (2 ^ n.toNat) := rfl
+theorem pow_eq (a n : Int) : a ^ₚ n = a ^ n.toNat := rfl
+
 theorem floorDivM_eq (a b : Int) :
     (pyFloorDivM a b : HeapM V Int) = if b = 0 then throw quoError else pure (a.fdiv b) := by
   by_cases h : b = 0
@@ -702,6 +715,7 @@ macro "blocks_truth" : tactic => `(tactic| simp (maxSteps := 2000000) only [dite
 
 /-- One normal form for both sides; `*` has what is known of the functions that are called. -/
 macro "blocks_simp" : tactic => `(tactic| simp (maxSteps := 2000000) only [Fn.meaning, Block.run, store, takeOut, setItemM_eq, removeM_eq, popItemM_eq, floorDivM_eq,
+  Bits.and_eq, Bits.or_eq, Bits.xor_eq, Bits.Op.eval, shiftLeft_eq, shiftRight_eq, pow_eq, Int.reduceToNat, Int.reducePow, Nat.reducePow,
   modM_eq, fdiv_eq, fmod_eq, not_false_eq_true, Calls.iterSizeM_eq, Calls.iterStepM_eq, Lists.pyRange_counted, Lists.pyIter_list,
   save, load, saveT, loadT, more, Prod.mk.eta, Term.runInt, Term.runRef, Term.runBool, Term.runLinks, Term.runArgs, Term.runInts, flag_same, argRows,
   Lists.argInts, Lists.argRefs, Op.eval, Rel.test, Env.set_apply, Lists.REnv.set, Nat.reduceEqDiff, OfNat.ofNat_ne_zero,

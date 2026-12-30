@@ -204,6 +204,8 @@ Rule `blocks`, tried when `calls` refuses the file. It has what `calls` has, and
 - `a < f() <= b`, any number of parts: each is evaluated once, and none after a comparison that is false;
 - `//` and `%`, which may raise; `xs[k] = e`, `xs[k] += e`, `xs.pop()`, `xs.pop(k)`, `xs.remove(e)` (`ValueError` when nothing
   is equal to `e`), on a list that has a name or `r[k]`;
+- `&`, `|`, `^`, `~` on integers of any size (`Bits.lean` proves that the runtime computes `Int.land`, `Int.lor`, `Int.xor`, on two's
+  complements without an end); `<<`, `>>` and `**` by a constant from 0 to 1024;
 - names bound to a truth value, also one that a loop changes. A name has one kind: an integer or a truth value;
 - `for i in range(e):` and `for x in xs:`, with `break`, `continue`, `else`, integers that change in the body, writes, calls
   and loops in it. No `return` in a loop.

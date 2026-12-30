@@ -68,6 +68,14 @@ ADMITTED = [
      "        elif k == 7:\n            break\n    else:\n        b = k == n\n    return b or a and k > 2\n".replace("a, b = b, a", "t = a\n        a = b\n        b = t"),
      [("a=[1]", "a, 5"), ("a=[]", "a, 0"), ("a=[1,2,3]", "a, 2"), ("a=[1]", "a, -1")],
      [FROZEN, ("a := b", "a := a"), ("k == n", "k != n")]),
+    (*transfer("flag_word"), [("pyBitXor word", "pyBitOr word"), ("pyShiftLeft word (1 : Int)", "pyShiftLeft word (2 : Int)"), ("-word - 1", "-word")]),
+    (*transfer("dice"), [("(7 : Int)", "(8 : Int)"), ("^ₚ (2 : Int)", "^ₚ (3 : Int)"), ("pyBitAnd", "pyBitOr")]),
+    # Two's complements without an end, for integers of any size and sign.
+    ("def bits(xs: list[int], a: int, b: int) -> int:\n    xs.append(a & b)\n    xs.append(a | b)\n    xs.append(a ^ b)\n    xs.append(~a & ~b)\n"
+     "    xs.append(a >> 3)\n    xs.append(b >> 70)\n    xs.append(a << 0)\n    xs.append(b << 65)\n    a |= b\n    b >>= 1\n    a **= 3\n    b <<= 2\n"
+     "    return a ** 0 + b ** 1 ^ a\n",
+     [("a=[]", f"a, {x}, {y}") for x in (0, -1, 5, -(2 ** 63), 2 ** 80 + 7) for y in (0, -1, 6, 2 ** 63 - 1, -(2 ** 64) - 3)],
+     [("pyBitAnd a b", "pyBitAnd b (a + 1)"), ("pyBitOr a b", "pyBitXor a b"), ("(70 : Int)", "(71 : Int)")]),
     # An item is read at its turn, after what the turns before have written; the last text goes over a copy.
     ("def carry(xs: list[int]) -> int:\n    k = 0\n    for x in xs:\n        k += 1\n        if k < len(xs):\n            xs[k] += x\n    return k\n",
      [("a=[1,2,3]", "a"), ("a=[]", "a"), (f"a=[{2 ** 63 - 1},1,-{2 ** 64}]", "a")],
@@ -146,6 +154,13 @@ KEPT_OUT = [
     # A comparison of three parts whose middle binds a name, or that is no comparison of integers.
     ("def f(xs: list[int]) -> bool:\n    return 0 < (k := xs.pop()) < 9 and k > 1\n", "NamedExpr"),
     ("def f(xs: list[int]) -> bool:\n    return 0 < xs.pop() in xs\n", "Compare"),
+    # A shift or a power by what may be negative; an item changed by `^=`; `&` of truth values.
+    ("def f(xs: list[int], n: int) -> int:\n    xs[0] = 1 << n\n    return 1\n", "LShift by what is no constant"),
+    ("def f(xs: list[int], n: int) -> int:\n    xs[0] = n ** len(xs)\n    return 1\n", "Pow by what is no constant"),
+    ("def f(xs: list[int], n: int) -> int:\n    xs[0] = n >> -1\n    return 1\n", "RShift by what is no constant"),
+    ("def f(xs: list[int], n: int) -> int:\n    xs[0] = n ** 2000\n    return 1\n", "Pow by what is no constant"),
+    ("def f(xs: list[int], n: int) -> int:\n    xs[0] ^= n\n    return 1\n", "AugAssign"),
+    ("def f(xs: list[int], n: int) -> bool:\n    xs[0] = n\n    return (n > 0) & (n < 9)\n", ""),
     # `remove` gives nothing; not of a list of lists.
     ("def f(xs: list[int]) -> int:\n    return xs.remove(1)\n", "Call"),
     ("def f(rows: list[list[int]], xs: list[int]) -> None:\n    rows.remove(xs)\n", "name-or-type"),
@@ -179,6 +194,10 @@ class Bodies(Maker):
         k = self.rand.randrange(16)
         if depth < 3 and k == 0 and flat:
             return f"{self.rand.choice(flat)}.pop({self.rand.choice(['', '0', '-1'])})"
+        if depth < 3 and k == 3:
+            x = self.integer(env, depth + 1)
+            return self.rand.choice([f"({x} {self.rand.choice('&|^')} {self.integer(env, depth + 1)})", f"({x} >> {self.rand.randrange(4)})",
+                                     f"({x} << {self.rand.randrange(3)})", f"({x} ** 2)", f"(~{x})"])
         if depth < 3 and k in (1, 2):
             return f"({self.integer(env, depth + 1)} {self.rand.choice(['//', '%'])} {self.rand.choice(['2', '3', '-2', self.integer(env, depth + 1)])})"
         return super().integer(env, depth)

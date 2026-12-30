@@ -254,6 +254,16 @@ theorem term_good (hT : ∀ f g, k.fn? f = some g → (T f).Good g) (e : Env) (r
     simp only [Term.quiet, Bool.and_eq_true] at hq
     exact (iha H .int h ht.1 fun x => (hq x).1).bind fun K _ g _ =>
       (ihb K .int (h.grows g) ht.2 fun x => (hq x).2).bind fun _ _ _ _ => good_pure trivial
+  | bits o a b iha ihb =>
+    intro H want h ht hq
+    cases want <;> simp [Term.is] at ht
+    simp only [Term.quiet, Bool.and_eq_true] at hq
+    exact (iha H .int h ht.1 fun x => (hq x).1).bind fun K _ g _ =>
+      (ihb K .int (h.grows g) ht.2 fun x => (hq x).2).bind fun _ _ _ _ => good_pure trivial
+  | pow a n ih =>
+    intro H want h ht hq
+    cases want <;> simp [Term.is] at ht
+    exact (ih H .int h ht hq).bind fun _ _ _ _ => good_pure trivial
   | cmp o a b iha ihb =>
     intro H want h ht hq
     cases want <;> simp [Term.is] at ht

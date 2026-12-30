@@ -497,7 +497,7 @@ integers are unbounded, so a FIXED width is wrong: a non-negative result ≥ 2^6
 negative (`reduce(or_, big)` → `-1`) and anything wider than the width truncates. Instead pick a width
 `w` STRICTLY larger than either operand's magnitude — then a non-negative result never sets the sign bit
 (no spurious negative), a negative operand still round-trips (`-1 & 5 = 5`), and nothing truncates. -/
-private def pyTwosComp (f : Nat → Nat → Nat) (a b : Int) : Int :=
+def pyTwosComp (f : Nat → Nat → Nat) (a b : Int) : Int :=
   let w := (max a.natAbs b.natAbs).log2 + 2      -- 2^(w-1) > max magnitude
   let width : Int := 2 ^ w
   let r := f (a % width).toNat (b % width).toNat  -- `Int.emod` is non-negative for width > 0

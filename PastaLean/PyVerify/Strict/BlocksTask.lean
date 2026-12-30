@@ -12,6 +12,7 @@ set_option autoImplicit false
 namespace PastaLean.Strict.Blocks
 open Lean Meta Elab
 
+deriving instance Lean.ToExpr for Bits.Op
 deriving instance Lean.ToExpr for Term
 deriving instance Lean.ToExpr for Res
 deriving instance Lean.ToExpr for Source
@@ -98,6 +99,7 @@ def kindOf (j : Json) : R Kind := do
 def Term.text : Term → String
   | .lit n => toString n | .var x => s!"v{x}" | .neg a => s!"(-{a.text})"
   | .bin o a b => s!"({a.text} {match o with | .add => "+" | .sub => "-" | .mul => "*"} {b.text})"
+  | .bits o a b => s!"({a.text} {match o with | .and => "&" | .or => "|" | .xor => "^"} {b.text})" | .pow a n => s!"({a.text} ** {n})"
   | .quo a b => s!"({a.text} // {b.text})" | .rem a b => s!"({a.text} % {b.text})"
   | .len a => s!"len({a.text})" | .rowCount x => s!"len(v{x})"
   | .item a k => s!"{a.text}[{k.text}]" | .pop a k => s!"{a.text}.pop({k.text})" | .row x k => s!"v{x}[{k.text}]"
@@ -118,8 +120,11 @@ partial def readInt (j : Json) : R Term := do
   | "Constant" => return .lit (← readNat j)
   | "Name" => return .var (← slotAs j .int)
   | "UnaryOp" =>
-    unless text j "op" == "neg" do throw s!"operator {text j "op"}"
-    return .neg (← readInt (field j "operand"))
+    let a ← readInt (field j "operand")
+    match text j "op" with
+    | "neg" => return .neg a
+    | "invert" => return .bin .sub (.neg a) (.lit 1)
+    | o => throw s!"operator {o}"
   | "BinOp" => return ← readOp (text j "op") (← readInt (field j "left")) (← readInt (field j "right"))
   | "Subscript" => return .item (← readRefTerm (field j "value")) (← readInt (field j "slice"))
   | "Call" =>
@@ -141,7 +146,15 @@ partial def readInt (j : Json) : R Term := do
 
 partial def readOp (o : String) (a b : Term) : R Term := match o with
   | "add" => return .bin .add a b | "sub" => return .bin .sub a b | "mul" => return .bin .mul a b
-  | "floordiv" => return .quo a b | "mod" => return .rem a b | o => throw s!"operator {o}"
+  | "floordiv" => return .quo a b | "mod" => return .rem a b
+  | "bitand" | "and" => return .bits .and a b | "bitor" | "or" => return .bits .or a b | "bitxor" | "xor" => return .bits .xor a b
+  | o => do
+    -- Python: `a << n` is `a * 2 ** n`, and `a >> n` is `a // 2 ** n`; a negative `n` raises, or gives a float.
+    let .lit n := b | throw s!"operator {o}, by what is no constant"
+    unless 0 ≤ n && n ≤ 1024 do throw s!"operator {o}, by {n}"
+    match o with
+    | "lshift" => return .bin .mul a (.lit (2 ^ n.toNat)) | "rshift" => return .quo a (.lit (2 ^ n.toNat))
+    | "pow" => return .pow a n.toNat | o => throw s!"operator {o}"
 
 partial def readRefTerm (j : Json) : R Term := do
   match kind j with
@@ -426,8 +439,8 @@ def readFile (ir : Json) (order : Array String) : Read File := do
 /-! ## The certificate -/
 
 def Term.any (p : Term → Bool) (a : Term) : Bool := p a || match a with
-  | .neg a | .len a | .new a | .call _ a | .row _ a | .rows _ a | .not a | .last _ a => a.any p
-  | .bin _ a b | .item a b | .int a b | .ref a b | .quo a b | .rem a b | .pop a b | .cmp _ a b | .both a b
+  | .neg a | .pow a _ | .len a | .new a | .call _ a | .row _ a | .rows _ a | .not a | .last _ a => a.any p
+  | .bin _ a b | .bits _ a b | .item a b | .int a b | .ref a b | .quo a b | .rem a b | .pop a b | .cmp _ a b | .both a b
   | .either a b | .chain a b | .link _ a b => a.any p || b.any p
   | _ => false
 

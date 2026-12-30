@@ -22,7 +22,7 @@ ADMITTED = [
      "    return len(d[\"b\"]), y is d[\"b\"]\n", ['v0["a"]'],
      ["p = [1]; d = {'a': p, 'b': p}; n, b = same(d, p, 3); print(n, b, d)",
       "p = [1]; d = {'a': p, 'b': [1, 3]}; n, b = same(d, p, 3); print(n, b, d)"],
-     [("y == (←", "y != (←"), ('y == (← PastaLean.getItemM d "b")', "true")]),
+     [("PastaLean.pyIs y (←", "! PastaLean.pyIs y (←"), ('PastaLean.pyIs y (← PastaLean.getItemM d "b")', "true")]),
     (f"def put({D}, y: list[int], k: str) -> bool:\n    d[k] = y\n    del d[\"b\"]\n    y.append(1)\n"
      "    return y is not d[\"c\"]\n", ["v1", "keys of v0"],
      ["p = [1]; d = {'a': [0], 'b': [2], 'c': [3]}; print(put(d, p, 'a'), d)",  # replaced: keeps its place
@@ -53,7 +53,7 @@ ADMITTED = [
      "    if y is d[\"a\"]:\n        t += 1\n    return t, \"b\" in d\n", ["keys of v0"],
      ["p = [1]; d = {'a': [1]}; n, b = look(d, d, p); print(n, b, d)",  # the same dict twice
       "p = [1]; d = {'a': [1]}; e = {}; n, b = look(e, d, p); print(n, b, d, e)"],
-     [("if h_1 : y ==", "if h_1 : y !=")]),
+     [("if h_1 : PastaLean.pyIs y", "if h_1 : ! PastaLean.pyIs y")]),
     (f"def nothing({D}) -> bool:\n    return len(d) == 0\n", [],
      ["print(nothing({}))", "print(nothing({'a': []}))"], [("(0 : Int)", "(1 : Int)")]),
 ]
