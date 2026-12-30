@@ -14,3 +14,4 @@
 | `for` with integers that change and writes: `range`, a list | `water_meter`, `smooth` | all taken by `blocks`, unchanged |
 | a file where several functions are called from outside | `locker`, `ferry` | all taken by `blocks`, unchanged |
 | split: a call of a function that appends, between parts left to the interpreter | `parking`, `kitchen` | both are split and proved; run in an interpreter, the 8 calls end as in CPython, and the region runs in each of the 5 that come to it: in the 3 others Python raises before |
+| split: an integer expression between parts left to the interpreter, classes among them | `ticket`, `caption` | chosen; the rule is not written yet |

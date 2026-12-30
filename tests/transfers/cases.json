@@ -127,6 +127,26 @@
     "o = [1]; w = []; s = {'x': 2}; serve(o, w, s, 'x')",
     "o = [1]; w = [3]; s = {}; serve(o, w, s, 'y')"
    ]
+  },
+  {
+   "file": "ticket.py",
+   "for": "split: an integer expression between parts left to the interpreter",
+   "calls": [
+    "l = []; settle(3, 10, 4, l)",
+    "l = [1]; settle(-2, 10 ** 20, 1, l)",
+    "l = []; settle(0, 0, 0, l)",
+    "l = []; settle(2, 2.5, 1, l)"
+   ]
+  },
+  {
+   "file": "caption.py",
+   "for": "split: an integer expression between parts left to the interpreter",
+   "calls": [
+    "w = {'a': 12}; caption(w, 'a', 'été', 1)",
+    "w = {'a': 1}; caption(w, 'a', 'long', 0)",
+    "w = {'a': 9}; caption(w, 'b', 'x', 0)",
+    "w = {'a': True}; caption(w, 'a', '', -4)"
+   ]
   }
  ]
 }
