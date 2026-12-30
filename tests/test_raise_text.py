@@ -101,6 +101,31 @@ CATCH = '''if __name__ == "__main__":
         print("caught")
 '''
 
+OUTSIDE = '''def f(n: int) -> int:
+    try:
+        if n == 0:
+            raise SystemExit(3)
+        if n == 1:
+            raise KeyboardInterrupt
+        if n == 2:
+            raise KeyError(n)
+    except (IndexError, Exception) as e:
+        print("inner", e)
+    return n
+
+if __name__ == "__main__":
+    for k in range(4):
+        try:
+            try:
+                print(f(k))
+            except Exception as e:
+                print("wrong", e)
+        except SystemExit as e:
+            print("exit", e)
+        except BaseException as e:
+            print("base", e)
+'''
+
 # `str` of an `OSError` with two arguments is no tuple.
 REFUSED = ["raise OSError(2, 'no')", "raise ValueError(*[1, 2])", "raise ValueError('a', x=1)", "raise", "raise 5", "raise ValueError('a') from 5",
            "try:\n        pass\n    finally:\n        raise"]
@@ -109,7 +134,7 @@ REFUSED = ["raise OSError(2, 'no')", "raise ValueError(*[1, 2])", "raise ValueEr
 def main():
     # An argument that fails: only under `--heap`, where the operations raise.
     failing = SOURCE.replace("DOWN", "9")
-    for heap, sources in ((False, [SOURCE.replace("DOWN", "3"), AGAIN]), (True, [SOURCE.replace("DOWN", "3"), AGAIN, failing])):
+    for heap, sources in ((False, [SOURCE.replace("DOWN", "3"), AGAIN, OUTSIDE]), (True, [SOURCE.replace("DOWN", "3"), AGAIN, OUTSIDE, failing])):
         with Session(mode="run", heap=heap, best_effort=False) as session:
             for source in sources:
                 out = io.StringIO()

@@ -55,7 +55,7 @@ def pyExcParent : String → Option String
   | "FileNotFoundError" | "PermissionError" | "TimeoutError" => some "OSError"
   | "UnicodeError" | "JSONDecodeError" | "PatternError" => some "ValueError"
   | "UnicodeDecodeError" | "UnicodeEncodeError" => some "UnicodeError"
-  | "Exception" | "KeyboardInterrupt" | "SystemExit" => some "BaseException"
+  | "Exception" | "KeyboardInterrupt" | "SystemExit" | "GeneratorExit" => some "BaseException"
   | _ => none
 
 /-- Is the exception kind `kind` (`"KeyError"`) an instance of class `cls` (`"LookupError"`)? -/
@@ -66,7 +66,7 @@ where
     | 0 => false
     | n + 1 => k == cls || match pyExcParent k with
       | some p => go p n
-      | none => cls == "Exception" || cls == "BaseException"
+      | none => cls == "BaseException" || cls == "Exception" && k != "BaseException"
 
 /-- `except cls:` catches `exc` when its class is `cls` or a subclass (`except ValueError` catches a
 `json.JSONDecodeError`). An unknown kind is a direct `Exception` subclass. -/

@@ -85,6 +85,9 @@ def exceptionValueTerm (excJson : Json) : PygenM (TSyntax `term) := do
       if isClass func name then newExceptionTerm name excJson else value
   | _ => value
 
+/-- A `try` at the end of a `try` would take the `catch` of the one around it. -/
+def endsWithTry (body : Array Json) : Bool := (body.back?.bind jsonNodeType?) == some "Try"
+
 /-- Put the exception that is handled where a `raise` alone stands. In a nested `try`, its handlers have their own; the body
 of a function may be run elsewhere. -/
 partial def markReraise (caught : String) (json : Json) : Json :=
@@ -138,8 +141,9 @@ def handlersListMayYieldValue (handlersElems : Array Json) : Bool :=
     | .ok bodyElems => statementListMayYieldValue bodyElems
     | .error _ => false
 
-/-- Build the guard deciding whether a caught exception should enter a given handler. -/
-def handlerConditionTerm (caughtIdent : TSyntax `ident) (handlerType? : Option Json) : PygenM (TSyntax `term) := do
+/-- Build the guard deciding whether a caught exception should enter a given handler. `narrow`: the program raises exceptions that
+are no `Exception`. -/
+def handlerConditionTerm (caughtIdent : TSyntax `ident) (handlerType? : Option Json) (narrow : Bool) : PygenM (TSyntax `term) := do
   match handlerType? with
   | none => pure trueTerm
   | some handlerTypeJson =>
@@ -153,7 +157,7 @@ def handlerConditionTerm (caughtIdent : TSyntax `ident) (handlerType? : Option J
           for elt in eltsJson do
             let excName := (← exceptionNameFromTermJson elt)
             let altCond ←
-              if excName == "Exception" then
+              if excName == "Exception" && !narrow then
                 pure trueTerm
               else
                 `($(mkIdent ``PastaLean.pyExcIsA) $(mkIdent caughtIdent.getId) $(Syntax.mkStrLit excName))
@@ -163,7 +167,7 @@ def handlerConditionTerm (caughtIdent : TSyntax `ident) (handlerType? : Option J
           pure <| cond?.getD falseTerm
       | _ =>
           let excName ← exceptionNameFromTermJson handlerTypeJson
-          if excName == "Exception" then
+          if excName == "Exception" && !narrow then
             pure trueTerm
           else
             `($(mkIdent ``PastaLean.pyExcIsA) $(mkIdent caughtIdent.getId) $(Syntax.mkStrLit excName))
@@ -203,7 +207,7 @@ partial def exceptHandlersDoElemSyntax (caughtIdent : TSyntax `ident) (handlers 
       let .ok bodyElemsJson := handlerJson.getObjValAs? (Array Json) "body" | throwError
         s!"ExceptHandler node is missing a 'body' field: {handlerJson}"
       let bodyElemsJson := bodyElemsJson.map (markReraise caughtIdent.getId.toString)
-      let cond ← handlerConditionTerm caughtIdent handlerType?
+      let cond ← handlerConditionTerm caughtIdent handlerType? ((handlerJson.getObjValAs? Bool "_narrow").toOption.getD false)
       let mut bodyElems := #[]
       if let some handlerName := handlerName? then
         bodyElems := bodyElems.push (← `(doElem| let $(mkIdent handlerName.toName) := $caughtIdent))
@@ -255,7 +259,7 @@ partial def tryExceptTerm (json : Json) : PygenM (TSyntax `term) := do
     s!"Try node does not have a 'finalbody' field or it is not a JSON array: {json}"
   let bodyAndElse ← tryBranchBodySyntax (bodyElems ++ orelseElems)
   let noopElem ← noopDoElemSyntax
-  let innerBodyElems := if bodyAndElse.isEmpty then #[noopElem] else bodyAndElse
+  let innerBodyElems := if bodyAndElse.isEmpty || endsWithTry (bodyElems ++ orelseElems) then bodyAndElse.push noopElem else bodyAndElse
   let catchIdent := mkIdent `caught
   let catchBody ← exceptHandlersDoElemSyntax catchIdent handlersElems.toList
   -- The try-branch statements. By default we splice them straight into `try` so a `let mut` in the
@@ -365,7 +369,7 @@ def trySyntax : (kind : SyntaxNodeKind) → Json →
         let bodyAndElse ← tryBranchBodySyntax (bodyElems ++ orelseElems)
         -- Splice body statements straight into `captureIOErrors (do …)` (no nested `do (do …)`).
         let noopElem ← noopDoElemSyntax
-        let innerBodyElems := if bodyAndElse.isEmpty then #[noopElem] else bodyAndElse
+        let innerBodyElems := if bodyAndElse.isEmpty || endsWithTry (bodyElems ++ orelseElems) then bodyAndElse.push noopElem else bodyAndElse
         let catchIdent := mkIdent `caught
         let catchBody ← exceptHandlersDoElemSyntax catchIdent handlersElems.toList
         -- Splice the body straight into `try` so a `let mut` in it mutates the enclosing scope.

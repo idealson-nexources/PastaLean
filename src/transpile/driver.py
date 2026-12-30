@@ -22,6 +22,8 @@ from .toplevel_state import (
 from .contract_passta import CONTRACT_FUNCS as PASSTA_STAR_MEMBERS
 from .float_decides import float_decides
 from .self_holding import self_holding
+from .try_state import lost_changes, move_else
+from .tuple_shapes import lone_tuple, merged
 from .stateful_iter import rewrite_stateful_iterators, resolve_call_only_aliases
 from ..backend import LeanBackendClient
 from ..paths import LIBRARIES_DIR, REPO_ROOT
@@ -2143,6 +2145,15 @@ def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=
         logger.debug("call-only alias: %r replaced by its callee", _alias)
     for _cursor in rewrite_stateful_iterators(ast_tree):
         logger.debug("stateful iterator: %r rewritten as a cursor", _cursor)
+    if any(isinstance(node, ast.Try) for node in ast.walk(ast_tree)):
+        move_else(ast_tree)
+        for line, names in lost_changes(ast_tree, _HEAP_MODE) if not infer_only else ():
+            text = f"line {line}: an exception in this `try` would undo what its body did to {', '.join(names)}, which is read after"
+            if not _BEST_EFFORT:
+                raise NotImplementedError(text)
+            logger.warning(text)
+    if not _BEST_EFFORT and not infer_only and (line := lone_tuple(ast_tree)):
+        raise NotImplementedError(f"line {line}: a tuple of one is no tuple in Lean")
     strip_contract_decorators(ast_tree)
     _none_for_valueless_returns(ast_tree)
     _mark_called_functions(ast_tree)
@@ -2169,6 +2180,7 @@ def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=
         )
         for src in translator.unsupported_log:
             logger.warning("  unsupported: %s", src)
+    mark_narrow_handlers(data)
     rename_reserved_shadows(data)
     annotate_library_imports(data)          # inference reads library_module/member
     annotate_threaded_params(data)          # a top-level mutator hands its parameter back
@@ -2659,6 +2671,15 @@ def _clear_callee_positions(module_json):
             node.pop("_callee_position", None)
 
 
+def mark_narrow_handlers(module_json):
+    """`except Exception` does not take these; it is emitted as a test only where the program raises one."""
+    nodes = [n for n in _walk_json_nodes(module_json) if isinstance(n, dict)]
+    if any(n.get("id") in ("SystemExit", "KeyboardInterrupt", "GeneratorExit", "BaseException") for n in nodes):
+        for n in nodes:
+            if n.get("node_type") == "ExceptHandler":
+                n["_narrow"] = True
+
+
 def refuse_lost_changes(module_json):
     """`fill(a)` at the top of a module, where `fill` changes its parameter: `a` is a definition and would not change.
     The methods of a container are refused by the visitor (`_refuse_lost_change`)."""
@@ -3047,6 +3068,7 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
     _NUMERIC_MODE = "approx" if mode == "run" else "exact"
     _BEST_EFFORT = best_effort
     _GENERIC_ELEMENT = generic_element
+    _HEAP_MODE = heap
     _LIBRARY_NAMESPACE = library_namespace
     _RUN_SUFFIX, _USER_NAMES = "", []
     client = client or _LEAN_BACKEND
@@ -3077,7 +3099,6 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
     # Reference (`--heap`) semantics are opt-in only. `_module_needs_heap` is kept as a discovery tool
     # (a caller/harness can pass `heap=True` for the trie/linked-list problems it flags), but it never
     # flips the mode on its own: auto-enabling surprised value-semantics programs.
-    _HEAP_MODE = heap
     class_libraries = inject_class_libraries(ast_json, client)
     _stamp_class_dispatch(ast_json)
     annotate_class_exception_effects(ast_json)
@@ -3087,6 +3108,9 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
     # inference logic lives in Lean (`TypeInfer.inferModule`). On any failure the AST is unchanged.
     if ast_json.get("node_type") == "Module":
         ast_json = client.infer_types(ast_json, heap=heap)
+        if not best_effort and (line := merged(ast_json)) is not None:
+            return {"result": False, "error": f"line {line}: a tuple whose last part is a tuple is shown, measured or compared; "
+                                              "in Lean `(a, (b, c))` is `(a, b, c)`"}
         if mode != "run":
             _LAST_FLOAT_DECIDES.extend(float_decides(ast_json))
         # Inference stamps operators that dispatch to a raising dunder; propagate those effects.
