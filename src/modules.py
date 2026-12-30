@@ -122,33 +122,65 @@ def segment(text, fn, new):
     return b"\n".join(lines).decode()
 
 
+#: Calls whose result is no list that was given.
+FRESH = ("list", "sorted", "len", "range", "sum", "abs", "int", "bool")
+
+
 def effects(functions, name):
-    """What the text of a function does to the lists that it is given, by the number of the argument."""
+    """What the text of a function may do to the lists that it is given, by the number of the argument."""
     fn = functions[name]
     params = {a.arg: {i} for i, a in enumerate(fn.args.args)}
-    # `ys = xs`: the same list under two names; a name may have been each list that it was given.
+
+    def lists(e):
+        """The arguments of which this value may be the very list."""
+        match e:
+            case ast.Name(n):
+                return params.get(n, set())
+            case ast.IfExp(_, a, b):
+                return lists(a) | lists(b)
+            case ast.BoolOp(_, parts) | ast.Tuple(parts) | ast.List(parts):
+                return set().union(*map(lists, parts))
+            case ast.NamedExpr(_, value) | ast.Starred(value):
+                return lists(value)
+            case ast.Subscript(value, i) if not isinstance(value, ast.Name) and not isinstance(i, ast.Slice):
+                return lists(value)
+            case ast.Call(f, args, words):
+                # What a call gives back may be each of its arguments.
+                if isinstance(f, ast.Name) and f.id in FRESH and f.id not in functions:
+                    return set()
+                return set().union(*map(lists, args), *(lists(w.value) for w in words))
+        return set()
+
+    def bind(target, value):
+        new = {n.id for n in ast.walk(target) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and not value <= params.get(n.id, set())}
+        params.update({n: params.get(n, set()) | value for n in new})
+        return bool(new)
+
+    # A name may have been each list that it was given.
     again = True
     while again:
         again = False
         for n in ast.walk(fn):
-            if isinstance(n, (ast.Assign, ast.AnnAssign)) and isinstance(n.value, ast.Name) and n.value.id in params:
-                for t in n.targets if isinstance(n, ast.Assign) else [n.target]:
-                    if isinstance(t, ast.Name) and not params[n.value.id] <= params.get(t.id, set()):
-                        params[t.id] = params.get(t.id, set()) | params[n.value.id]
-                        again = True
+            match n:
+                case ast.Assign(targets, value):
+                    again |= any([bind(t, lists(value)) for t in targets])
+                case ast.AnnAssign(target, value=ast.expr() as value) | ast.NamedExpr(target, value):
+                    again |= bind(target, lists(value))
+                case ast.For(target, value) if not isinstance(value, ast.Name):
+                    again |= bind(target, lists(value))
     done = {"writes": set(), "appends": set(), "cuts": set()}
+    others = {k: v for k, v in functions.items() if k != name}
     for n in ast.walk(fn):
-        if isinstance(n, ast.Subscript) and not isinstance(n.ctx, ast.Load) and isinstance(n.value, ast.Name) and n.value.id in params:
-            done["writes"] |= params[n.value.id]
-        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name):
-            if n.func.value.id in params and n.func.attr in EFFECTS:
-                done[EFFECTS[n.func.attr]] |= params[n.func.value.id]
-        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in functions and n.func.id != name:
-            inner = effects({k: v for k, v in functions.items() if k != name}, n.func.id)
-            for i, a in enumerate(n.args):
-                if isinstance(a, ast.Name) and a.id in params:
+        match n:
+            case ast.Subscript(value, ctx=ast.Store() | ast.Del()):
+                done["writes"] |= lists(value)
+            case ast.Call(ast.Attribute(value, does)) if does in EFFECTS:
+                done[EFFECTS[does]] |= lists(value)
+            case ast.Call(ast.Name(f), args, words) if f in others:
+                inner, order = effects(others, f), [a.arg for a in others[f].args.args]
+                for i, a in [*enumerate(args), *((order.index(w.arg), w.value) for w in words if w.arg in order)]:
                     for k in done:
-                        done[k] |= params[a.id] if i in inner[k] else set()
+                        done[k] |= lists(a) if i in inner[k] else set()
     return done
 
 
@@ -204,6 +236,28 @@ def checked(summaries, source, bound, given, used):
     return {n: s for n, s in found.items() if n in used}
 
 
+def circle(source, modules, module):
+    """The files that import each other, from the first one back to it, or `None`."""
+    def taken(text):
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError):
+            return []
+        return [m for n in ast.walk(tree) for m in ([n.module] if isinstance(n, ast.ImportFrom) else
+                                                     [a.name for a in n.names] if isinstance(n, ast.Import) else [])]
+    files = {**modules, module: source}
+    ways = [[module, m] for m in taken(source)]
+    seen = set()
+    while ways:
+        way = ways.pop()
+        if way[-1] in way[:-1]:
+            return way[way.index(way[-1]):]
+        if way[-1] in files and way[-1] not in seen:
+            seen.add(way[-1])
+            ways += [way + [m] for m in taken(files[way[-1]])]
+    return None
+
+
 def compose(source, modules, summaries, module):
     """The text of one file, the facts that the summaries give to its calls, and what was put together."""
     text, tree = parsed(source, module or "the file")
@@ -216,6 +270,8 @@ def compose(source, modules, summaries, module):
     for m in sorted({m for m, _ in bound.values()}):
         if m in sys.stdlib_module_names or m.startswith("__") or m == module:
             raise Refused("binding-not-read", f"{m}: a module of Python, or this one")
+    if way := circle(source, modules, module):
+        raise Refused("recursion", "files that import each other: " + " -> ".join(way))
     given = {}
     for m in dict.fromkeys(m for m, _ in bound.values()):
         other, there = parsed(modules[m], m)

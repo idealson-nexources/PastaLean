@@ -22,7 +22,7 @@ very texts, and nothing else writes in the modules.
 - Refused: `import m` and `m.f(x)`, `*`, an import in a function, a name bound twice, any other statement at the top (so
   `m.f = g` and `f = g`), a name that would find the function of another file (`len` defined in one of them),
   a name with two underscores before it, `int`, `list` or `bool` bound by one of the files, and the names of the modules of Python.
-- Recursion is refused, so two files that call each other are: the second imports.
+- Recursion is refused. Two files that import each other are too, with `recursion` and the way round (`gate -> store -> gate`).
 
 ## The summaries
 
@@ -51,10 +51,11 @@ types come from: `{"from": "declared"}`, `{"from": "uses"}`, or `callers` as abo
 | an effect of the text that it does not say, a type that is declared otherwise, another result | `summary-disagrees` |
 | types with which the text cannot be read | the reasons of [strict-rules.md](strict-rules.md) |
 | a file that is not given; a module that does more than define functions; a name bound twice; another way to bind a name | `module-missing`; `module-does-more`; `name-bound-twice`; `binding-not-read` |
+| files that import each other | `recursion` |
 
 **A summary admits nothing wrong.** It gives types to be tried: the body is read again with them, and each argument must have
 the type of its parameter. What is false is refused, or was of no use. `returns` is not looked at: the rules say themselves which
-exceptions a call raises. With `entry` from the callers, `info["supposed"]` has "no other caller"; the translation does not rest on it.
+exceptions a call raises. The effects are read from above: a list that a call gives back may be each of its arguments. With `entry` from the callers, `info["supposed"]` has "no other caller"; the translation does not rest on it.
 
 PastaLean does not open the certificate; `info["summaries"]` repeats the reference.
 

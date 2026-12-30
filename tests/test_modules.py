@@ -10,6 +10,7 @@ import pathlib
 import sys
 
 from pastalean import Session
+from pastalean.modules import effects
 from test_strict_calls import compared
 
 HERE = pathlib.Path(__file__).resolve().parent / "modules"
@@ -107,7 +108,8 @@ BINDINGS = [
     (GATE.replace(b"from store import push\n", b"").replace(b"    push(xs, n)\n", b"    from store import push\n    push(xs, n)\n"), BARE, "module-does-more"),
     (GATE.replace(b"n: int", b"n: int = 1"), BARE, "module-does-more"),
     (GATE, BARE + b"\npush = other\n", "module-does-more"),
-    (GATE, BARE + b"\nimport gate\n", "module-does-more"),
+    (GATE, BARE + b"\nimport gate\n", "recursion"),
+    (GATE, BARE + b"\nimport shop\n", "module-does-more"),
     (GATE, b"from shop import push\n", "module-does-more"),
     (GATE, BARE + b"\ndef push(xs: list[int], v: int) -> int:\n    return v\n", "name-bound-twice"),
     (GATE, BARE + b"\n@other\ndef g() -> int:\n    return 1\n", "module-does-more"),
@@ -151,7 +153,10 @@ def answers(s):
         info, result = s.strict_candidate(source, modules={"store": other}, module="gate")
         assert result is None and info["reason"] in ("invalid-source", "name-bound-twice"), (source, other, info)
     twice = STORE.replace(b"    xs.append(v)", b"    ys = xs\n    ys.append(v)")
-    for twice in (twice, twice.replace(b"ys = xs", b"ys: list[int] = xs")):
+    same = b"\n\ndef same(ys: list[int]) -> list[int]:\n    return ys\n"
+    for twice in (twice, twice.replace(b"ys = xs", b"ys: list[int] = xs"), twice.replace(b"ys = xs", b"ys = same(xs)") + same,
+                  twice.replace(b"ys = xs", b"ys = xs if v else [v]"), twice.replace(b"ys = xs", b"zs, ys = v, xs"),
+                  STORE.replace(b"xs.append(v)", b"same(xs).append(v)") + same, STORE.replace(b"xs.append(v)", b"(ys := xs).append(v)")):
         info, result = s.strict_candidate(GATE, modules={"store": twice}, module="gate", summaries=listed(
             summary(GATE, twice, "store", "push", ["live-int-list", "exact-int"], "exact-int")))
         assert result is None and info["reason"] == "summary-disagrees", info
@@ -169,9 +174,16 @@ def answers(s):
     for coding, taken in ("utf-8", True), ("latin-1", False):
         info, result = s.strict_candidate(text.format(coding).encode())
         assert (result is not None) == taken and (taken or info["reason"] == "invalid-source"), info
-    # Two modules that call each other: a module that imports is not read.
+    # What is a new list is no effect on the one that was given.
+    copy = STORE.replace(b"    xs.append(v)", b"    ys = list(xs)\n    ys.append(v)\n    xs.append(v)")
+    for text, wanted in (copy, {0}), (copy.replace(b"\n    xs.append(v)", b""), set()):
+        functions = {f.name: f for f in ast.parse(text).body}
+        assert effects(functions, "push")["appends"] == wanted, text
+    # Files that call each other, two or three.
     info, result = s.strict_candidate(GATE, modules={"store": b"from gate import f\n" + BARE}, module="gate")
-    assert result is None and info["reason"] == "module-does-more", info
+    assert result is None and info["reason"] == "recursion" and "gate -> store -> gate" in info["detail"], info
+    info, result = s.strict_candidate(GATE, modules={"store": b"from shop import g\n" + BARE, "shop": b"from store import push\n"}, module="gate")
+    assert result is None and info["reason"] == "recursion" and "store -> shop -> store" in info["detail"], info
 
 
 def program(s, source, modules, summaries, calls):
