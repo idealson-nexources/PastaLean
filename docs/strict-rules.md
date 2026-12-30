@@ -201,7 +201,10 @@ does (an index that nothing keeps inside: here it is an `IndexError`).
 Rule `blocks`, tried when `calls` refuses the file. It has what `calls` has, and besides:
 
 - branches, with a `return` on some of the paths; the result may be `bool`; `and`, `or`, `not`, comparisons;
-- `//` and `%`, which may raise; `xs[k] = e`, `xs[k] += e`, `xs.pop()`, `xs.pop(k)`, on a list that has a name or `r[k]`;
+- `a < f() <= b`, any number of parts: each is evaluated once, and none after a comparison that is false;
+- `//` and `%`, which may raise; `xs[k] = e`, `xs[k] += e`, `xs.pop()`, `xs.pop(k)`, `xs.remove(e)` (`ValueError` when nothing
+  is equal to `e`), on a list that has a name or `r[k]`;
+- names bound to a truth value, also one that a loop changes. A name has one kind: an integer or a truth value;
 - `for i in range(e):` and `for x in xs:`, with `break`, `continue`, `else`, integers that change in the body, writes, calls
   and loops in it. No `return` in a loop.
 
@@ -214,8 +217,8 @@ a list that grows has more turns. When the body changes no list that was there b
 the first does.
 
 - `Blocks.table fns n` is the meaning, a tree where each step holds what comes after it. Theorem at each translation: as for `calls`,
-  `∀ x₀ …, f x₀ … = (table fns n).int [x₀, …]`, whatever the aliases. The state of a loop is the tuple of the integers that its
-  body changes, on both sides: the loops are equal turn by turn, whether they end or not:
+  `∀ x₀ …, f x₀ … = (table fns n).int [x₀, …]`, whatever the aliases. The state of a loop is the tuple of the integers and
+  truth values that its body changes, on both sides: the loops are equal turn by turn, whether they end or not:
   `for x in xs: xs.append(x)` ends in neither.
 - `table_good`, `inner_arguments` (`BlocksSound.lean`): as for `calls`, with `ZeroDivisionError`, and the `OverflowError` of `pop`, among the ends; and the function ends. They
   hold of the functions without a loop over a list that may change; one with such a loop calls nothing and nothing calls it.
@@ -226,7 +229,8 @@ the first does.
 `sum_range` for `range(n)` (`IndexError` when `n` is beyond the list), `sum_swing` for what goes up and comes back, however
 large.
 
-Not read: recursion, `while`, slices, a comparison of three parts, a list put in another one, lists other than of integers.
+Not read: recursion, `while`, slices, `:=`, a parameter that is a `bool`, a list put in another one, lists other than of integers (so no
+`list[bool]`).
 
 ## What is proved
 

@@ -736,6 +736,7 @@ def assignSyntax : (kind : SyntaxNodeKind) → Json →
                   return ⟨mkNullNode #[bindTmp.raw, update.raw, setStx.raw]⟩
             let lowerRhs (value : Json) : PygenM (TSyntax `term) := do
               -- `x = a or b` binds the deciding *value*, not a `Bool` (`x = s or '0'` → the string).
+              if let some t ← chainTerm? value inlineEffectfulTerm then return t
               if jsonNodeType? value == some "BoolOp" then boolOpValueTerm value
               else if jsonUsesIOEffect value || jsonNestedMonadicEffect value then
                 inlineEffectfulTerm value
@@ -949,6 +950,7 @@ def returnSyntax : (kind : SyntaxNodeKind) → Json →
         | _ =>
             let lowerValue (value : Json) : PygenM (TSyntax `term) := do
               -- `return a or b` returns the deciding *value* (`x or '0'` → the string), not a `Bool`.
+              if let some t ← chainTerm? value inlineEffectfulTerm then return t
               if jsonNodeType? value == some "BoolOp" then boolOpValueTerm value
               -- A call that both yields a value and mutates its receiver (`return heappop(h)`):
               -- the mutation is unobservable after a `return`, so return the value component.

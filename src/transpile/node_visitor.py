@@ -562,7 +562,8 @@ class ASTToJsonLeanVisitorBase:
         """Translates ast.Compare (e.g., a <= b) to a JSON IR node.
 
         Chained comparisons like `a < b < c` are expanded to `(a < b) and (b < c)`,
-        marked `_chain`: the backend refuses it when a middle operand has an effect, which would run twice."""
+        marked `_chain`: the backend refuses it when a middle operand has an effect, which would run twice
+        (under `--heap` it evaluates each part once, and refuses only a `:=` there)."""
         operands = [self.visit(node.left)] + [self.visit(c) for c in node.comparators]
         comparisons = [
             self._single_compare(operands[i], node.ops[i], operands[i + 1])

@@ -93,6 +93,8 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
     of `PyAny`, and is given a `String`.
   - `regex_near_miss.py`, `exponent_sign.py`: they depend on the speed of the machine. The search stops at about 2 s: run
     alone, with 60000 tests allowed, both are `REFUTED`; in the whole run they are missed, once after some 500 tests.
+- **`--heap`: `print(xs)` where `xs` is bound by a loop over a tuple of lists prints the cell, `{ addr := 0 }`**, and says nothing:
+  `for xs in ([1], [3, 2]): print(xs)`. The name is not registered as a list. A parameter or an assigned name prints as in Python.
 - **`test_libraries.py`: `datetime_basics.py` and `datetime_zones.py` fail** on the text of error messages. The runtime has
   other words than CPython 3.12 (`day 29 must be in range 1..28 …` for `day is out of range for month`).
 

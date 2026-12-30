@@ -81,7 +81,7 @@ def runTranslateTask (jsonTask : Json) (ctx : Core.Context) (env : Environment) 
   -- leave for Lean to guess (and get stuck on). See `TypeInfer/`.
   let json := if alreadyInferred then json else TypeInfer.stampNode (TypeInfer.ssaModule json)
   -- Here too: the calls that write in the heap are marked after inference.
-  if let .error message := PastaLean.refuseRepeatedMiddle json then return errorResponse s!"Error generating code: {message}"
+  if let .error message := PastaLean.refuseRepeatedMiddle json (← PastaLean.heapModeRef.get) then return errorResponse s!"Error generating code: {message}"
   let code? ← getCodeIO json target.toName ctx env checkCode
   pure <| match code? with
     | .ok code => successResponse target code

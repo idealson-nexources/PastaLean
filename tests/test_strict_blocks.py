@@ -26,6 +26,9 @@ def transfer(name):
     for call in case["calls"]:
         # `compared` takes a name with `r` for a list of lists.
         *made, last = re.sub(r"\br\b", "q", call).split("; ")
+        while plain := re.search(r"(?<=[(,\s])\[[-\d, ]*\](?=[,)])", last):
+            made.append(f"{'zyx'[len(made)]} = {plain[0]}")
+            last = last.replace(plain[0], made[-1][0], 1)
         calls.append((last[:last.index("(")], ";".join(m.replace(" ", "") for m in made), last[last.index("(") + 1:-1]))
     return (HERE / case["file"]).read_text(), calls
 
@@ -45,6 +48,33 @@ ADMITTED = [
     (*transfer("smooth"), [("changed +ₚ (1 : Int)", "changed"), ("p'_hc_at_level_1 + 1", "p'_hc_at_level_1 + 2")]),
     (*transfer("locker"), [("uses i (0 : Int)", "uses i (1 : Int)"), ("≤ limit", "< limit"), ("seen +ₚ", "seen -ₚ")]),
     (*transfer("ferry"), [("> best", "≥ best"), ("(-1 : Int)", "(0 : Int)")]),
+    (*transfer("staircase"), [("rising := Bool.false", "rising := Bool.true"), ("then decide (last > (0 : Int)) else rising", "then rising else decide (last > (0 : Int))")]),
+    (*transfer("toggles"), [("lit := !PastaLean.pyTruthy lit", "lit := PastaLean.pyTruthy lit"), ("!PastaLean.pyTruthy loud", "PastaLean.pyTruthy loud"),
+                            ("let mut loud : Bool := Bool.false", "let mut loud : Bool := Bool.true")]),
+    (*transfer("guest_list"), [("removeM guests guest", "removeM guests (0 : Int)"), ("removeM guests guest", "removeM gone guest"),
+                               ("iterStepM p'_hc_of_guest_1 p'_hc_size_guest_1 p'_hc_at_guest_1",
+                                "(if p'_hc_at_guest_1 < p'_hc_size_guest_1 then PastaLean.iterStepM p'_hc_of_guest_1 p'_hc_size_guest_1 p'_hc_at_guest_1 else pure none)")]),
+    (*transfer("swap_shift"), [("removeM early worker", "removeM late worker"),
+                               ("PastaLean.removeM early worker", "let _ ← PastaLean.popItemM early (0 : Int)")]),
+    # The middle twice, a part evaluated after a comparison that is false, the last two in the other order.
+    (*transfer("thermostat"), [("pure (decide (p'_part_1 ≤", "pure (decide ((← PastaLean.popItemM readings (-1 : Int)) ≤"),
+                               ("let p'_part_1 := (← PastaLean.popItemM readings (-1 : Int))",
+                                "let p'_part_1 := (← PastaLean.popItemM readings (-1 : Int))\n                  let _ ← next_high limits"),
+                               ("pure false", "pure true"), ("p'_part_0 < p'_part_1", "p'_part_1 < p'_part_0")]),
+    (*transfer("podium"), [("p'_part_1 > p'_part_2", "p'_part_0 > p'_part_2"), ("p'_part_2 ≥", "p'_part_2 >")]),
+    # Truth values that a loop over a growing list changes, with integers between them; one bound in a branch.
+    ("def flags(xs: list[int], n: int) -> bool:\n    a = n > 0\n    k = 0\n    b: bool = False\n    for x in xs:\n        a, b = b, a\n"
+     "        k += 1\n        if a or k > n:\n            b = not b\n        c = a and b\n        if len(xs) < 5 and not c:\n            xs.append(k)\n"
+     "        elif k == 7:\n            break\n    else:\n        b = k == n\n    return b or a and k > 2\n".replace("a, b = b, a", "t = a\n        a = b\n        b = t"),
+     [("a=[1]", "a, 5"), ("a=[]", "a, 0"), ("a=[1,2,3]", "a, 2"), ("a=[1]", "a, -1")],
+     [FROZEN, ("a := b", "a := a"), ("k == n", "k != n")]),
+    # An item is read at its turn, after what the turns before have written; the last text goes over a copy.
+    ("def carry(xs: list[int]) -> int:\n    k = 0\n    for x in xs:\n        k += 1\n        if k < len(xs):\n            xs[k] += x\n    return k\n",
+     [("a=[1,2,3]", "a"), ("a=[]", "a"), (f"a=[{2 ** 63 - 1},1,-{2 ** 64}]", "a")],
+     [FROZEN, ("let p'_hc_of_x_1 := xs", "let p'_hc_of_x_1 ← PastaLean.allocM (← PastaLean.readRefM xs)")]),
+    # The list that the loop goes over loses its items.
+    ("def halve(xs: list[int]) -> int:\n    k = 0\n    for x in xs:\n        xs.remove(xs[-1])\n        k += x\n    return k\n",
+     [("a=[1,2,3,4,5]", "a"), ("a=[]", "a"), ("a=[7,1,7]", "a"), (f"a=[{2 ** 70},{2 ** 70}]", "a")], [FROZEN]),
     # The list grows while the loop goes over it, up to `n` items.
     ("def grow(xs: list[int], n: int) -> int:\n    turns = 0\n    for x in xs:\n        turns += 1\n        if len(xs) < n:\n"
      "            xs.append(x + 1)\n    return turns\n",
@@ -103,12 +133,24 @@ KEPT_OUT = [
     (LOOP.format("i in range(1, n)", "xs[i] = k"), "range with a start"),
     ("def range(n: int) -> list[int]:\n    return [n]\n\n" + LOOP.format("i in range(n)", "xs[i] = k"), ""),
     (LOOP.format("i in range(n)", "xs[i] = k").replace("n: int", "range: int").replace("(n)", "(range)"), "name-capture"),
-    # A truth value is no integer here, nor the other way.
+    # A truth value is no integer here, nor the other way; a name has one kind.
     (LOOP.format("x in xs", "k += x > 0"), "Compare"),
-    (LOOP.format("x in xs", "b = x > 0"), "type of a local"),
-    ("def f(xs: list[int], n: int) -> int:\n    xs[0] = 1\n    if n:\n        return 1\n    return 0\n", "condition: Name"),
-    # A comparison of three parts whose middle writes, a slice, a list of lists that changes, `while`.
-    ("def f(xs: list[int]) -> bool:\n    return 0 < xs.pop() < 9\n", "a comparison of three parts"),
+    (LOOP.format("x in xs", "k = x > 0"), "type of a local"),
+    (LOOP.format("x in xs", "b = x > 0\n        k += b"), "name-or-type"),
+    (LOOP.format("x in xs", "b = x > 0\n        xs.append(b)"), "name-or-type"),
+    (LOOP.format("x in xs", "b = x > 0").replace("return k", "return k if b else 0"), "IfExp"),
+    (LOOP.format("x in xs", "b = x > 0").replace("    return k", "    if b:\n        k = 1\n    return k"), "unbound name b"),
+    ("def f(xs: list[int], b: bool) -> int:\n    xs[0] = 1\n    return 1 if b else 0\n", ""),
+    ("def f(xs: list[bool]) -> None:\n    for i in range(len(xs)):\n        xs[i] = not xs[i]\n", ""),
+    ("def f(xs: list[int], n: int) -> int:\n    xs[0] = 1\n    if n:\n        return 1\n    return 0\n", "name-or-type"),
+    # A comparison of three parts whose middle binds a name, or that is no comparison of integers.
+    ("def f(xs: list[int]) -> bool:\n    return 0 < (k := xs.pop()) < 9 and k > 1\n", "NamedExpr"),
+    ("def f(xs: list[int]) -> bool:\n    return 0 < xs.pop() in xs\n", "Compare"),
+    # `remove` gives nothing; not of a list of lists.
+    ("def f(xs: list[int]) -> int:\n    return xs.remove(1)\n", "Call"),
+    ("def f(rows: list[list[int]], xs: list[int]) -> None:\n    rows.remove(xs)\n", "name-or-type"),
+    ("def f(xs: list[int]) -> None:\n    xs.remove(1, 2)\n", "Expr"),
+    # A slice, a list of lists that changes, `while`.
     ("def f(xs: list[int]) -> None:\n    xs[:] = [1]\n", "target"),
     ("def f(rows: list[list[int]]) -> None:\n    rows[0] = [1]\n", "an item that is no integer"),
     ("def f(rows: list[list[int]]) -> None:\n    rows.pop()\n", "name-or-type"),
@@ -142,7 +184,13 @@ class Bodies(Maker):
         return super().integer(env, depth)
 
     def truth(self, env, depth=0):
-        k = self.rand.randrange(8 if depth < 2 else 5)
+        k = self.rand.randrange(11 if depth < 2 else 5)
+        if k == 10:
+            return "{} {} {} {} {}".format(self.integer(env), self.rand.choice(["<", "<=", "!="]), self.integer(env), self.rand.choice([">", "<=", "=="]),
+                                           self.integer(env))
+        if k > 7:
+            flags = [n for n, t in env.items() if t == "bool"]
+            return self.rand.choice(flags) if flags else self.rand.choice(["True", "False"])
         if k == 5:
             return f"not ({self.truth(env, depth + 1)})"
         if k > 5:
@@ -157,7 +205,7 @@ class Bodies(Maker):
         """`loop`: 0 out of a loop, 1 in one over `range`, 2 in one over a list, where a list does not grow for ever."""
         out = []
         for _ in range(self.rand.randrange(1, 4)):
-            k, at, self.count = self.rand.randrange(12), self.place(env), self.count + 1
+            k, at, self.count = self.rand.randrange(15), self.place(env), self.count + 1
             if k < 2:
                 name = f"v{self.count}"
                 out.append(f"{name} = {self.integer(env)}")
@@ -172,6 +220,14 @@ class Bodies(Maker):
                 out += [f"if len({at}) < 6:", f"    {add}"] if loop == 2 else [add]
             elif k == 7 and at:
                 out.append(f"{at}.pop()")
+            elif k == 12 and at:
+                gone = f"{at}.remove({self.rand.choice([f'{at}[0]', f'{at}[-1]', self.integer(env, 2)])})"
+                out += [f"if len({at}) > 0:", f"    {gone}"] if self.rand.randrange(3) else [gone]
+            elif k > 12:
+                old = [n for n, t in env.items() if t == "bool"]
+                name = self.rand.choice(old) if old and self.rand.randrange(3) else f"b{self.count}"
+                out.append(f"{name} = {self.truth(env)}")
+                env[name] = "bool"
             elif k < 10 and depth < 3:
                 out.append(f"if {self.truth(env)}:")
                 out += ["    " + s for s in self.block(dict(env), depth + 1, loop) + ([self.rand.choice(["break", "continue"])]

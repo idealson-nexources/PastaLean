@@ -65,6 +65,8 @@ class Reading(calls.Reading):
         match node:
             case ast.Name(x) if x in self.kinds and x not in self.bound:
                 raise Outside(f"unbound name {x}")
+            case ast.Name(x) if self.kinds.get(x) == "bool":
+                return "bool"
             case ast.Compare() | ast.BoolOp() | ast.UnaryOp(ast.Not()) | ast.Constant(value=bool()):
                 return "bool"
         return super().kind(node)
@@ -83,9 +85,12 @@ class Reading(calls.Reading):
         match node:
             case ast.Constant(value=bool() as b):
                 return str(b)
+            case ast.Name():
+                return self.slot(node, "bool")
             case ast.Compare(a, ops, bs) if all(type(op) in RELATIONS for op in ops):
                 if not all(simple(b) for b in bs[:-1]):
-                    raise Outside("a comparison of three parts whose middle is more than a name or a constant")
+                    return f"({self.integer(a)}" + "".join(
+                        f" {RELATIONS[type(op)]} {self.integer(b)}" for op, b in zip(ops, bs)) + ")"
                 pairs = [f"({self.integer(x)} {RELATIONS[type(op)]} {self.integer(y)})" for x, op, y in zip([a, *bs], ops, bs)]
                 return self.fold("and", pairs)
             case ast.UnaryOp(ast.Not(), a):
@@ -158,10 +163,10 @@ class Reading(calls.Reading):
                 return f"{at}[{k}] = {e}; "
             case ast.Assign([x], e) | ast.AnnAssign(x, _, e, 1) if e is not None:
                 kind = self.kind(e)
-                if kind not in ("int", "ints") or isinstance(node, ast.AnnAssign) and \
-                        TYPES.get(ast.unparse(node.annotation)) != kind:
+                if kind not in ("int", "ints", "bool") or isinstance(node, ast.AnnAssign) and \
+                        (TYPES | {"bool": "bool"}).get(ast.unparse(node.annotation)) != kind:
                     raise Outside("type of a local")
-                e = self.integer(e) if kind == "int" else self.list(e)
+                e = dict(int=self.integer, ints=self.list, bool=self.truth)[kind](e)
                 return f"{self.bind(x, kind)} = {e}; "
             case ast.AugAssign(ast.Subscript(at, k) as x, op, e) if type(op) in SIGNS:
                 self.place(x)
@@ -175,11 +180,12 @@ class Reading(calls.Reading):
                 return f"{x} = ({x} {(SIGNS | WORDS)[type(op)]} {self.integer(e)}); "
             case ast.Expr(ast.Call(ast.Attribute(_, "pop")) as call):
                 return f"{self.integer(call)}; "
-            case ast.Expr(ast.Call(ast.Attribute(xs, "append"), [e], [])) if not isinstance(xs, ast.List):
-                self.seen.add("append-succeeds")
+            case ast.Expr(ast.Call(ast.Attribute(xs, "append" | "remove" as method), [e], [])) if not isinstance(xs, ast.List):
+                if method == "append":
+                    self.seen.add("append-succeeds")
                 xs = self.list(xs)
                 self.writes.append(xs)
-                return f"{xs}.append({self.integer(e)}); "
+                return f"{xs}.{method}({self.integer(e)}); "
             case ast.Expr(ast.Call(ast.Name(f)) as call) if f in self.before:
                 return f"{self.call(call)}; "
             case ast.If(test, yes, no):

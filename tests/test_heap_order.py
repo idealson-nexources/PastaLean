@@ -262,7 +262,36 @@ def main : IO Unit := do
     | _ => IO.println "no setup"
 '''
 
-# `0 < a.pop() < 9`: the middle would run twice.
+# `0 < a.pop() < 9`: the middle once, and what comes after it only if the first comparison holds. It was refused before the
+# translation evaluated each part once; a name bound in the middle still is.
+CHAINS = '''
+def bump(a: list[int]) -> int:
+    a.append(len(a))
+    return a[0]
+
+def test(a: list[int]) -> int:
+    n = 0
+    if 0 < {} < bump(a):
+        n = 1
+    b = 2 >= {} != a.pop() <= 5
+    while 0 < {} <= bump(a) and n < 30:
+        n += 10
+    return n if b else -n
+
+def show(xs: list[int]) -> None:
+    try:
+        print(test(xs))
+    except IndexError as error:
+        print(error)
+    print(xs)
+
+if __name__ == "__main__":
+    show([1])
+    show([3, 2])
+    show([9, 1, 5, 2])
+    show([-1, 4, 0, 7, 3])
+    show([2, 2, 2, 2, 2])
+'''
 CHAINED = '''
 def test(a: list[int]) -> int:
     if 0 < {} < 9:
@@ -329,7 +358,14 @@ if __name__ == "__main__":
             failed.append(f"raise: expected {expected}, got {run}")
         else:
             print("raise agrees", expected)
-        for middle in ("a.pop()", "mutate(a)", "(k := a[0])"):
+        for middle in ("a.pop()", "a.pop(0)", "mutate(a)", "a[0]", "a[-1] + a.pop(0)", "len(a)"):
+            source = HEAD + CHAINS.replace("{}", middle)
+            result = session.translate(source)
+            run = run_program(result.lean_code, timeout=60) if result.ok and not result.degraded else result
+            if not run.ok or run.stdout != reference(source):
+                failed.append(f"comparison of several parts with {middle}: expected {reference(source)}, got {run}")
+        print("comparisons of several parts agree")
+        for middle in ("(k := a[0])", "(k := a.pop())"):
             refused = session.translate(HEAD + CHAINED.format(middle))
             if refused.ok or "would run twice" not in str(refused.error):
                 failed.append(f"chained comparison with {middle}: not refused: {refused.error}")

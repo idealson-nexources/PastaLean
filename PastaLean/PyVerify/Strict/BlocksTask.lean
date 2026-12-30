@@ -30,11 +30,14 @@ structure Named where
 inductive Kind | int | ints | rows | bool
   deriving DecidableEq, Inhabited
 
+/-- Evaluated twice, it is as evaluated once: a chain with such middles is an `and`. -/
+def simple (j : Json) : Bool := kind j == "Name" || kind j == "Constant"
+
 def Kind.of : Ty → Kind | .int => .int | .ints => .ints | .rows => .rows
 
 structure Reader where
   function : String
-  names : Array (String × Ty)
+  names : Array (String × Kind)
   /-- The slots that every path to this point has bound. -/
   bound : List Nat
   before : Array Named
@@ -52,7 +55,7 @@ def position (j : Json) : R (Nat × Nat) := do
   | some l, some (c + 1) => return (l, c)
   | _, _ => throw "a node without position"
 
-def find (j : Json) : R (Nat × Ty) := do
+def find (j : Json) : R (Nat × Kind) := do
   unless kind j == "Name" do throw s!"a name where {kind j} is"
   let s ← get
   match s.names.findIdx? (·.1 == text j "id") with
@@ -61,7 +64,7 @@ def find (j : Json) : R (Nat × Ty) := do
     return (x, s.names[x]!.2)
   | none => throw s!"unbound name {text j "id"}"
 
-def slotAs (j : Json) (t : Ty) : R Nat := do
+def slotAs (j : Json) (t : Kind) : R Nat := do
   let (x, u) ← find j
   unless t == u do throw s!"{text j "id"} has another type"
   return x
@@ -77,7 +80,7 @@ def callee (j : Json) : R (Nat × Named) := do
 /-- What an expression gives, by its form. -/
 def kindOf (j : Json) : R Kind := do
   match kind j with
-  | "Name" => return .of (← find j).2
+  | "Name" => return (← find j).2
   | "List" => return .ints
   | "Compare" | "BoolOp" => return .bool
   | "Constant" => return match field j "value" with | .bool _ => .bool | _ => .int
@@ -102,6 +105,9 @@ def Term.text : Term → String
   | .nil => "" | .int a rest | .ref a rest => s!"{a.text}, {rest.text}" | .rows x rest => s!"v{x}, {rest.text}"
   | .truth b => if b then "True" else "False"
   | .cmp o a b => s!"({a.text} {o.sign} {b.text})"
+  | .flag x => s!"v{x}"
+  | .chain a rest => s!"({a.text}{rest.text})" | .link o b rest => s!" {o.sign} {b.text}{rest.text}"
+  | .last o b => s!" {o.sign} {b.text}"
   | .not a => s!"(not {a.text})" | .both a b => s!"({a.text} and {b.text})" | .either a b => s!"({a.text} or {b.text})"
 
 def wrote (xs : Term) : R Unit := modify fun s => { s with writes := s.writes.push xs.text }
@@ -152,20 +158,30 @@ partial def readBool (j : Json) : R Term := do
   | "Constant" =>
     let .bool b := field j "value" | throw "a truth value is expected"
     return .truth b
-  | "Compare" =>
-    let o ← match text j "op" with
-      | "lt" => pure Rel.lt | "le" => pure .le | "gt" => pure .gt | "ge" => pure .ge
-      | "eq" => pure .eq | "ne" => pure .ne | o => throw s!"comparison {o}"
-    return .cmp o (← readInt (field j "left")) (← readInt (field j "right"))
+  | "Name" => return .flag (← slotAs j .bool)
+  | "Compare" => return .cmp (← readRel j) (← readInt (field j "left")) (← readInt (field j "right"))
   | "UnaryOp" =>
     unless text j "op" == "not" do throw s!"operator {text j "op"}"
     return .not (← readBool (field j "operand"))
   | "BoolOp" =>
+    let parts := items j "values"
+    if field j "_chain" == .bool true && !(parts.extract 1).all (simple <| field · "left") then
+      -- `a < b` and `b < c`, where `b` is one part of the source.
+      for (p, q) in parts.zip (parts.extract 1) do unless field p "right" == field q "left" do throw "a comparison of several parts"
+      unless parts.all (kind · == "Compare") && text j "op" == "and" do throw "a comparison of several parts"
+      let first ← readInt (field parts[0]! "left")
+      let links ← parts.toList.mapM fun p => return (← readRel p, ← readInt (field p "right"))
+      let (o, b) :: init := links.reverse | throw "BoolOp"
+      return .chain first (init.foldl (fun rest (o, b) => .link o b rest) (.last o b))
     let o ← match text j "op" with | "and" => pure Term.both | "or" => pure Term.either | o => throw s!"operator {o}"
     let last :: init := (← (items j "values").toList.mapM readBool).reverse | throw "BoolOp"
     return init.foldl (fun rest a => o a rest) last
   | "Call" => readCall .bool j
   | k => throw s!"{k} where a truth value is expected"
+
+partial def readRel (j : Json) : R Rel := match text j "op" with
+  | "lt" => return .lt | "le" => return .le | "gt" => return .gt | "ge" => return .ge
+  | "eq" => return .eq | "ne" => return .ne | o => throw s!"comparison {o}"
 
 partial def readCall (res : Res) (j : Json) : R Term := do
   let (n, g) ← callee j
@@ -192,7 +208,7 @@ partial def readArgs (j : Json) (g : Named) : R Term := do
   return terms.foldr (· ·) .nil
 end
 
-def bindName (j : Json) (t : Ty) : R Nat := do
+def bindName (j : Json) (t : Kind) : R Nat := do
   unless kind j == "Name" do throw "target"
   let n := text j "id"
   let s ← get
@@ -208,7 +224,8 @@ def say (t : String) : R Unit := modify fun s => { s with said := s.said ++ t }
 /-- Does a turn of the loop with this body leave it? -/
 def Block.breaks : Block → Bool
   | .stop => true
-  | .set _ _ k | .bind _ _ k | .push _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k | .drop _ k => k.breaks
+  | .set _ _ k | .bind _ _ k | .mark _ _ k | .push _ _ k | .remove _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k
+  | .drop _ k => k.breaks
   | .ite _ a b | .loopElse _ _ _ _ a b => a.breaks || b.breaks
   | .loop _ _ _ _ k => k.breaks
   | _ => false
@@ -284,7 +301,13 @@ partial def readPart (j : Json) (last : Bool) : R Part := do
       let x ← bindName x .ints
       say s!"v{x} = {a.text}; "
       return .bind x a
-    | _ => throw "a second name for a list of lists, or a truth value in a variable"
+    | .bool =>
+      unless isEmpty ty || kind ty == "Name" && text ty "id" == "bool" do throw "type of a local"
+      let a ← readBool v
+      let x ← bindName x .bool
+      say s!"v{x} = {a.text}; "
+      return .mark x a
+    | .rows => throw "a second name for a list of lists"
   | "AugAssign" =>
     let x := field j "target"
     if kind x == "Subscript" then
@@ -309,13 +332,13 @@ partial def readPart (j : Json) (last : Bool) : R Part := do
         let a ← readInt call
         say s!"{a.text}; "
         return .drop a
-      unless text f "attr" == "append" do throw s!"method {text f "attr"}"
+      unless ["append", "remove"].contains (text f "attr") do throw s!"method {text f "attr"}"
       let a ← plainCall call
       let xs ← readRefTerm (field f "value")
       wrote xs
       let a ← readInt a
-      say s!"{xs.text}.append({a.text}); "
-      return .push xs a
+      say s!"{xs.text}.{text f "attr"}({a.text}); "
+      return if text f "attr" == "append" then .push xs a else .remove xs a
     let (n, g) ← callee call
     let as ← readArgs call g
     say s!"f{n}({as.text}); "
@@ -345,10 +368,12 @@ partial def readPart (j : Json) (last : Bool) : R Part := do
     let ((i, body), _) ← inside do return (← bindName (field j "target") .int, ← readParts (items j "body").toList)
     let body := body .next
     let fns := (← get).fns
-    let src := match src with | .items xs => if body.quiet ⟨[], [], [], fns⟩ then .kept xs else src | _ => src
+    let src := match src with | .items xs => if body.quiet ⟨[], [], [], [], fns⟩ then .kept xs else src | _ => src
     modify fun s => { s with said := said ++ s!"for v{i} in {match src with
       | .range n => s!"range({n.text})" | .items xs => xs.text | .kept xs => s!"kept({xs.text})"}: [" ++ s.said ++ "]" }
-    let state := (List.range (← get).names.size).filter fun x => old.contains x && (i :: body.sets).contains x
+    let names := (← get).names
+    let state := (List.range names.size).filterMap fun x =>
+      if old.contains x && (i :: body.sets).contains x then some (x, names[x]!.2 == .bool) else none
     let other := (items j "orelse").toList
     if other.isEmpty then say "; "; return .loop i src state body
     say " else: ["
@@ -366,7 +391,8 @@ structure File where
 
 /-- What a path can hold twice is held twice: too many branches one after the other are refused. -/
 def Block.size : Block → Nat
-  | .set _ _ k | .bind _ _ k | .push _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k | .drop _ k => k.size + 1
+  | .set _ _ k | .bind _ _ k | .mark _ _ k | .push _ _ k | .remove _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k
+  | .drop _ k => k.size + 1
   | .ite _ a b => a.size + b.size + 1
   | .loop _ _ _ a k => a.size + k.size + 1
   | .loopElse _ _ _ a k b => a.size + k.size + b.size + 1
@@ -389,7 +415,7 @@ def readFile (ir : Json) (order : Array String) : Read File := do
     let h ← readFunction f
     for n in h.names do if module.contains n then throw s!"name-capture: {n}"
     let types ← h.types
-    let start : Reader := { function := name, names := h.names.zip types, bound := List.range types.size, before := file.fns, module }
+    let start : Reader := { function := name, names := h.names.zip (types.map .of), bound := List.range types.size, before := file.fns, module }
     let (part, s) ← (readParts h.body).run start
     let fn : Fn := ⟨types.toList, ← readRes h.returns, part .ret⟩
     if fn.body.size > 400 then throw "too many paths"
@@ -400,17 +426,17 @@ def readFile (ir : Json) (order : Array String) : Read File := do
 /-! ## The certificate -/
 
 def Term.any (p : Term → Bool) (a : Term) : Bool := p a || match a with
-  | .neg a | .len a | .new a | .call _ a | .row _ a | .rows _ a | .not a => a.any p
+  | .neg a | .len a | .new a | .call _ a | .row _ a | .rows _ a | .not a | .last _ a => a.any p
   | .bin _ a b | .item a b | .int a b | .ref a b | .quo a b | .rem a b | .pop a b | .cmp _ a b | .both a b
-  | .either a b => a.any p || b.any p
+  | .either a b | .chain a b | .link _ a b => a.any p || b.any p
   | _ => false
 
 def Source.any (p : Term → Bool) : Source → Bool | .range a | .items a | .kept a => a.any p
 
 /-- Does some step of the block satisfy `q`, or some term of it `p`? -/
 def Block.any (q : Block → Bool) (p : Term → Bool) (b : Block) : Bool := q b || match b with
-  | .set _ a k | .bind _ a k | .call _ _ a k | .drop a k => a.any p || k.any q p
-  | .push a b k => a.any p || b.any p || k.any q p
+  | .set _ a k | .bind _ a k | .mark _ a k | .call _ _ a k | .drop a k => a.any p || k.any q p
+  | .push a b k | .remove a b k => a.any p || b.any p || k.any q p
   | .put a b c k | .change _ a b c k => a.any p || b.any p || c.any p || k.any q p
   | .ite c a b => c.any p || a.any q p || b.any q p
   | .loop _ s _ a k => s.any p || a.any q p || k.any q p
@@ -468,7 +494,7 @@ partial def close (simplify : TacticM Unit) (fuel : Nat) (fresh : Bool := false)
     else if !fresh then simplify; close simplify (fuel - 1) true
     else
       -- `3 + 2 = 0`: the emitted division by constants does not look whether it fails.
-      try evalTactic (← `(tactic| first | contradiction | (exfalso; omega) | split))
+      try evalTactic (← `(tactic| first | contradiction | (exfalso; omega) | blocks_side | split))
       catch _ =>
         saved.restore
         throwError "a step of the emitted program is not the one of the source: {g}"

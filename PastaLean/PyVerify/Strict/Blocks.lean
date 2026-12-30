@@ -38,10 +38,17 @@ inductive Term
   | nil | int (a : Term) (rest : Term) | ref (a : Term) (rest : Term) | rows (x : Nat) (rest : Term)
   | truth (b : Bool) | cmp (o : Rel) (a b : Term)
   | not (a : Term) | both (a b : Term) | either (a b : Term)
+  /-- A truth value in a variable. -/
+  | flag (x : Nat)
+  /-- `a o b o' c`: each part once, and none after a comparison that is false. -/
+  | chain (a : Term) (rest : Term) | link (o : Rel) (b : Term) (rest : Term) | last (o : Rel) (b : Term)
   deriving Repr, DecidableEq, Inhabited
 
 inductive Res | int | ref | bool | none
   deriving Repr, DecidableEq, Inhabited
+
+/-- A name in the state of a loop, and whether it holds a truth value. -/
+abbrev Slot := Nat × Bool
 
 inductive Source
   /-- `range(n)`. -/
@@ -55,7 +62,11 @@ inductive Source
 /-- A step, and what comes after it. -/
 inductive Block
   | set (x : Nat) (a : Term) (k : Block) | bind (x : Nat) (a : Term) (k : Block)
+  /-- `x = a` for a truth value. -/
+  | mark (x : Nat) (a : Term) (k : Block)
   | push (xs a : Term) (k : Block)
+  /-- `xs.remove(a)`. -/
+  | remove (xs a : Term) (k : Block)
   /-- `xs[i] = a`: the value first. -/
   | put (xs i a : Term) (k : Block)
   /-- `xs[i] o= a`: the item is read before `a` is evaluated, and the place is looked at again for the write. -/
@@ -64,10 +75,11 @@ inductive Block
   /-- An integer that is dropped: `xs.pop()` as a statement. -/
   | drop (a : Term) (k : Block)
   | ite (c : Term) (yes no : Block)
-  /-- `for i in src: body`, then `k`. `state` has the integers bound before the loop that its body changes. -/
-  | loop (i : Nat) (src : Source) (state : List Nat) (body k : Block)
+  /-- `for i in src: body`, then `k`. `state` has the integers and the truth values bound before the loop that its body
+  changes. -/
+  | loop (i : Nat) (src : Source) (state : List Slot) (body k : Block)
   /-- The same with an `else`: `k` begins with it, and `broken` is what comes after a `break`. -/
-  | loopElse (i : Nat) (src : Source) (state : List Nat) (body k broken : Block)
+  | loopElse (i : Nat) (src : Source) (state : List Slot) (body k broken : Block)
   | retInt (a : Term) | retRef (a : Term) | retBool (a : Term) | ret | raise (msg : String)
   /-- The end of a turn, and `break`. -/
   | next | stop
@@ -102,11 +114,11 @@ def assignErrorAt (k : Int) : PyException := pyIndexFault "list assignment index
 theorem assignErrorAt_near {k : Int} (h : -2 ^ 63 ≤ k ∧ k < 2 ^ 63) :
     assignErrorAt k = .Raise "IndexError" "list assignment index out of range" := by
   simp only [assignErrorAt, pyIndexFault, h, and_self, ↓reduceIte]
-
 /-- `xs.pop(k)` with no item `k`. -/
 def popError (xs : List Int) (k : Int) : PyException :=
   if -2 ^ 63 ≤ k ∧ k < 2 ^ 63 then .Raise "IndexError" (if xs.length = 0 then "pop from empty list" else "pop index out of range")
   else .Raise "OverflowError" "Python int too large to convert to C ssize_t"
+def removeError : PyException := .Raise "ValueError" "list.remove(x): x not in list"
 def quoError : PyException := .Raise "ZeroDivisionError" "integer division or modulo by zero"
 def remError : PyException := .Raise "ZeroDivisionError" "integer modulo by zero"
 
@@ -115,21 +127,31 @@ def spot (xs : List Int) (k : Int) : Nat := (if k < 0 then k + xs.length else k)
 
 /-! The state of a loop. `Slots` holds the names alone; `Tup B` the names, then something more. -/
 
-@[reducible] def Slots : List Nat → Type
-  | [] => Unit | [_] => Int | _ :: x :: xs => Int × Slots (x :: xs)
-def save (e : Env) : (xs : List Nat) → Slots xs
-  | [] => () | [x] => e x | x :: y :: xs => (e x, save e (y :: xs))
-def load : (xs : List Nat) → Slots xs → Env → Env
-  | [], _, e => e | [x], v, e => e.set x v | x :: y :: xs, s, e => load (y :: xs) s.2 (e.set x s.1)
+/-- A truth value as the environment holds it. -/
+def ofFlag (b : Bool) : Int := if b then 1 else 0
+def toFlag (n : Int) : Bool := n != 0
+theorem flag_same (b : Bool) : toFlag (ofFlag b) = b := by cases b <;> rfl
 
-@[reducible] def Tup (B : Type) : List Nat → Type
-  | [] => B | _ :: xs => Int × Tup B xs
-def saveT {B : Type} (e : Env) (b : B) : (xs : List Nat) → Tup B xs
-  | [] => b | x :: xs => (e x, saveT e b xs)
-def loadT {B : Type} : (xs : List Nat) → Tup B xs → Env → Env
-  | [], _, e => e | x :: xs, s, e => loadT xs s.2 (e.set x s.1)
-def more {B : Type} : (xs : List Nat) → Tup B xs → B
-  | [], b => b | _ :: xs, s => more xs s.2
+@[reducible] def Slots : List Slot → Type
+  | [] => Unit | [(_, false)] => Int | [(_, true)] => Bool
+  | (_, false) :: x :: xs => Int × Slots (x :: xs) | (_, true) :: x :: xs => Bool × Slots (x :: xs)
+def save (e : Env) : (xs : List Slot) → Slots xs
+  | [] => () | [(x, false)] => e x | [(x, true)] => toFlag (e x)
+  | (x, false) :: y :: xs => (e x, save e (y :: xs)) | (x, true) :: y :: xs => (toFlag (e x), save e (y :: xs))
+def load : (xs : List Slot) → Slots xs → Env → Env
+  | [], _, e => e | [(x, false)], v, e => e.set x v | [(x, true)], v, e => e.set x (ofFlag v)
+  | (x, false) :: y :: xs, s, e => load (y :: xs) s.2 (e.set x s.1)
+  | (x, true) :: y :: xs, s, e => load (y :: xs) s.2 (e.set x (ofFlag s.1))
+
+@[reducible] def Tup (B : Type) : List Slot → Type
+  | [] => B | (_, false) :: xs => Int × Tup B xs | (_, true) :: xs => Bool × Tup B xs
+def saveT {B : Type} (e : Env) (b : B) : (xs : List Slot) → Tup B xs
+  | [] => b | (x, false) :: xs => (e x, saveT e b xs) | (x, true) :: xs => (toFlag (e x), saveT e b xs)
+def loadT {B : Type} : (xs : List Slot) → Tup B xs → Env → Env
+  | [], _, e => e | (x, false) :: xs, s, e => loadT xs s.2 (e.set x s.1)
+  | (x, true) :: xs, s, e => loadT xs s.2 (e.set x (ofFlag s.1))
+def more {B : Type} : (xs : List Slot) → Tup B xs → B
+  | [], b => b | (_, false) :: xs, s => more xs s.2 | (_, true) :: xs, s => more xs s.2
 
 section
 variable {V : Type} [Storable V (List Int)] [Storable V (List (Ref (List Int)))]
@@ -191,8 +213,18 @@ def Term.runBool (T : Table V) (e : Env) (r : REnv) (w : WEnv) : Term → HeapM 
   | .not a => do return !(← a.runBool T e r w)
   | .both a b => do if ← a.runBool T e r w then b.runBool T e r w else return false
   | .either a b => do if ← a.runBool T e r w then return true else b.runBool T e r w
+  | .flag x => pure (toFlag (e x))
+  | .chain a rest => do rest.runLinks T e r w (← a.runInt T e r w)
   | .call f as => do (T f).bool (← as.runArgs T e r w)
   | _ => misuse
+
+/-- The comparisons that follow a part, which is `m`. -/
+def Term.runLinks (T : Table V) (e : Env) (r : REnv) (w : WEnv) : Term → Int → HeapM V Bool
+  | .last o b, m => do return o.test m (← b.runInt T e r w)
+  | .link o b rest, m => do
+    let n ← b.runInt T e r w
+    if o.test m n then rest.runLinks T e r w n else return false
+  | _, _ => misuse
 
 def Term.runArgs (T : Table V) (e : Env) (r : REnv) (w : WEnv) : Term → HeapM V (List Arg)
   | .nil => pure []
@@ -227,6 +259,11 @@ structure Ends (V γ : Type) where
   next : Env → HeapM V γ := fun _ => misuse
   stop : Env → HeapM V γ := fun _ => misuse
 
+/-- `xs.remove(v)`: the first item that is `v` goes. -/
+def takeOut (c : Ref (List Int)) (v : Int) : HeapM V Unit := do
+  let xs ← readRef c
+  if v ∈ xs then writeRef c (xs.erase v) else throw removeError
+
 /-- `xs[k] = v`. -/
 def store (c : Ref (List Int)) (k v : Int) : HeapM V Unit := do
   let xs ← readRef c
@@ -235,10 +272,16 @@ def store (c : Ref (List Int)) (k v : Int) : HeapM V Unit := do
 def Block.run (T : Table V) (w : WEnv) : Block → (γ : Type) → Ends V γ → Env → REnv → HeapM V γ
   | .set x a k, γ, E, e, r => do k.run T w γ E (e.set x (← a.runInt T e r w)) r
   | .bind x a k, γ, E, e, r => do k.run T w γ E e (r.set x (← a.runRef T e r w))
+  | .mark x a k, γ, E, e, r => do k.run T w γ E (e.set x (ofFlag (← a.runBool T e r w))) r
   | .push xs a k, γ, E, e, r => do
     let c ← xs.runRef T e r w
     let v ← a.runInt T e r w
     modifyRef c (· ++ [v])
+    k.run T w γ E e r
+  | .remove xs a k, γ, E, e, r => do
+    let c ← xs.runRef T e r w
+    let v ← a.runInt T e r w
+    takeOut c v
     k.run T w γ E e r
   | .put xs i a k, γ, E, e, r => do
     let v ← a.runInt T e r w
@@ -341,7 +384,8 @@ def Block.plain : Block → Bool
   | .loop _ (.items _) .. | .loopElse _ (.items _) .. => false
   | .loop _ _ _ a k => a.plain && k.plain
   | .loopElse _ _ _ a k b => a.plain && k.plain && b.plain
-  | .set _ _ k | .bind _ _ k | .push _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k | .drop _ k => k.plain
+  | .set _ _ k | .bind _ _ k | .mark _ _ k | .push _ _ k | .remove _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k
+  | .drop _ k => k.plain
   | .ite _ a b => a.plain && b.plain
   | _ => true
 
@@ -350,6 +394,7 @@ def Fn.plain (fn : Fn) : Bool := fn.body.plain
 /-- The slots bound so far, by their kind, and the functions that may be called. -/
 structure Known where
   ints : List Nat
+  flags : List Nat
   refs : List Nat
   rows : List Nat
   fns : List Fn
@@ -358,7 +403,7 @@ def Known.fn? (k : Known) (f : Nat) : Option Fn :=
   if f < k.fns.length then k.fns[k.fns.length - 1 - f]?.filter (·.plain) else none
 
 /-- What a term is asked for. -/
-inductive Want | int | ref | bool | args (ts : List Ty) | ints
+inductive Want | int | ref | bool | links | args (ts : List Ty) | ints
   deriving Repr, DecidableEq
 
 /-- `f` may be called for `res`, with arguments that satisfy `fits`. -/
@@ -383,6 +428,10 @@ def Term.is (k : Known) : Term → Want → Bool
   | .cmp _ a b, .bool => a.is k .int && b.is k .int
   | .not a, .bool => a.is k .bool
   | .both a b, .bool | .either a b, .bool => a.is k .bool && b.is k .bool
+  | .flag x, .bool => k.flags.contains x
+  | .chain a rest, .bool => a.is k .int && rest.is k .links
+  | .link _ b rest, .links => b.is k .int && rest.is k .links
+  | .last _ b, .links => b.is k .int
   | .nil, .args [] => true
   | .int a rest, .args (.int :: ts) => a.is k .int && rest.is k (.args ts)
   | .ref a rest, .args (.ints :: ts) => a.is k .ref && rest.is k (.args ts)
@@ -398,8 +447,9 @@ def Known.apart (k : Known) (f : Nat) : Bool := (k.fn? f).any fun g => g.params.
 def Term.quiet (k : Known) : Term → Bool
   | .pop .. => false
   | .call f as => k.apart f && as.quiet k
-  | .neg a | .len a | .new a | .row _ a | .rows _ a | .not a => a.quiet k
-  | .bin _ a b | .quo a b | .rem a b | .item a b | .int a b | .ref a b | .cmp _ a b | .both a b | .either a b =>
+  | .neg a | .len a | .new a | .row _ a | .rows _ a | .not a | .last _ a => a.quiet k
+  | .bin _ a b | .quo a b | .rem a b | .item a b | .int a b | .ref a b | .cmp _ a b | .both a b | .either a b
+  | .chain a b | .link _ a b =>
     a.quiet k && b.quiet k
   | _ => true
 
@@ -407,8 +457,8 @@ def Source.term : Source → Term | .range a | .items a | .kept a => a
 
 /-- The block changes no list that was there before. -/
 def Block.quiet (k : Known) : Block → Bool
-  | .set _ a b | .bind _ a b | .drop a b => a.quiet k && b.quiet k
-  | .push .. | .put .. | .change .. => false
+  | .set _ a b | .bind _ a b | .mark _ a b | .drop a b => a.quiet k && b.quiet k
+  | .push .. | .remove .. | .put .. | .change .. => false
   | .call _ f as b => k.apart f && as.quiet k && b.quiet k
   | .ite c a b => c.quiet k && a.quiet k && b.quiet k
   | .loop _ s _ a b => s.term.quiet k && a.quiet k && b.quiet k
@@ -420,10 +470,10 @@ def Block.quiet (k : Known) : Block → Bool
 def Source.typed (k : Known) (body : Block) : Source → Bool
   | .range n => n.is k .int | .items xs => xs.is k .ref | .kept xs => xs.is k .ref && body.quiet k && body.plain
 
-/-- The integers that a block binds. -/
+/-- The integers and the truth values that a block binds. -/
 def Block.sets : Block → List Nat
-  | .set x _ k => x :: k.sets
-  | .bind _ _ k | .push _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k | .drop _ k => k.sets
+  | .set x _ k | .mark x _ k => x :: k.sets
+  | .bind _ _ k | .push _ _ k | .remove _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k | .drop _ k => k.sets
   | .ite _ a b => a.sets ++ b.sets
   | .loop i _ _ a k => i :: a.sets ++ k.sets
   | .loopElse i _ _ a k b => i :: a.sets ++ k.sets ++ b.sets
@@ -432,37 +482,44 @@ def Block.sets : Block → List Nat
 /-- The lists that a block binds. -/
 def Block.binds : Block → List Nat
   | .bind x _ k => x :: k.binds
-  | .set _ _ k | .push _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k | .drop _ k => k.binds
+  | .set _ _ k | .mark _ _ k | .push _ _ k | .remove _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k
+  | .drop _ k => k.binds
   | .ite _ a b => a.binds ++ b.binds
   | .loop _ _ _ a k => a.binds ++ k.binds
   | .loopElse _ _ _ a k b => a.binds ++ k.binds ++ b.binds
   | _ => []
 
-/-- What the body of a loop does to the names that were bound before it: `state` has the integers that it changes and no
-other, once each, and it binds no list again. -/
-def Known.keeps (k : Known) (i : Nat) (state : List Nat) (body : Block) : Bool :=
-  state.all (fun x => k.ints.contains x && (i :: body.sets).contains x) && decide state.Nodup &&
-  (i :: body.sets).all (fun x => !k.ints.contains x || state.contains x) &&
+/-- What the body of a loop does to the names that were bound before it: `state` has the integers and the truth
+values that it changes and no other, once each, and it binds no list again. -/
+def Known.keeps (k : Known) (i : Nat) (state : List Slot) (body : Block) : Bool :=
+  state.all (fun (x, flag) => (if flag then k.flags else k.ints).contains x && (i :: body.sets).contains x) &&
+  decide (state.map (·.1)).Nodup &&
+  (i :: body.sets).all (fun x => !(k.ints.contains x || k.flags.contains x) || (state.map (·.1)).contains x) &&
   body.binds.all (fun x => !k.refs.contains x)
 
 /-- Where a path may end: with a result `res`, or in a turn. A name has one kind on each path. A name that a loop binds
 first is not read after it: Python may have bound it, or not. -/
 def Block.typed (res : Res) : Block → Bool → Known → Bool
   | .set x a rest, t, k =>
-    a.is k .int && !k.refs.contains x && !k.rows.contains x && rest.typed res t { k with ints := x :: k.ints }
+    a.is k .int && !k.refs.contains x && !k.rows.contains x && !k.flags.contains x &&
+    rest.typed res t { k with ints := x :: k.ints }
+  | .mark x a rest, t, k =>
+    a.is k .bool && !k.refs.contains x && !k.rows.contains x && !k.ints.contains x &&
+    rest.typed res t { k with flags := x :: k.flags }
   | .bind x a rest, t, k =>
-    a.is k .ref && !k.ints.contains x && !k.rows.contains x && rest.typed res t { k with refs := x :: k.refs }
-  | .push xs a rest, t, k => xs.is k .ref && a.is k .int && rest.typed res t k
+    a.is k .ref && !k.ints.contains x && !k.rows.contains x && !k.flags.contains x &&
+    rest.typed res t { k with refs := x :: k.refs }
+  | .push xs a rest, t, k | .remove xs a rest, t, k => xs.is k .ref && a.is k .int && rest.typed res t k
   | .put xs i a rest, t, k => a.is k .int && xs.is k .ref && i.is k .int && rest.typed res t k
   | .change _ xs i a rest, t, k => xs.is k .ref && i.is k .int && a.is k .int && rest.typed res t k
   | .call g f as rest, t, k => k.calls f g (fun ts => as.is k (.args ts)) && rest.typed res t k
   | .drop a rest, t, k => a.is k .int && rest.typed res t k
   | .ite c a b, t, k => c.is k .bool && a.typed res t k && b.typed res t k
   | .loop i src state body rest, t, k =>
-    src.typed k body && k.keeps i state body && !k.refs.contains i && !k.rows.contains i &&
+    src.typed k body && k.keeps i state body && !k.refs.contains i && !k.rows.contains i && !k.flags.contains i &&
     body.typed res true { k with ints := i :: k.ints } && rest.typed res t k
   | .loopElse i src state body rest broken, t, k =>
-    src.typed k body && k.keeps i state body && !k.refs.contains i && !k.rows.contains i &&
+    src.typed k body && k.keeps i state body && !k.refs.contains i && !k.rows.contains i && !k.flags.contains i &&
     body.typed res true { k with ints := i :: k.ints } && rest.typed res t k && broken.typed res t k
   | .retInt a, t, k => !t && res == .int && a.is k .int
   | .retRef a, t, k => !t && res == .ref && a.is k .ref
@@ -472,7 +529,7 @@ def Block.typed (res : Res) : Block → Bool → Known → Bool
   | .next, t, _ | .stop, t, _ => t
 
 def Fn.typed (before : List Fn) (fn : Fn) : Bool :=
-  fn.body.typed fn.res false ⟨Lists.slots .int fn.params, Lists.slots .ints fn.params, Lists.slots .rows fn.params,
+  fn.body.typed fn.res false ⟨Lists.slots .int fn.params, [], Lists.slots .ints fn.params, Lists.slots .rows fn.params,
     if fn.plain then before else []⟩
 
 def typed : List Fn → Bool
@@ -502,6 +559,20 @@ theorem setItemM_eq [Storable V (List Int)] (c : Ref (List Int)) (k v : Int) :
   · have h' := h
     simp only [Inside] at h'
     simp only [h', h, ↓reduceIte]; rfl
+
+theorem removeM_eq [Storable V (List Int)] (c : Ref (List Int)) (v : Int) : (removeM c v : HeapM V Unit) = takeOut c v := by
+  change removeRef c v = _
+  simp only [removeRef, takeOut]
+  refine congrArg (Bind.bind _) (funext fun xs => ?_)
+  simp only [PyRemoveError.removeError?]
+  by_cases h : v ∈ xs
+  · simp only [h, ↓reduceIte, orRaiseM, pure_bind]
+    refine congrArg (writeRef c) ?_
+    change pyListRemove xs v = _
+    simp only [pyListRemove, List.erase_eq_eraseIdx, List.idxOf?, beq_eq_decide]
+    have : (List.findIdx? (fun x => decide (x = v)) xs).isSome := by simp [h]
+    split <;> simp_all
+  · simp only [h, ↓reduceIte]; rfl
 
 theorem popItemM_eq [Storable V (List Int)] (c : Ref (List Int)) (k : Int) :
     (popItemM c k : HeapM V Int) = readRef c >>= fun xs => if Inside xs k then
@@ -570,6 +641,9 @@ theorem pure_beq (a b : Int) : (pure (a == b) : HeapM V Bool) = if a = b then pu
   · simp [h]
   · rw [beq_eq_false_iff_ne.2 h]; simp only [h, ↓reduceIte]
 theorem pure_not (b : Bool) : (pure (!b) : HeapM V Bool) = if b = true then pure false else pure true := by cases b <;> rfl
+/-- `and` and `or` as values: the part that decides. -/
+theorem value_and (a b : Bool) [Decidable (a = true)] : (if a = true then b else a) = (a && b) := by cases a <;> simp
+theorem value_or (a b : Bool) [Decidable (a = true)] : (if a = true then a else b) = (a || b) := by cases a <;> simp
 theorem truthy_bool (b : Bool) : pyTruthy b = b := rfl
 
 /-- Two branches on one condition. -/
@@ -578,6 +652,18 @@ theorem ite_both {α : Type} {c : Prop} [Decidable c] {a b a' b' : α} (yes : c 
   split
   · exact yes ‹_›
   · exact no ‹_›
+
+/-- A branch on one side only: the other keeps the truth value. -/
+theorem ite_right {α : Type} {c : Prop} [Decidable c] {x a b : α} (yes : c → x = a) (no : ¬c → x = b) :
+    x = if c then a else b := by
+  split
+  · exact yes ‹_›
+  · exact no ‹_›
+theorem ite_left {α : Type} {c : Prop} [Decidable c] {x a b : α} (yes : c → a = x) (no : ¬c → b = x) :
+    (if c then a else b) = x := (ite_right (fun h => (yes h).symm) (fun h => (no h).symm)).symm
+
+macro "blocks_side" : tactic => `(tactic| with_reducible first
+  | (refine ite_right (fun _ => ?_) (fun _ => ?_)) | (refine ite_left (fun _ => ?_) (fun _ => ?_)))
 
 /-- Two loops with the same turns, and the same rest. -/
 theorem loop_congr {ρ σ α β : Type} [ForIn (HeapM V) ρ α] {l : ρ} {s : σ} {f g : α → σ → HeapM V (ForInStep σ)}
@@ -600,7 +686,7 @@ theorem lift_forIn {α σ : Type} (xs : List α) (s : σ) (f : α → σ → Id 
   | nil => simp
   | cons x xs ih =>
     simp only [List.forIn_cons, lift_bind, pure_bind]
-    cases h : Id.run (f x s) <;> simp [h, ih]
+    cases h : Id.run (f x s) <;> simp [ih]
 end
 
 /-- First, for a function that is emitted as a value. -/
@@ -609,20 +695,20 @@ macro "blocks_lift" : tactic => `(tactic| simp (maxSteps := 2000000) only [dite_
 
 /-- The branches, before `blocks_simp`: the instance in `decide (pyLen xs < n)` still speaks of `pyLen` when
 the rest is rewritten. -/
-macro "blocks_truth" : tactic => `(tactic| simp (maxSteps := 2000000) only [dite_eq_ite, ite_and, ite_or, ite_eq_false, pure_and, pure_or,
-  pure_decide, pure_beq, pure_not, bne, truthy_bool, Bool.not_and, Bool.not_or, Bool.not_not, ite_not, Bool.not_eq_true',
+macro "blocks_truth" : tactic => `(tactic| simp (maxSteps := 2000000) only [dite_eq_ite, value_and, value_or, ite_and, ite_or, ite_eq_false,
+  pure_and, pure_or, pure_decide, pure_beq, pure_not, bne, truthy_bool, Bool.not_and, Bool.not_or, Bool.not_not, ite_not, Bool.not_eq_true',
   decide_eq_true_eq, beq_iff_eq, bind_assoc, pure_bind, Lists.ite_bind, Lists.throw_bind, pure_ite, Bool.true_eq_false,
   Bool.false_eq_true, ↓reduceIte, ↓reduceDIte])
 
 /-- One normal form for both sides; `*` has what is known of the functions that are called. -/
-macro "blocks_simp" : tactic => `(tactic| simp (maxSteps := 2000000) only [Fn.meaning, Block.run, store, setItemM_eq, popItemM_eq, floorDivM_eq,
+macro "blocks_simp" : tactic => `(tactic| simp (maxSteps := 2000000) only [Fn.meaning, Block.run, store, takeOut, setItemM_eq, removeM_eq, popItemM_eq, floorDivM_eq,
   modM_eq, fdiv_eq, fmod_eq, not_false_eq_true, Calls.iterSizeM_eq, Calls.iterStepM_eq, Lists.pyRange_counted, Lists.pyIter_list,
-  save, load, saveT, loadT, more, Prod.mk.eta, Term.runInt, Term.runRef, Term.runBool, Term.runArgs, Term.runInts, argRows,
+  save, load, saveT, loadT, more, Prod.mk.eta, Term.runInt, Term.runRef, Term.runBool, Term.runLinks, Term.runArgs, Term.runInts, flag_same, argRows,
   Lists.argInts, Lists.argRefs, Op.eval, Rel.test, Env.set_apply, Lists.REnv.set, Nat.reduceEqDiff, OfNat.ofNat_ne_zero,
   OfNat.zero_ne_ofNat, OfNat.ofNat_ne_one, OfNat.one_ne_ofNat, zero_ne_one, one_ne_zero, Int.reduceEq, Int.reduceNeg,
   ↓reduceIte, ↓reduceDIte, List.getElem?_cons_zero, List.getElem?_cons_succ, readRefM_eq, modifyRefM_eq, listRefAtM_eq,
   Lists.allocM_eq,  Lists.getItemM_eq, Lists.throw_bind, pyLen_list, pyAppend_eq, Strict.pyAdd_int, Strict.pySub_int, Strict.pyMul_int,
-  bind_assoc, pure_bind, bind_pure, bind_pure_unit, Lists.ite_bind, pure_ite, dite_eq_ite, ite_and, ite_or, ite_eq_false,
+  bind_assoc, pure_bind, bind_pure, bind_pure_unit, Lists.ite_bind, pure_ite, dite_eq_ite, value_and, value_or, ite_and, ite_or, ite_eq_false,
   pure_and, pure_or, pure_decide, pure_beq, pure_not, bne, truthy_bool, decide_true, decide_false, Bool.not_and, Bool.not_or,
   Bool.not_not, ite_not, Calls.toString_text, decide_eq_true_eq, beq_iff_eq, ne_eq, Bool.not_eq_true', Bool.true_eq_false,
   Bool.false_eq_true, Bool.not_true, Bool.not_false, Bool.not_eq_eq_eq_not, *])
