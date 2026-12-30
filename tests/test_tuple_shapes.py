@@ -30,7 +30,8 @@ LISTS = """def f(a: int, b: int) -> int:
     for i, p in enumerate([v]):
         print(i, p, f"{p} {i}")
     print(sorted([(b, a), v]), [v, (b, a)])
-    return len(rows)
+    p, *q, r = [a, b, a, b]
+    return len(rows) + p + len(q) + r
 
 if __name__ == "__main__":
     print(f(1, 2))

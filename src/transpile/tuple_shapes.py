@@ -157,6 +157,14 @@ def merged(module):
             for v in node:
                 bind(v, env)
 
+    targets = set()
+
+    def tuples(t):
+        if isinstance(t, dict) and t.get("node_type") in ("Tuple", "List"):
+            yield t
+            for x in t["elts"]:
+                yield from tuples(x)
+
     def look(node, env):
         if isinstance(node, list):
             return next((x for v in node if (x := look(v, env)) is not None), None)
@@ -184,7 +192,8 @@ def merged(module):
         if kind == "Subscript" and _is_merged(t := _type(node["value"], env)) and _parts(t)[0] == "tuple" \
                 and (node["slice"].get("node_type") == "UnaryOp" or isinstance(at := node["slice"].get("value"), int) and at < 0):
             return node.get("_line") or 0
-        if kind == "Tuple" and any(x.get("node_type") == "Starred" for x in node["elts"]) and (node.get("ctx") or {}) != {"node_type": "Store"}:
+        targets.update(id(n) for t in [node.get("target"), *(node.get("targets") or [])] for n in tuples(t))
+        if kind == "Tuple" and id(node) not in targets and any(x.get("node_type") == "Starred" for x in node["elts"]):
             return node.get("_line") or 0
         if kind == "Call" and node.get("func", {}).get("id") in _SHOWN:
             shown = [a for a in node.get("args", []) if isinstance(a, dict)]
