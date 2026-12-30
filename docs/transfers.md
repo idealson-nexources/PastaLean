@@ -1,0 +1,14 @@
+# Programs chosen before the rule
+
+`tests/transfers/` holds programs written and pushed before the rule that is to read them, two for each rule, with their calls
+(`cases.json`). A rule that takes only the programs it was made for shows little; these say whether it goes further.
+
+- A program is not changed once it is pushed. If a rule cannot read it, the table says so and why.
+- `python3 tests/transfers/check.py`, with CPython 3.12, prints how each call ends and what the lists hold after it.
+
+| Rule | Programs | State |
+|---|---|---|
+| `xs[k] = e`, `xs[k] += e`, branches that return, `bool` results | `parcel`, `dial` | to do |
+| `xs.pop()`, `xs.pop(k)` | `undo`, `counter_queue` | to do |
+| `//`, `%` | `coins`, `shift_plan` | to do |
+| `for` with integers that change and writes: `range`, a list | `water_meter`, `smooth` | to do |

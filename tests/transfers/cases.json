@@ -1,0 +1,12 @@
+{"schema": 1,
+ "comment": "Programs written before the rule that is to read them (docs/transfers.md). The calls are prescribed too.",
+ "cases": [
+  {"file": "parcel.py", "for": "item writes and branches", "calls": ["v = [3, 0]; p = [4, 5]; dispatch(v, p, 10)", "v = [9, 2]; p = [4]; dispatch(v, p, 10)", "v = [1, 1]; dispatch(v, v, 100)", "v = [0]; p = [1]; dispatch(v, p, 5)", "v = [0, 0]; p = []; dispatch(v, p, 5)"]},
+  {"file": "dial.py", "for": "item writes and branches", "calls": ["d = [50]; h = []; adjust(d, h, 7)", "d = [99]; h = [99]; adjust(d, h, 7)", "d = [0]; adjust(d, d, -4)", "d = []; h = [1]; adjust(d, h, 1)"]},
+  {"file": "undo.py", "for": "pop", "calls": ["p = [10]; m = [1, 4]; r = []; undo(p, m, r)", "p = [10]; m = [4]; r = []; undo(p, m, r)", "p = [10, 6]; undo(p, p, p)", "p = []; m = [1, 2]; r = []; undo(p, m, r)"]},
+  {"file": "counter_queue.py", "for": "pop", "calls": ["w = [3, 5, 7]; s = []; two_desks(w, s)", "w = [8, 2]; two_desks(w, w)", "w = [8]; s = []; two_desks(w, s)", "w = []; s = [1]; two_desks(w, s)"]},
+  {"file": "coins.py", "for": "// and %", "calls": ["p = [0, 0]; change(p, 87, 20, 5)", "p = [0, 0]; change(p, -7, 5, 2)", "p = [0]; change(p, 9, 4, 2)", "p = [3, 3]; change(p, 9, 0, 2)", "p = [3, 3]; change(p, 9, -4, 0)"]},
+  {"file": "shift_plan.py", "for": "// and %", "calls": ["p = [1, 2, 3]; swap_shift(p, 2)", "p = [1, 2, 3]; swap_shift(p, -1)", "p = [5]; swap_shift(p, 0)", "p = []; swap_shift(p, 0)"]},
+  {"file": "water_meter.py", "for": "for over range, with state and writes", "calls": ["r = [1, 4, 9]; b = [0, 0]; bill(r, b, 3)", "r = [1, 4, 2]; b = [7, 7]; bill(r, b, 3)", "r = [1]; b = []; bill(r, b, 3)", "r = [1, 4]; b = [0, 0]; bill(r, b, 3)", "r = [1, 100000000000000000000]; b = [0]; bill(r, b, -3)", "r = [1, 5, 9]; bill(r, r, 1)"]},
+  {"file": "smooth.py", "for": "for over a list, with state and writes", "calls": ["l = [1, 5, 2]; raise_low(l, 3)", "l = []; raise_low(l, 3)", "l = [4, 4]; raise_low(l, 3)"]}
+ ]}
