@@ -4,6 +4,7 @@ of the arguments of their inner calls (`docs/facts.md`).
 Needs a backend. `CPYTHON` is the interpreter that the emitted programs are compared with."""
 import ast
 import copy
+import json
 import os
 import random
 import re
@@ -108,6 +109,9 @@ KEPT_OUT = [
     ("def g(n: int) -> int:\n    return n\n\ndef f(g: int) -> int:\n    return g(g)\n", "", ""),
     ("def g(n: int) -> int:\n    return n\n\ndef f(n: int) -> int:\n    g = n\n    return g(n)\n", "unsupported-effects-or-types", "target"),
     ("def g(n: int) -> int:\n    global f\n    return n\n\ndef f(n: int) -> int:\n    return g(n)\n", "unsupported-effects-or-types", "Global"),
+    # A function that takes the place of the built-in names, for those that are defined after it.
+    ("def __builtins__(a: list[int]) -> int:\n    return 1\n\ndef f(a: list[int]) -> int:\n    return len(a)\n", "unsupported-effects-or-types", "name-capture"),
+    ("__builtins__ = {}\n\ndef f(a: list[int]) -> int:\n    return len(a)\n", "single-function-required", ""),
     ("def g(len: int) -> int:\n    return len\n\ndef f(n: int) -> int:\n    return g(n)\n", "unsupported-effects-or-types", "name-capture"),
     # The type of an argument: what the annotation of the callee wishes is not what is given.
     (NOTE + "def f(n: int) -> None:\n    note(n)\n", "argument-type-unjustified", "f@5:4/0: live-int-list"),
@@ -552,6 +556,11 @@ def main():
         assert s.strict_candidate(source, entry="g")[0]["certificate"]["entry"] == "g"
         assert s.strict_candidate(source, "value", entry="g")[0]["reason"] == "observable-state-requires-heap"
         assert s.strict_candidate(source, entry="h")[1] is None
+        # The backend refuses that name too.
+        source = "def g(a: list[int]) -> int:\n    return 1\n\ndef f(a: list[int]) -> int:\n    return len(a)\n"
+        info, result = s.strict_candidate(source.encode(), entry="f")
+        cert = json.loads(json.dumps(info["certificate"]).replace('"g"', '"__builtins__"'))
+        refused(s, s.to_json_ir(source.replace("def g(", "def __builtins__(")), cert, result.lean_code, "function", "name-capture: __builtins__")
         # The proposer is not trusted: recursion, in the IR, with a certificate that hides it.
         source = "def g(n: int) -> int:\n    return f(n)\n\ndef f(n: int) -> int:\n    return g(n)\n"
         refused(s, s.to_json_ir(source), dict(rule="calls", mode="heap", entry="f", functions=[["g", "return f1(v0, ); ", []],

@@ -18,7 +18,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-FIXED = {"len", "int", "list", "range", "ValueError"}  # their meaning is part of the fragment
+FIXED = {"len", "int", "list", "range", "ValueError", "__builtins__"}  # their meaning is part of the fragment
 TYPES = {"int": "int", "list[int]": "ints", "list[list[int]]": "rows"}
 #: The shapes of the first witnesses, now only names: they decide nothing.
 SHAPES = {
