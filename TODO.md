@@ -83,14 +83,18 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   raises on. A pure runtime check is erased as dead code (`let _ := check x`), so it must travel as a
   value (`PyExcept`); refute does this only for the helpers its preconditions call (`_asserts_raise`).
 
-- **Two `tests/test_refute.py` cases fail (17 passed, 2 failed).** Neither is caused by the
-  translator: `assert_precondition.py:headline` dies on `ModuleNotFoundError: icontract` — an optional
-  dep the suite does not skip the way it skips CrossHair for `sparse_precondition.py`, so either
-  install it or guard it. `str_keyed_dict.py:bump` reports `no counterexample: 0 Lean tests`, i.e. the
-  obligation never ran; `PyArb (Std.HashMap κ ν)` does exist, so the cause is still open — suspect the
-  threaded return (`bump` mutates `d` AND returns it, so it hands back `(d, d)` and `obligations.py`
-  renames `__return__` → `pl_result` with no idea the value moved to `.1`). That is the same defect
-  `buildMonadicSpec` had on the `Ensures` path, now fixed there and not on this one.
+- **Five `tests/test_refute.py` cases fail with `PASTALEAN_BACKEND=interpreted`** (the same five before the rule
+  `blocks`; the native backend was not tried):
+  - `assert_precondition.py:headline`: Lean finds the counterexample, and the replay in Python dies because the optional
+    `icontract` is not installed. Install it, or skip the case as CrossHair's is.
+  - `str_keyed_dict.py:bump`: never tested, `no Decidable instance for runPure (pl_chk_bump …)`. Suspect the threaded
+    return (`bump` hands back `(d, d)` and `obligations.py` renames `__return__` with no idea that the value moved to `.1`).
+  - `version_compare.py:compare_versions`: never tested, the kernel refuses the statement: the precondition is a function
+    of `PyAny`, and is given a `String`.
+  - `regex_near_miss.py`, `exponent_sign.py`: they depend on the speed of the machine. The search stops at about 2 s: run
+    alone, with 60000 tests allowed, both are `REFUTED`; in the whole run they are missed, once after some 500 tests.
+- **`test_libraries.py`: `datetime_basics.py` and `datetime_zones.py` fail** on the text of error messages. The runtime has
+  other words than CPython 3.12 (`day 29 must be in range 1..28 …` for `day is out of range for month`).
 
 ## Libraries
 
