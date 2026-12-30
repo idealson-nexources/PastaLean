@@ -147,6 +147,71 @@
     "w = {'a': 9}; caption(w, 'b', 'x', 0)",
     "w = {'a': True}; caption(w, 'a', '', -4)"
    ]
+  },
+  {
+   "file": "staircase.py",
+   "for": "blocks: a truth value that a loop changes",
+   "calls": [
+    "s = [1, 3, 4]; climbs(s, 2)",
+    "s = [1, 5, 6]; climbs(s, 2)",
+    "s = []; climbs(s, 2)",
+    "s = [1180591620717411303424, 1180591620717411303425]; climbs(s, 1180591620717411303424)",
+    "s = [3, 2, 1]; climbs(s, 5)"
+   ]
+  },
+  {
+   "file": "toggles.py",
+   "for": "blocks: a truth value that a loop changes",
+   "calls": [
+    "p = [0, 3, 0, 9]; l = []; play(p, l)",
+    "p = [0, 9]; l = [7]; play(p, l)",
+    "p = []; l = []; play(p, l)",
+    "p = [0, 1, 1]; play(p, p)",
+    "p = [4, 4]; l = [1]; play(p, l)"
+   ]
+  },
+  {
+   "file": "guest_list.py",
+   "for": "blocks: remove",
+   "calls": [
+    "g = [1, -2, -3, 4]; cross_out(g, [4])",
+    "g = [5, 5, 6]; cross_out(g, [5])",
+    "g = []; cross_out(g, [])",
+    "g = [3]; cross_out(g, [])",
+    "g = [1, 2, 1, 1]; cross_out(g, g)"
+   ]
+  },
+  {
+   "file": "swap_shift.py",
+   "for": "blocks: remove",
+   "calls": [
+    "e = [1, 2, 3]; l = [9]; hand_over(e, l, 2)",
+    "e = [1, 2]; l = []; hand_over(e, l, 7)",
+    "e = [4]; l = [4]; hand_over(e, l, 4)",
+    "e = [4, 5]; hand_over(e, e, 5)"
+   ]
+  },
+  {
+   "file": "thermostat.py",
+   "for": "blocks: a comparison of three parts or more",
+   "calls": [
+    "r = [5, 6, 7]; k = [6, 8]; calm(r, k, 4)",
+    "r = [1, 9, 7]; k = [6, 8]; calm(r, k, 4)",
+    "r = [5]; k = [6]; calm(r, k, 4)",
+    "r = [9, 9, 9]; k = []; calm(r, k, 0)",
+    "r = [9, 5, 9]; calm(r, r, 0)"
+   ]
+  },
+  {
+   "file": "podium.py",
+   "for": "blocks: a comparison of three parts or more",
+   "calls": [
+    "s = [1, 2, 3]; ordered(s)",
+    "s = [1, 3, 2]; ordered(s)",
+    "s = [-1, 2, 3]; ordered(s)",
+    "s = [4]; ordered(s)",
+    "s = [5, 4]; ordered(s)"
+   ]
   }
  ]
 }

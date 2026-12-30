@@ -14,4 +14,7 @@
 | `for` with integers that change and writes: `range`, a list | `water_meter`, `smooth` | all taken by `blocks`, unchanged |
 | a file where several functions are called from outside | `locker`, `ferry` | all taken by `blocks`, unchanged |
 | split: a call of a function that appends, between parts left to the interpreter | `parking`, `kitchen` | both are split and proved; run in an interpreter, the 8 calls end as in CPython, and the region runs in each of the 5 that come to it: in the 3 others Python raises before |
-| split: an integer expression between parts left to the interpreter, classes among them | `ticket`, `caption` | chosen; the rule is not written yet |
+| split: an integer expression between parts left to the interpreter, classes among them | `ticket`, `caption` | both are split and proved, unchanged; run in an interpreter, the 8 calls end as in CPython: the region runs in 5, is left to the interpreter in 2 (a `float`, a `bool`), and in 1 Python raises before |
+| a truth value that a loop changes | `staircase`, `toggles` | chosen; the rule is not written yet |
+| `xs.remove(e)` | `guest_list`, `swap_shift` | chosen; the rule is not written yet |
+| a comparison of three parts or more, whose middle may write | `thermostat`, `podium` | chosen; the rule is not written yet |
