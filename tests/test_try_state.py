@@ -124,20 +124,35 @@ ATTACKS = [
     ("", "xs = [1]\ndef g(ys: list[int], v: int) -> None:\n    ys.append(v)\ntry:\n    g(xs, n)\n    low(n)\nexcept ValueError:\n    pass\nreturn len(xs)"),
     ("", "x = 1\ndef g() -> None:\n    nonlocal x\n    x = 5\ntry:\n    g()\n    low(n)\nexcept ValueError:\n    pass\nreturn x"),
     ("", "xs = [1]\ndef g(v: int) -> None:\n    try:\n        xs.append(v)\n        low(v)\n    except ValueError:\n        pass\ng(n)\nreturn len(xs)"),
+    # the second reading: a function made inside that reads, `extend` that stops half-way, a name that the `try` alone binds
+    ("", "x = 1\ndef show() -> None:\n    print(x)\ntry:\n    x = 5\nfinally:\n    show()\nreturn 2"),
+    ("", "x = 1\ndef show() -> None:\n    print(x)\ntry:\n    x = 5\n    low(n)\nexcept ValueError:\n    show()\n    return 0\nreturn 2"),
+    ("", "x = 1\nshow = lambda: x\ntry:\n    x = 5\n    low(n)\nexcept ValueError:\n    return show()\nreturn 2"),
+    ("", "zs = [1, 2]\nxs = [1]\ntry:\n    xs.extend(zs[i] for i in range(3))\nexcept IndexError:\n    pass\nreturn len(xs)"),
+    ("", "try:\n    x = low(n)\nexcept ValueError:\n    pass\nreturn x"),
     (CLASS, "c = Box(1)\ntry:\n    c.bump()\n    low(n)\nexcept ValueError:\n    pass\nreturn c.v"),
     ("from heapq import heappush as hp\n\n", "xs = [3, 4]\ntry:\n    hp(xs, 1)\n    low(n)\nexcept ValueError:\n    pass\nreturn xs[0] + len(xs)"),
+]
+
+
+#: Usual programs, which must be taken.
+HARMLESS = [
+    "for s in ['1', 'x']:\n    try:\n        k = s.strip()\n        print(k, low(len(k) + n))\n    except ValueError:\n        print('bad', s)\nreturn 1",
+    "for i in range(n + 2):\n    try:\n        y = low(i)\n        z = low(y)\n        print(y + z)\n    except ValueError:\n        continue\nreturn 1",
+    "t = 1\nmsg = 'a'\ntry:\n    t = 2\n    print(msg.ljust(5), t)\n    t = low(n)\nexcept ValueError:\n    print('low')\nreturn 1",
 ]
 
 
 def attacks(session, heap):
     """Refused, by the analysis or by Lean, or right."""
     right = 0
-    for before, body in ATTACKS:
+    for before, body in ATTACKS + [("", b) for b in HARMLESS]:
         # By value these four do not raise, with or without a `try` (TODO.md).
         if not heap and any(w in body for w in ("a, b = xs", "xs[n + 1]", "range(0, 3, n)", ".split(")):
             continue
         source = before + program([body])
         done = session.translate(source)
+        assert done.ok or body not in HARMLESS, (heap, body, done.error)
         if not done.ok:
             continue
         run = run_program(done.lean_code, timeout=100)
@@ -145,7 +160,7 @@ def attacks(session, heap):
         with contextlib.redirect_stdout(out):
             try:
                 exec(source, {"__name__": "__main__"})
-            except TypeError:
+            except UnboundLocalError:
                 raise AssertionError(source) from None
         # What Lean does not compile prints its fault, and nothing of the program.
         assert run.stdout == out.getvalue() or ": error" in run.stdout, (heap, before, body, out.getvalue(), run)

@@ -11,7 +11,7 @@ _SAFE_CALLS = {"print", "len", "str", "repr", "range", "list", "tuple", "set", "
                "isinstance", "id", "reversed", "sum", "all", "any"}
 _SAFE_METHODS = {"append", "extend", "add", "discard", "update", "clear", "copy", "get", "items", "keys", "values", "setdefault", "reverse",
                  "sort", "lower", "upper", "strip", "lstrip", "rstrip", "split", "replace", "startswith", "endswith", "appendleft",
-                 "title", "capitalize", "isdigit", "isalpha", "count", "find"}
+                 "title", "capitalize", "isdigit", "isalpha", "count", "find", "ljust", "rjust", "zfill"}
 #: What leaves its object as it is; any other method may change it.
 _PURE_METHODS = {"copy", "get", "items", "keys", "values", "lower", "upper", "strip", "lstrip", "rstrip", "split", "rsplit", "replace",
                  "startswith", "endswith", "title", "capitalize", "swapcase", "isdigit", "isalpha", "isalnum", "isspace", "isupper", "islower",
@@ -44,7 +44,6 @@ class Own:
     def __init__(self, tree):
         nodes = list(ast.walk(tree))
         self.names = {n.name for n in nodes if isinstance(n, _SCOPES) and not isinstance(n, ast.Lambda)}
-        self.operators = any(n.startswith("__") and n not in ("__init__", "__post_init__") for n in self.names)
         self.aliases, self.modules = {}, set()
         for n in nodes:
             if isinstance(n, ast.ImportFrom):
@@ -53,9 +52,14 @@ class Own:
                 self.modules |= {(a.asname or a.name).split(".")[0] for a in n.names}
         self.bound = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)} \
             | {n.arg for n in nodes if isinstance(n, ast.arg)} | self.names | set(self.aliases)
+        self.operators = False
+        self.operators = any(self.may_raise(s) for n in nodes if isinstance(n, ast.FunctionDef) and n.name.startswith("__")
+                             and n.name not in ("__init__", "__post_init__") for s in n.body)
 
     def safe_call(self, n):
         match n:
+            case ast.Call(ast.Name("min" | "max" as name), [_, _, *_], []) if name not in self.bound:
+                return True
             case ast.Call(ast.Name(name), args, words) if name in _SAFE_CALLS and name not in self.bound:
                 if name == "range" and len(args) == 3 and not (_nonzero(args[2]) or isinstance(args[2], ast.UnaryOp) and _nonzero(args[2].operand)):
                     return False
@@ -149,6 +153,10 @@ class _Scope:
     def effects(self, n):
         """What a node changes besides the names that it binds."""
         found = set() if self.heap else self.contents(n)
+        match n:
+            case ast.Call(ast.Attribute(owner, _), [ast.GeneratorExp() as items]) if self.own.may_raise(items):
+                # Python keeps what was added before the exception; with a heap too, the emitted code adds all or nothing.
+                found = found | {_root(owner)}
         if self.closed and isinstance(n, ast.Call) and not self.own.safe_call(n):
             found |= self.closed
         return found - {None, "_"}
@@ -246,7 +254,7 @@ class _Scope:
         last = {id(n) for n in ast.walk(target)} if target and flat else {id(target)}
         call = _outer(node)
         if call and isinstance(call.func, ast.Attribute) and call.func.attr in _MUTATING_METHODS and call.func.attr not in self.own.names \
-                and (target is None or flat):
+                and (target is None or flat) and not any(isinstance(a, ast.GeneratorExp) for a in call.args):
             # `xs.append(e)`, `x = xs.pop()`: it fails or it is done
             found = self.effects(call) & self.closed
             last.add(id(call))
@@ -271,11 +279,26 @@ def _jumps(body):
     return any(isinstance(n, _JUMPS) for s in body for n in _walk(s))
 
 
+def _first_reads(s):
+    """What a statement may read as it was before it."""
+    match s:
+        case ast.Try(body, handlers, other, final):
+            read, bound = _reads_first(body)
+            return read.union(*(_reads_first(h.body)[0] - {h.name} for h in handlers), _reads_first(other)[0] - bound, _reads_first(final)[0])
+        case ast.If(test, body, other):
+            return _reads(test) | _reads_first(body)[0] | _reads_first(other)[0]
+        case ast.For(target, head, body, other):
+            return _reads(head) | _reads(target) | _reads_first(body)[0] - _names([target]) | _reads_first(other)[0]
+        case ast.While(test, body, other):
+            return _reads(test) | _reads_first(body)[0] | _reads_first(other)[0]
+    return _reads(s)
+
+
 def _reads_first(body):
     """(names that this block may read as they were before it, names that it surely binds before anything leaves it)"""
     read, bound, sure = set(), set(), True
     for s in body:
-        read |= _reads(s) - bound
+        read |= _first_reads(s) - bound
         sure = sure and not _jumps([s])
         match s:
             case ast.Assign(targets) if sure and all(isinstance(t, ast.Name) for t in targets):
@@ -349,6 +372,15 @@ def lost_changes(tree, heap):
         local = params | ({n.id for s in owner.body for n in _walk(s) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)} - declared)
         back = set() if heap or module else {a for i, a in enumerate(_params(owner)) if i in writers.get(owner.name, ())}
 
+        hidden = set().union(*map(_reads, inner))
+        stores = [n for s in owner.body for n in _walk(s) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+
+        def first(body):
+            """What a block may read as it was before it, also by a function made inside that it may call."""
+            read, bound = _reads_first(body)
+            called = any(isinstance(n, ast.Call) and not own.safe_call(n) for s in body for n in _walk(s))
+            return read | (hidden if called else set()), bound
+
         def visit(body, after, jump=frozenset()):
             """`after`: the names that may be read once the block is done; `jump`: those after a `break` or a `continue`."""
             for i, s in enumerate(body):
@@ -361,7 +393,9 @@ def lost_changes(tree, heap):
                 read, bound = _reads_first(body[i + 1:])
                 rest = read | after - bound
                 if isinstance(s, (ast.For, ast.While, ast.AsyncFor)):
-                    inside = _reads(s) if isinstance(s, ast.While) else set().union(*map(_reads, [*s.body, *s.orelse]))
+                    # The next turn, then `else`.
+                    inside = _reads_first(s.body)[0] | set().union(*map(_reads, s.orelse))
+                    inside = inside | _reads(s.test) if isinstance(s, ast.While) else inside - _names([s.target]) | _reads_first(s.orelse)[0]
                     visit(s.body, rest | inside, rest | inside)
                     visit(s.orelse, rest, jump)
                     continue
@@ -384,18 +418,23 @@ def lost_changes(tree, heap):
                 if nested:
                     seen |= lost - local
             for h in s.handlers:
-                read, bound = _reads_first(h.body)
+                read, bound = first(h.body)
                 seen |= read - {h.name}
                 if _jumps(h.body):
                     seen |= jump
                 if not leaves(h.body, (ast.Return, ast.Raise)):
                     seen |= rest - bound
+                    # Bound nowhere else: Python has no such name after the handler.
+                    inside = {id(n) for b in s.body for n in ast.walk(b)}
+                    elsewhere = params | declared | {n.id for n in stores if id(n) not in inside}
+                    if not module and any(own.may_raise(b) for b in s.body):
+                        lost |= {n.id for n in stores if id(n) in inside} - elsewhere - {"_"}
             # `finally` reads the locals of before the `try`, however it was left.
             every, _ = scope.run([s_ for block in (s.body, *(h.body for h in s.handlers), s.orelse) for s_ in block], set())
-            if names := sorted(lost & seen | every & _reads_first(s.finalbody)[0]):
+            if names := sorted(lost & seen | every & first(s.finalbody)[0]):
                 found.append((s.lineno, names))
 
-        visit(owner.body, set().union(*map(_reads, inner)))
+        visit(owner.body, hidden)
 
     scope_of(tree)
     return found
