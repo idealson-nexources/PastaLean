@@ -109,7 +109,7 @@ ADMITTED = [
     ("def over(n: int, m: int):\n    return n > m\n\ndef cap(xs: list[int], n: int, m: int):\n    if over(n, m):\n        xs[0] = m\n        return m\n"
      "    return n\n\ndef caps(xs: list[int], n: int) -> int:\n    return cap(xs, n, 3) + cap(xs, 9, n)\n",
      [("a=[7]", "a, 2"), ("a=[7]", "a, 5"), ("a=[7]", "a, 10"), ("a=[]", "a, 9")],
-     [("n > m", "n ≥ m"), ("return n\n", "return m\n")]),
+     [("n > m", "n ≥ m"), ("return n)", "return m)")]),
     # A truth value that nobody reads, in a branch of a loop that ends the function.
     ("def unread(xs: list[int], k: int) -> int:\n    for i in range(3):\n        if k == 0:\n            xs.append(1)\n        else:\n"
      "            b = k != 2\n            k *= 2\n        if k != 1:\n            xs.append(2)\n    return k\n",
