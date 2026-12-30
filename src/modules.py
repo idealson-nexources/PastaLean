@@ -125,25 +125,30 @@ def segment(text, fn, new):
 def effects(functions, name):
     """What the text of a function does to the lists that it is given, by the number of the argument."""
     fn = functions[name]
-    params = {a.arg: i for i, a in enumerate(fn.args.args)}
-    # `ys = xs`: the same list under two names.
-    for _ in range(len(fn.body) + 1):
+    params = {a.arg: {i} for i, a in enumerate(fn.args.args)}
+    # `ys = xs`: the same list under two names; a name may have been each list that it was given.
+    again = True
+    while again:
+        again = False
         for n in ast.walk(fn):
-            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Name) and n.value.id in params:
-                params |= {t.id: params[n.value.id] for t in n.targets if isinstance(t, ast.Name) and t.id not in params}
+            if isinstance(n, (ast.Assign, ast.AnnAssign)) and isinstance(n.value, ast.Name) and n.value.id in params:
+                for t in n.targets if isinstance(n, ast.Assign) else [n.target]:
+                    if isinstance(t, ast.Name) and not params[n.value.id] <= params.get(t.id, set()):
+                        params[t.id] = params.get(t.id, set()) | params[n.value.id]
+                        again = True
     done = {"writes": set(), "appends": set(), "cuts": set()}
     for n in ast.walk(fn):
         if isinstance(n, ast.Subscript) and not isinstance(n.ctx, ast.Load) and isinstance(n.value, ast.Name) and n.value.id in params:
-            done["writes"].add(params[n.value.id])
+            done["writes"] |= params[n.value.id]
         elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name):
             if n.func.value.id in params and n.func.attr in EFFECTS:
-                done[EFFECTS[n.func.attr]].add(params[n.func.value.id])
+                done[EFFECTS[n.func.attr]] |= params[n.func.value.id]
         elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in functions and n.func.id != name:
             inner = effects({k: v for k, v in functions.items() if k != name}, n.func.id)
             for i, a in enumerate(n.args):
                 if isinstance(a, ast.Name) and a.id in params:
                     for k in done:
-                        done[k] |= {params[a.id]} if i in inner[k] else set()
+                        done[k] |= params[a.id] if i in inner[k] else set()
     return done
 
 

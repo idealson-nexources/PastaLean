@@ -151,9 +151,10 @@ def answers(s):
         info, result = s.strict_candidate(source, modules={"store": other}, module="gate")
         assert result is None and info["reason"] in ("invalid-source", "name-bound-twice"), (source, other, info)
     twice = STORE.replace(b"    xs.append(v)", b"    ys = xs\n    ys.append(v)")
-    info, result = s.strict_candidate(GATE, modules={"store": twice}, module="gate", summaries=listed(
-        summary(GATE, twice, "store", "push", ["live-int-list", "exact-int"], "exact-int")))
-    assert result is None and info["reason"] == "summary-disagrees", info
+    for twice in (twice, twice.replace(b"ys = xs", b"ys: list[int] = xs")):
+        info, result = s.strict_candidate(GATE, modules={"store": twice}, module="gate", summaries=listed(
+            summary(GATE, twice, "store", "push", ["live-int-list", "exact-int"], "exact-int")))
+        assert result is None and info["reason"] == "summary-disagrees", info
     for said, reason, part in REFUSED:
         info, result = s.strict_candidate(GATE, modules={"store": STORE}, summaries=said, module="gate")
         assert result is None and info["reason"] == reason and part in str(info.get("detail")), (said, info)
