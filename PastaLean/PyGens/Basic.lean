@@ -654,6 +654,10 @@ def compareApplyTerm (op : String) (leftJson : Json) (leftCode rightCode : TSynt
     if let some (operand, b) := side? then
       let t ← `($(mkIdent ``PastaLean.pyIsBool) $operand $(mkIdent (if b then ``true else ``false)))
       return ← if op == "is" then pure t else `(! $t)
+  -- Under `--heap` a `Ref` has no `==`: `is` has its own function.
+  if (op == "is" || op == "isnot") && (← getHeapMode) then
+    let t ← `($(mkIdent ``PastaLean.pyIs) $leftCode $rightCode)
+    return ← if op == "is" then pure t else `(! $t)
   -- *Condition position* (`prop`): comparison yields `Prop` (e.g., `a < b`, `a = b` in exact mode).
   -- *Value position* (`!prop`): comparison yields `Bool` (e.g., `decide (a < b)`, `a == b`).
   let prop ← getPropCondition

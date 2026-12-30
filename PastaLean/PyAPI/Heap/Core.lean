@@ -20,7 +20,23 @@ namespace PastaLean
 generated `Val` universe so struct constructors can carry `Ref` fields natively. -/
 structure Ref (α : Type) where
   addr : Nat
-  deriving Repr, DecidableEq, Inhabited, BEq, Hashable
+  deriving Inhabited
+
+/-- Python's `is`. There is no `==`, no hash and no text of a `Ref` for the programs: Python's are those of the content, and the
+address in their place would be a wrong answer that nothing announces. A class without `__eq__` compares by identity:
+its prelude has the instances. -/
+def Ref.same {α : Type} (a b : Ref α) : Bool := a.addr == b.addr
+
+/-- `x is y`: by address for what lives in a cell, else as `==`. -/
+class PyIs (α : Type) where
+  same : α → α → Bool
+instance (priority := low) {α : Type} [BEq α] : PyIs α := ⟨(· == ·)⟩
+instance {α : Type} : PyIs (Ref α) := ⟨Ref.same⟩
+instance {α : Type} [PyIs α] : PyIs (Option α) := ⟨fun
+  | some a, some b => PyIs.same a b
+  | none, none => true
+  | _, _ => false⟩
+def pyIs {α : Type} [PyIs α] (a b : α) : Bool := PyIs.same a b
 
 /-! ## Stores and the heap -/
 

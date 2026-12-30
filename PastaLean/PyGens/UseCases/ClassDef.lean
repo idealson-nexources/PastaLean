@@ -718,9 +718,10 @@ def classStructCommand (json : Json) : PygenM (TSyntax `command) := do
   let mkDeriv (n : Name) : TSyntax ``Lean.Parser.Command.derivingClass :=
     ⟨mkNode ``Lean.Parser.Command.derivingClass #[mkNullNode, (mkIdent n).raw]⟩
   let derivs : Array (TSyntax ``Lean.Parser.Command.derivingClass) :=
+    -- Under `--heap` a field may be a `Ref`, which has no text and no `==`.
     #[mkDeriv ``Inhabited]
-      ++ (if hasRealField then #[] else #[mkDeriv ``Repr])
-      ++ (if hasEq || hasRealField then #[] else #[mkDeriv ``BEq])
+      ++ (if hasRealField || (← getHeapMode) then #[] else #[mkDeriv ``Repr])
+      ++ (if hasEq || hasRealField || (← getHeapMode) then #[] else #[mkDeriv ``BEq])
   let noneParams :=
     (methods.find? (·.getObjValAs? String "name" == .ok "__init__")).elim [] noneDefaultParamNames
   let fieldBinders ← fields.mapM (classStructFieldSyntax name noneParams)

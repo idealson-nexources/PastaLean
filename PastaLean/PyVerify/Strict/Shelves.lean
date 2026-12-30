@@ -147,7 +147,7 @@ def Test.run (s : Slots) : Test → HeapM V Bool
   | .same p q => do
     let a ← p.run s
     let b ← q.run s
-    return a == b
+    return a.same b
   | .has k d => do
     let k ← k.run s
     let r ← shelfRef s d
@@ -267,10 +267,7 @@ def Prog.dicts (fn : Prog) : List Nat := fn.body.rekeyed.eraseDups
 
 /-! ## Effects: only the declared cells of the caller change -/
 
-theorem same_iff (a b : Ref (List Int)) : (a == b) = true ↔ a.addr = b.addr := by
-  obtain ⟨a⟩ := a; obtain ⟨b⟩ := b
-  change (a == b) = true ↔ _
-  simp
+theorem same_iff (a b : Ref (List Int)) : a.same b = true ↔ a.addr = b.addr := beq_iff_eq
 
 theorem get?_erase {d : Shelf} {k a : String} {r : Ref (List Int)} (h : (d.erase k).get? a = some r) :
     d.get? a = some r := by
@@ -628,6 +625,7 @@ theorem pyContains_shelf (c : Shelf) (k : String) : pyContains c k = c.has k := 
 /-- `decide_eq_true_eq` for any instance: the one of `Rel.holds` is not the one that is found for `<`. -/
 theorem decide_iff {p : Prop} {i : Decidable p} : (@decide p i = true) = p := by simp
 
+theorem is_same (a b : Ref (List Int)) : pyIs a b = a.same b := rfl
 theorem beq_int (a b : Int) : (a == b) = decide (a = b) := rfl
 
 /-- One normal form for the emitted `do` and for `Prog.run`. -/
@@ -636,7 +634,7 @@ macro "shelf_simp" : tactic => `(tactic| simp only [Prog.run, Prog.last, Block.r
   OfNat.ofNat_ne_one, OfNat.one_ne_ofNat, zero_ne_one, one_ne_zero, ↓reduceIte, List.getElem?_cons_zero,
   List.getElem?_cons_succ, id, readRefM_eq, modifyRefM_eq, Lists.allocM_eq, Lists.getItemM_eq, getItemM_shelf,
   setItemM_shelf, delItemM_shelf, pyLen_shelf, pyContains_shelf, Lists.throw_bind, pyLen_list, pyAppend_eq, dite_eq_ite,
-  beq_iff_eq, bne, ne_eq, beq_int, decide_iff, decide_not, Bool.not_eq_eq_eq_not, Bool.not_true, Bool.not_false,
+  beq_iff_eq, bne, ne_eq, beq_int, is_same, decide_iff, decide_not, Bool.not_eq_eq_eq_not, Bool.not_true, Bool.not_false,
   Bool.not_not, decide_eq_false_iff_not, Strict.pyAdd_int, Strict.pySub_int, Strict.pyMul_int, bind_assoc, pure_bind,
   bind_pure, bind_pure_unit, Lists.ite_bind, *])
 

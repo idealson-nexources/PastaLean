@@ -75,6 +75,15 @@ def resolveFullFields (classes : Array Json) (rawName effName : String) :
     own := own.push (fname, ty)
   return baseField ++ own
 
+/-- Has the class, or one that it extends, an `__eq__`? A base that is not in the file counts as one. -/
+partial def classHasEq (classes : Array Json) (rawName : String) : Bool :=
+  match classes.find? (fun c => c.getObjValAs? String "name" == .ok rawName) with
+  | none => true
+  | some c =>
+    let list (k : String) := (c.getObjValAs? (Array Json) k).toOption.getD #[]
+    (list "methods").any (·.getObjValAs? String "name" == .ok "__eq__")
+      || (list "bases").any fun b => classHasEq classes ((b.getObjValAs? String "id").toOption.getD "")
+
 /-- A class's `Val` constructor name: its name with the first character lowercased — matching the
 constructor `derive_storable%` targets. -/
 def valCtorName (className : String) : String :=
@@ -198,7 +207,7 @@ def heapPreludeSyntax : (kind : SyntaxNodeKind) → Json → PygenM (TSyntax kin
           classCtorCount := classCtorCount + 1
       for (cell, ctor) in trivialCells do
         valSrc := valSrc ++ s!"  | {ctor} (c : {cell})\n"
-      valSrc := valSrc ++ "  deriving Repr, Inhabited"
+      valSrc := valSrc ++ "  deriving Inhabited"
       cmds := cmds.push (← parseHeapCommand valSrc)
 
       -- 3. `derive_storable%` per class×mode, and a trivial `Storable` per container cell type (the
@@ -210,6 +219,10 @@ def heapPreludeSyntax : (kind : SyntaxNodeKind) → Json → PygenM (TSyntax kin
           runSuffixRef.set sfx
           let name ← withRunSuffix rawName
           cmds := cmds.push (← parseHeapCommand s!"derive_storable% {name}")
+          -- Without `__eq__`, an object is equal to itself only.
+          unless classHasEq classes rawName do
+            cmds := cmds.push (← parseHeapCommand s!"instance : BEq (PastaLean.Ref {name}) := ⟨PastaLean.Ref.same⟩")
+            cmds := cmds.push (← parseHeapCommand s!"instance : Hashable (PastaLean.Ref {name}) := ⟨fun r => hash r.addr⟩")
       -- Omit the catch-all `| _ => none` when `Val` has a single constructor (else redundant-alt).
       let totalCtors := classCtorCount + trivialCells.length
       for (cell, ctor) in trivialCells do
