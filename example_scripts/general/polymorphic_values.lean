@@ -58,7 +58,7 @@ def describe := fun (x : Int) ↦
   ((do
       try
         if h_1 : x < (0 : Int) then 
-          throw (PastaLean.PyException.Raise "ValueError" "")
+          throw (PastaLean.PyException.Raise "ValueError" "" (some "()"))
         return (x : PastaLean.PyAny)
       catch caught =>
         if PastaLean.pyExcIsA caught "ValueError" then 
@@ -73,7 +73,7 @@ def describe'rn := fun (x : Int) ↦
   ((do
       try
         if h_1 : x < (0 : Int) then 
-          throw (PastaLean.PyException.Raise "ValueError" "")
+          throw (PastaLean.PyException.Raise "ValueError" "" (some "()"))
         return (x : PastaLean.PyAny)
       catch caught =>
         if PastaLean.pyExcIsA caught "ValueError" then 
@@ -107,7 +107,7 @@ def main : IO Unit := do
   | .ok _ =>
     pure ()
   | .error err =>
-    throw (IO.userError (toString err))
+    throw (IO.userError (PastaLean.PyException.report err))
 
 def main'rn : IO Unit := do
   let result ←
@@ -127,6 +127,6 @@ def main'rn : IO Unit := do
   | .ok _ =>
     pure ()
   | .error err =>
-    throw (IO.userError (toString err))
+    throw (IO.userError (PastaLean.PyException.report err))
 
 end PastaLean.User.Root

@@ -191,7 +191,7 @@ def main : IO Unit := do
   | .ok _ =>
     pure ()
   | .error err =>
-    throw (IO.userError (toString err))
+    throw (IO.userError (PastaLean.PyException.report err))
 
 def main'rn : IO Unit := do
   let _ ← pyPrintIO [pyPrintArg (break_then_resume'rn [(1 : Int), (2 : Int), (5 : Int), (7 : Int), (9 : Int)])]

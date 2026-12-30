@@ -158,6 +158,7 @@ def nested_try : PastaLean.ProofMode.PyProofM String := do
             else
               throw caught) :
         PastaLean.ProofMode.PyProofM _)
+    let _ := ()
   catch caught =>
     if Bool.true then 
       let e := caught
@@ -182,6 +183,7 @@ def nested_try'rn : PastaLean.PyExcept String := do
             else
               throw caught) :
         PastaLean.PyExcept _)
+    let _ := ()
   catch caught =>
     if Bool.true then 
       let e := caught

@@ -85,8 +85,26 @@ def exceptionValueTerm (excJson : Json) : PygenM (TSyntax `term) := do
       if isClass func name then newExceptionTerm name excJson else value
   | _ => value
 
-/-- A `try` at the end of a `try` would take the `catch` of the one around it. -/
-def endsWithTry (body : Array Json) : Bool := (body.back?.bind jsonNodeType?) == some "Try"
+/-- Does every path through these statements jump? -/
+partial def jumpsAlways (body : Array Json) : Bool :=
+  let part (j : Json) (k : String) := (j.getObjValAs? (Array Json) k).toOption.getD #[]
+  match body.back? with
+  | none => false
+  | some s => match jsonNodeType? s with
+    | some "Return" | some "Raise" | some "Break" | some "Continue" => true
+    | some "If" => jumpsAlways (part s "body") && jumpsAlways (part s "orelse")
+    | some "Try" => jumpsAlways (part s "finalbody") ||
+        jumpsAlways (part s "body" ++ part s "orelse") && (part s "handlers").all fun h => jumpsAlways (part h "body")
+    | _ => false
+
+/-- What follows a `try` at the end of a `try`, which would take the `catch` of the one around it. Where nothing goes on
+after it, a `throw`, which has any type. -/
+def afterLastTry (body : Array Json) : PygenM (Array (TSyntax `doElem)) := do
+  -- One that returns on every path is a term already (`tryBranchBodySyntax`).
+  let some last := body.back? | return #[]
+  if jsonNodeType? last != some "Try" || statementDefinitelyReturns last then return #[]
+  if jumpsAlways body then return #[← `(doElem| throw (PastaLean.PyException.Raise "RuntimeError" "not reached"))]
+  return #[← noopDoElemSyntax]
 
 /-- Put the exception that is handled where a `raise` alone stands. In a nested `try`, its handlers have their own; the body
 of a function may be run elsewhere. -/
@@ -259,7 +277,7 @@ partial def tryExceptTerm (json : Json) : PygenM (TSyntax `term) := do
     s!"Try node does not have a 'finalbody' field or it is not a JSON array: {json}"
   let bodyAndElse ← tryBranchBodySyntax (bodyElems ++ orelseElems)
   let noopElem ← noopDoElemSyntax
-  let innerBodyElems := if bodyAndElse.isEmpty || endsWithTry (bodyElems ++ orelseElems) then bodyAndElse.push noopElem else bodyAndElse
+  let innerBodyElems := if bodyAndElse.isEmpty then #[noopElem] else bodyAndElse
   let catchIdent := mkIdent `caught
   let catchBody ← exceptHandlersDoElemSyntax catchIdent handlersElems.toList
   -- The try-branch statements. By default we splice them straight into `try` so a `let mut` in the
@@ -369,7 +387,8 @@ def trySyntax : (kind : SyntaxNodeKind) → Json →
         let bodyAndElse ← tryBranchBodySyntax (bodyElems ++ orelseElems)
         -- Splice body statements straight into `captureIOErrors (do …)` (no nested `do (do …)`).
         let noopElem ← noopDoElemSyntax
-        let innerBodyElems := if bodyAndElse.isEmpty || endsWithTry (bodyElems ++ orelseElems) then bodyAndElse.push noopElem else bodyAndElse
+        let after ← afterLastTry (bodyElems ++ orelseElems)
+        let innerBodyElems := if bodyAndElse.isEmpty then #[noopElem] else bodyAndElse ++ after
         let catchIdent := mkIdent `caught
         let catchBody ← exceptHandlersDoElemSyntax catchIdent handlersElems.toList
         -- Splice the body straight into `try` so a `let mut` in it mutates the enclosing scope.

@@ -50,7 +50,7 @@ def main : IO Unit := do
   | .ok _ =>
     pure ()
   | .error err =>
-    throw (IO.userError (toString err))
+    throw (IO.userError (PastaLean.PyException.report err))
 
 def main'rn : IO Unit := do
   let _ ← pyPrintIO [pyPrintArg main''rn]

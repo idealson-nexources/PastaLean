@@ -41,6 +41,13 @@ CASES = [
     ("x = 1\ntry:\n    x = 5\n    low(n)\nexcept ValueError:\n    return -1\nreturn x", BOTH),
     ("x = 1\ntry:\n    x = 5\n    y = x + 1\nexcept ValueError:\n    pass\nreturn x + y", BOTH),
     ("x = 1\nfor i in range(4):\n    try:\n        v = low(i)\n        x += v\n    except ValueError:\n        continue\nreturn x", BOTH),
+    # a `try` that ends another one: each way out of the inner one, or none
+    ("k = 1\nk = k + n\ntry:\n    try:\n        return low(n) + k\n    except KeyError:\n        return 7\nexcept ValueError:\n    return -k", BOTH),
+    ("k = 1\nk = k + n\ntry:\n    try:\n        k = low(n) + k\n    except KeyError:\n        k = 7\nexcept ValueError:\n    return -1\nreturn k", BOTH),
+    ("k = 1\nk = k + n\ntry:\n    if k > 3:\n        try:\n            return low(n - 2)\n        except ValueError:\n            return 9\n    else:\n        low(n)\n"
+     "except ValueError:\n    return -k\nreturn k", BOTH),
+    ("try:\n    try:\n        return low(n)\n    except KeyError:\n        return 7\nexcept ValueError:\n    return -1", BOTH),
+    ("try:\n    try:\n        m = low(n)\n        raise ValueError(m)\n    except KeyError:\n        raise IndexError(1)\nexcept ValueError as e:\n    print(e)\nreturn n", BOTH),
     # it would be seen
     ("x = 1\ntry:\n    x = 5\n    low(n)\nexcept ValueError:\n    pass\nreturn x", NONE),
     ("x = 1\ntry:\n    x = 5\n    low(n)\nexcept ValueError:\n    return x\nreturn 0", NONE),
