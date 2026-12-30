@@ -9,6 +9,8 @@ run-time checks and its cost are computed here, and the certificate must say the
 for the emitted definition `f` itself,
 `∀ h : Host, h.Faithful p → ∀ v₀ …, f h.runtime v₀ … = h.whole [v₀, …]`, by way of
 1. for each pure function `g`: `Lists.Prog.value g [x₀, …] = .ok (g x₀ …)`, and `g_array xs … = g xs.toList …`;
+   for each one that writes: `g x₀ … = Lists.Prog.run g [x₀, …]` on a heap, and what the region gives is what that run
+   returns and appends;
 2. `∀ rt v₀ …, f rt v₀ … = Prog.split rt p codes [v₀, …]`, in any lawful monad;
 3. `split_sound`.
 -/
@@ -64,7 +66,9 @@ def readCallee (ir : Json) (name : String) : Read Callee := do
   let kinds ← fn.params.mapM fun | .int => pure Kind.int | .ints => pure Kind.ints | .rows => throw "type"
   let c : Callee := ⟨name, (if fn.body.terms.any (·.lens) then ["len"] else []) ++
     (if fn.body.loops true then ["range"] else []), kinds, fn⟩
-  unless c.pure do
+  unless c.pure || c.writer do
+    if !fn.body.pushes.isEmpty then
+      throw s!"{name} writes, and is not straight code on one list that returns an integer"
     throw s!"{name} is not a pure region: {(fn.refusal ⟨.value, fn.needs, fn.reads, fn.writes⟩).getD "it makes a list"}"
   return c
 
@@ -86,7 +90,7 @@ partial def readExp (ir : Json) (j : Json) : Reading Exp := do
   | "Subscript" =>
     match kind (field j "slice"), field (field j "slice") "value" with
     | "Constant", .str k => return .item (← readExp ir (field j "value")) k
-    | _, _ => throw "a subscript that is not a constant text"
+    | _, _ => return .get (← readExp ir (field j "value")) (← readExp ir (field j "slice"))
   | "BinOp" =>
     let o ← match text j "op" with
       | "add" => pure PastaLean.Split.Op.add | "sub" => pure .sub | "mul" => pure .mul | o => throw s!"operator {o}"
@@ -95,7 +99,11 @@ partial def readExp (ir : Json) (j : Json) : Reading Exp := do
     unless text j "op" == "is" do throw s!"comparison {text j "op"} as a value"
     return .same (← readExp ir (field j "left")) (← readExp ir (field j "right"))
   | "Call" =>
-    unless kind (field j "func") == "Name" && isEmpty (field j "keywords") do throw "call"
+    unless isEmpty (field j "keywords") do throw "call"
+    if kind (field j "func") == "Attribute" then
+      let e ← readExp ir (field (field j "func") "value")
+      return .meth e (text (field j "func") "attr") ((← (items j "args").toList.mapM (readExp ir)).foldr .cons .nil)
+    unless kind (field j "func") == "Name" do throw "call"
     let f := text (field j "func") "id"
     let s ← get
     if s.names.contains f then throw s!"call of the local {f}"
@@ -147,8 +155,7 @@ partial def readBlock (ir : Json) (f : String) : List Json → Reading Block
       return .set x e (← readBlock ir f rest)
     | "Expr" =>
       let v := field j "value"
-      if kind v == "Call" && kind (field v "func") == "Attribute" then
-        unless text (field v "func") "attr" == "append" do throw s!"method {text (field v "func") "attr"}"
+      if kind v == "Call" && kind (field v "func") == "Attribute" && text (field v "func") "attr" == "append" then
         let a ← plainCall v
         return .append (← readExp ir (field (field v "func") "value")) (← readAtom a) (← readBlock ir f rest)
       return .act (← readExp ir v) (← readBlock ir f rest)
@@ -171,7 +178,8 @@ def Atom.bound (k : List Nat) : Atom → Bool | .var x => k.contains x | .lit _ 
 mutual
 def Exp.bound (k : List Nat) : Exp → Bool
   | .atom a => a.bound k | .call _ as => as.bound k | .attr e _ | .item e _ | .len e => e.bound k
-  | .bin _ a b | .same a b => a.bound k && b.bound k
+  | .meth e _ as => e.bound k && as.bound k
+  | .bin _ a b | .same a b | .get a b => a.bound k && b.bound k
 def Args.bound (k : List Nat) : Args → Bool | .nil => true | .cons a rest => a.bound k && rest.bound k
 end
 def Test.bound (k : List Nat) : Test → Bool
@@ -203,6 +211,8 @@ def Exp.text (cs : List Callee) : Exp → String
   | .attr e n => s!"{e.text cs}.{n}"
   | .item e k => s!"{e.text cs}[{(Json.str k).compress}]"
   | .len e => s!"len({e.text cs})"
+  | .get e k => s!"{e.text cs}[{k.text cs}]"
+  | .meth e n as => s!"{e.text cs}.{n}({", ".intercalate (as.texts cs)})"
   | .bin o a b => s!"({a.text cs} {match o with | .add => "+" | .sub => "-" | .mul => "*"} {b.text cs})"
   | .same a b => s!"({a.text cs} is {b.text cs})"
 def Args.texts (cs : List Callee) : Args → List String | .nil => [] | .cons a rest => a.text cs :: rest.texts cs
@@ -220,19 +230,23 @@ def Block.text (cs : List Callee) : Block → String
   | .append e a rest => s!"{e.text cs}.append({a.text}); {rest.text cs}"
   | .ite c yes no rest => s!"if {c.text cs} [ {yes.text cs}] else [ {no.text cs}]; {rest.text cs}"
 
-inductive Region | pure | state | interpreted
+inductive Region | pure | writes | state | interpreted
   deriving DecidableEq
 
-def Region.text : Region → String | .pure => "pure" | .state => "state" | .interpreted => "interpreted"
+def Region.text : Region → String | .pure => "pure" | .writes => "writes" | .state => "state" | .interpreted => "interpreted"
 
 mutual
 /-- The operations with their region, in the order in which Python does them. -/
 def Exp.ops (cs : List Callee) : Exp → List (Region × String)
   | .atom _ => []
-  | .call f as => (.state, (cs[f]?.map (·.name)).getD "?") :: as.ops cs ++ [(.pure, (Exp.call f as).text cs)]
+  | .call f as => (.state, (cs[f]?.map (·.name)).getD "?") :: as.ops cs ++
+    [(if cs[f]?.any (·.writer) then .writes else .pure, (Exp.call f as).text cs)]
   | .attr a n => a.ops cs ++ [(.interpreted, (Exp.attr a n).text cs)]
   | .item a k => a.ops cs ++ [(.state, (Exp.item a k).text cs)]
   | .len a => (.state, "len") :: a.ops cs ++ [(.state, (Exp.len a).text cs)]
+  | .get a k => a.ops cs ++ k.ops cs ++ [(.interpreted, (Exp.get a k).text cs)]
+  | .meth e n as => e.ops cs ++ [(.interpreted, (Exp.attr e n).text cs)] ++ as.ops cs ++
+    [(.interpreted, (Exp.meth e n as).text cs)]
   | .bin o a b => a.ops cs ++ b.ops cs ++ [(.state, (Exp.bin o a b).text cs)]
   | .same a b => a.ops cs ++ b.ops cs ++ [(.state, (Exp.same a b).text cs)]
 def Args.ops (cs : List Callee) : Args → List (Region × String)
@@ -262,7 +276,8 @@ mutual
 /-- The calls of pure functions, with the texts of their arguments. -/
 def Exp.calls (cs : List Callee) : Exp → List (Nat × List String)
   | .atom _ => [] | .call f as => as.calls cs ++ [(f, as.texts cs)] | .attr e _ | .item e _ | .len e => e.calls cs
-  | .bin _ a b | .same a b => a.calls cs ++ b.calls cs
+  | .meth e _ as => e.calls cs ++ as.calls cs
+  | .bin _ a b | .same a b | .get a b => a.calls cs ++ b.calls cs
 def Args.calls (cs : List Callee) : Args → List (Nat × List String)
   | .nil => [] | .cons a rest => a.calls cs ++ rest.calls cs
 end
@@ -302,7 +317,7 @@ def Prog.certificate (p : Prog) (name : String) : List (String × Json) := [
 
 def Prog.refusal (p : Prog) (name : String) (j : Json) : Option String :=
   if p.body.ends (List.range p.arity) = .refused then some "unbound-name"
-  else if !(p.callees.all (·.pure)) then some "pure"
+  else if !(p.callees.all fun c => c.pure || c.writer) then some "pure"
   else if (p.body.calls p.callees).isEmpty then some "no pure region"
   else ((p.certificate name).find? fun (k, v) => field j k != v).map (·.1)
 
@@ -331,6 +346,23 @@ def proveSplit (root : Name) (name : String) (p : Prog) : TermElabM (String × A
   let mut rights : Array Syntax.Term := #[]
   for c in p.callees do
     let g := root ++ Name.mkSimple c.name
+    if c.writer then
+      discard <| Strict.proveSame g (.lists c.fn) .heap ``Own
+      let r := mkIdent `r
+      let gs := mkIdent `gs
+      let args ← c.kinds.toArray.mapIdxM fun i k => match k with
+        | .int => `(intAt $gs $(quoteNat i)) | .ints => `($r)
+      let own := quoteNat (c.kinds.idxOf .ints)
+      let code ← `(fun ($gs : List Given) => appended (fun $r => $(mkCIdent g) $args*) (intsAt $gs $own))
+      codes := codes.push (← `(Code.writes $code))
+      let xs := (List.range c.kinds.length).toArray.map fun i => mkIdent (Name.mkSimple s!"x{i}")
+      let at_ := xs[c.kinds.idxOf .ints]!
+      let ys := (xs.zip c.kinds.toArray).map fun (x, k) => if k = .ints then r else x
+      let callee ← Term.exprToSyntax (toExpr c)
+      prove (g ++ `right) (← `(Writes ($callee : Callee) $code))
+        (← `(fun $xs* => ⟨$at_, rfl, congrArg (appended · $at_) (funext fun $r => $(mkCIdent (g ++ `strict_same)) $ys*)⟩))
+      rights := rights.push (← `(⟨rfl, $(mkCIdent (g ++ `right))⟩))
+      continue
     let array := root ++ Name.mkSimple (c.name ++ "_array")
     discard <| Strict.proveSame g (.lists c.fn) .value (root ++ `Val)
     let xs := (List.range c.kinds.length).toArray.map fun i => mkIdent (Name.mkSimple s!"x{i}")
@@ -346,7 +378,7 @@ def proveSplit (root : Name) (name : String) (p : Prog) : TermElabM (String × A
     let args ← c.kinds.toArray.mapIdxM fun i k => match k with
       | .int => `(intAt $gs $(quoteNat i)) | .ints => `(intsAt $gs $(quoteNat i))
     let code ← `(fun ($gs : List Given) => $(mkCIdent array) $args*)
-    codes := codes.push code
+    codes := codes.push (← `(Code.pure $code))
     let callee ← Term.exprToSyntax (toExpr c)
     prove (array ++ `right) (← `(Right ($callee : Callee).fn $code))
       (← `(right_of ($callee : Callee).kinds rfl (fun $xs* => (($(mkCIdent (g ++ `strict_same))) $plain*).trans

@@ -1,4 +1,4 @@
-import PastaLean.PyAPI.Split
+import PastaLean.PyAPI.SplitOwn
 import PastaLean.PyVerify.Strict.Lists
 
 /-!
@@ -6,8 +6,9 @@ import PastaLean.PyVerify.Strict.Lists
 
 A function is a sequence of operations of three kinds:
 * *pure*: the call of a function of the same module that `Lists.Prog.check` accepts in value mode;
+* *writes*: the call of such a function that appends to its one list, with no loop and no index (`Callee.writer`);
 * *state*: an operation on lists and dicts whose law is known when the objects are exactly that;
-* *interpreted*: anything that may run other Python code, here the read of an attribute.
+* *interpreted*: anything that may run other Python code, the read of an attribute, `d[k]`, a method.
 
 `Runtime` is what the split function asks of the interpreter that it runs in, a parameter. `Host` is any
 interpreter: a state of its own, and for each operation outside of the known laws any function of that state,
@@ -42,7 +43,8 @@ mutual
 /-- In the order in which Python evaluates. -/
 inductive Exp
   | atom (a : Atom) | call (f : Nat) (args : Args) | attr (e : Exp) (name : String)
-  | item (e : Exp) (k : String) | len (e : Exp) | bin (o : PastaLean.Split.Op) (a b : Exp) | same (a b : Exp)
+  | item (e : Exp) (k : String) | len (e : Exp)
+  | get (e k : Exp) | meth (e : Exp) (name : String) (args : Args) | bin (o : PastaLean.Split.Op) (a b : Exp) | same (a b : Exp)
   deriving Repr, DecidableEq, Inhabited
 inductive Args | nil | cons (a : Exp) (rest : Args)
   deriving Repr, DecidableEq, Inhabited
@@ -97,6 +99,10 @@ def Exp.run (s : Slots V) : Exp → m V
   | .len e => do
     let g ← rt.load "len"
     rt.call g [← e.run s]
+  | .get e k => do rt.get (← e.run s) (← k.run s)
+  | .meth e name args => do
+    let g ← rt.attr (← e.run s) name
+    rt.call g (← args.run s)
   | .bin o a b => do rt.bin o (← a.run s) (← b.run s)
   | .same a b => do return rt.bool (← rt.same (← a.run s) (← b.run s))
 def Args.run (s : Slots V) : Args → m (List V)
@@ -134,12 +140,16 @@ def Prog.run (p : Prog) (args : List V) : m V :=
   rt.frame args fun fr =>
     p.body.run rt (p.callees.map (·.name)) callee fr (fun x => args[x]?.getD rt.unit) fun _ => pure rt.unit
 
-/-- The split function; `codes` are the pure regions, in the order of `p.callees`. -/
-def Prog.split (p : Prog) (codes : List (List Given → Int)) (args : List V) : m V := do
+/-- The emitted term of a function of the module: one that writes nothing, or one that appends. -/
+inductive Code | pure (code : List Given → Int) | writes (code : List Given → Int × List Int)
+
+/-- The split function; `codes` are the translated regions, in the order of `p.callees`. -/
+def Prog.split (p : Prog) (codes : List Code) (args : List V) : m V := do
   if ← rt.quiet then
-    p.run rt (fun k f args => match p.callees[k]? with
-      | some c => rt.region f c.name c.uses c.kinds (codes[k]?.getD fun _ => 0) args
-      | none => pure rt.unit) args
+    p.run rt (fun k f args => match p.callees[k]?, codes[k]? with
+      | some c, some (.pure code) => rt.region f c.name c.uses c.kinds code args
+      | some c, some (.writes code) => rt.writes f c.name c.uses c.kinds code args
+      | _, _ => pure rt.unit) args
   else rt.whole args
 end
 
@@ -191,6 +201,7 @@ structure Host (X S : Type) where
   call : Value → List Value → M X S Value
   attr : Value → String → M X S Value
   item : Value → String → M X S Value
+  pick : Value → Value → M X S Value
   append : Value → Value → M X S Unit
   same : Value → Value → World S → Bool
   bin : PastaLean.Split.Op → Value → Value → M X S Value
@@ -237,6 +248,7 @@ def Host.runtime (h : Host X S) : Runtime (M X S) Value where
     match v, cell? (← get) v with
     | .dict _, some (.dict items) => match items.lookup k with | some x => return x | Option.none => h.item v k
     | _, _ => h.item v k
+  get := h.pick
   append v x := do
     let w ← get
     match v, cell? w v with
@@ -292,6 +304,50 @@ def Callee.pure (c : Callee) : Bool :=
   c.fn.params == c.kinds.map (·.ty) && c.fn.check ⟨.value, c.fn.needs, c.fn.reads, c.fn.writes⟩
     && c.fn.body.pushes.isEmpty && !c.fn.body.news && c.uses == (if c.fn.body.terms.any (·.lens) then ["len"] else []) ++
       (if c.fn.body.loops true then ["range"] else [])
+
+def _root_.PastaLean.Strict.Lists.Term.plain : Lists.Term → Bool
+  | .lit _ | .var _ | .len _ => true
+  | .neg a => a.plain
+  | .bin _ a b => a.plain && b.plain
+  | .item .. => false
+
+/-- Terms without an index, no loop, no list made: such a block raises nothing. -/
+def _root_.PastaLean.Strict.Lists.Block.straight : Lists.Block → Bool
+  | .done => true
+  | .ret a => a.plain
+  | .set _ a rest | .push _ a rest => a.plain && rest.straight
+  | .ite c yes no rest => c.left.plain && c.right.plain && yes.straight && no.straight && rest.straight
+  | .new .. | .loop .. | .while .. => false
+
+/-- Every path ends by a `return`. -/
+def _root_.PastaLean.Strict.Lists.Block.sure : Lists.Block → Bool
+  | .ret _ => true
+  | .set _ _ rest | .push _ _ rest => rest.sure
+  | .ite _ yes no rest => (yes.sure && no.sure) || rest.sure
+  | _ => false
+
+/-- The lists that a block names: with one list in the parameters, and none made, there is one. -/
+def _root_.PastaLean.Strict.Lists.Term.names (x : Nat) : Lists.Term → Bool
+  | .lit _ | .var _ => true
+  | .neg a => a.names x
+  | .bin _ a b => a.names x && b.names x
+  | .len y => y == x
+  | .item y k => y == x && k.names x
+
+def _root_.PastaLean.Strict.Lists.Block.names (x : Nat) : Lists.Block → Bool
+  | .done => true
+  | .ret a => a.names x
+  | .set _ a rest => a.names x && rest.names x
+  | .push y a rest => y == x && a.names x && rest.names x
+  | .ite c yes no rest => c.left.names x && c.right.names x && yes.names x && no.names x && rest.names x
+  | .new .. | .loop .. | .while .. => false
+
+/-- A function that may be a region that writes: it appends to its one list, and raises nothing. -/
+def Callee.writer (c : Callee) : Bool :=
+  c.fn.params == c.kinds.map (·.ty) && c.fn.check ⟨.heap, c.fn.needs, c.fn.reads, c.fn.writes⟩
+    && !c.fn.body.pushes.isEmpty && !c.fn.unit && c.kinds.count .ints == 1
+    && c.fn.body.straight && c.fn.body.sure && c.fn.body.names (c.kinds.idxOf .ints)
+    && c.uses == (if c.fn.body.terms.any (·.lens) then ["len"] else [])
 
 /-- `P` of all lists of arguments of the given kinds, one variable for each. -/
 def All : List Kind → (List Given → Prop) → Prop
@@ -415,11 +471,295 @@ theorem region_sound (h : Host X S) {c : Callee} (hc : c.pure = true) {code : Li
     simp only [Host.ran, hK]
     rfl
 
+/-! ### A region that appends -/
+
+section
+variable {V : Type} [Storable V (List Int)]
+
+/-- One more item, as `append` writes it. -/
+def grow (r : Ref (List Int)) (H : Heap V) (n : Int) : Heap V := (runFrom (modifyRef r (· ++ [n])) H).2
+
+theorem grow_run {r : Ref (List Int)} {xs : List Int} {H : Heap V} (h : Strict.Cell H r xs) (n : Int) :
+    runFrom (modifyRef r (· ++ [n])) H = (.ok (), grow r H n) ∧ Strict.Cell (grow r H n) r (xs ++ [n]) := by
+  unfold grow
+  simp only [modifyRef]
+  rw [runFrom_bind (read_cell h)]
+  refine ⟨rfl, Storable.inject (xs ++ [n]), ?_, Storable.project_inject _⟩
+  exact ite_eq_left rfl
+
+theorem cell_grows {r : Ref (List Int)} {xs : List Int} {H : Heap V} (h : Strict.Cell H r xs) (ys : List Int) :
+    Strict.Cell (ys.foldl (grow r) H) r (xs ++ ys) := by
+  induction ys generalizing xs H with
+  | nil => simpa using h
+  | cons y ys ih => simpa using ih (grow_run h y).2
+
+/-- The block on the content `xs ++ ys` of the one list, where `ys` is what was appended. -/
+def follow {β : Type} (xs : List Int) (ret : Int → List Int → β) :
+    Lists.Block → Env → List Int → (Env → List Int → β) → β
+  | .ret a, e, ys, _ => ret (a.eval e fun _ => xs ++ ys) ys
+  | .set x a rest, e, ys, next => follow xs ret rest (e.set x (a.eval e fun _ => xs ++ ys)) ys next
+  | .push _ a rest, e, ys, next => follow xs ret rest e (ys ++ [a.eval e fun _ => xs ++ ys]) next
+  | .ite c yes no rest, e, ys, next =>
+    if c.rel.holds (c.left.eval e fun _ => xs ++ ys) (c.right.eval e fun _ => xs ++ ys)
+    then follow xs ret yes e ys fun e ys => follow xs ret rest e ys next
+    else follow xs ret no e ys fun e ys => follow xs ret rest e ys next
+  | _, e, ys, next => next e ys
+
+theorem follow_map {β γ : Type} (f : β → γ) (xs : List Int) (ret : Int → List Int → β) (b : Lists.Block) (e : Env)
+    (ys : List Int) (next : Env → List Int → β) :
+    f (follow xs ret b e ys next) = follow xs (fun n ys => f (ret n ys)) b e ys fun e ys => f (next e ys) := by
+  induction b generalizing e ys next <;> simp only [follow]
+  case set ih | push ih => exact ih _ _ _
+  case ite iy ino ir => split <;> simp only [iy, ino, ir]
+
+theorem follow_sure {β : Type} (xs : List Int) (ret : Int → List Int → β) (b : Lists.Block) (h : b.sure = true) (e : Env)
+    (ys : List Int) (next next' : Env → List Int → β) : follow xs ret b e ys next = follow xs ret b e ys next' := by
+  induction b generalizing e ys next next' with
+  | ret => rfl
+  | set _ _ _ ih | push _ _ _ ih => exact ih h _ _ _ _
+  | ite c yes no rest iy ino ir =>
+    simp only [Lists.Block.sure, Bool.or_eq_true, Bool.and_eq_true] at h
+    simp only [follow]
+    rcases h with ⟨hy, hn⟩ | h
+    · rw [iy hy, ino hn]
+    · simp only [ir h _ _ next next']
+  | _ => simp [Lists.Block.sure] at h
+
+theorem term_over {r : Ref (List Int)} {x : Nat} {xs : List Int} {H : Heap V} (h : Strict.Cell H r xs) (e : Env)
+    {rs : Lists.REnv} (hr : rs x = r) (a : Lists.Term) (hp : a.plain = true) (hn : a.names x = true) :
+    runFrom (a.run e rs) H = (.ok (a.eval e fun _ => xs), H) := by
+  induction a with
+  | lit | var => rfl
+  | neg a ih => simp only [Lists.Term.run]; rw [runFrom_bind (ih hp hn)]; rfl
+  | bin o a b ia ib =>
+    simp only [Lists.Term.plain, Lists.Term.names, Bool.and_eq_true] at hp hn
+    simp only [Lists.Term.run]
+    rw [runFrom_bind (ia hp.1 hn.1), runFrom_bind (ib hp.2 hn.2)]; rfl
+  | len y =>
+    simp only [Lists.Term.names, beq_iff_eq] at hn
+    subst hn hr
+    simp only [Lists.Term.run]
+    rw [runFrom_bind (read_cell h)]; rfl
+  | item => simp [Lists.Term.plain] at hp
+
+theorem block_over {γ : Type} {r : Ref (List Int)} {x : Nat} {xs : List Int} {H : Heap V} (h : Strict.Cell H r xs)
+    {rs : Lists.REnv} (hr : rs x = r) (ret : Int → HeapM V γ) (b : Lists.Block) (hs : b.straight = true)
+    (hn : b.names x = true) (e : Env) (ys : List Int) (next : Env → Lists.REnv → HeapM V γ) :
+    runFrom (b.run ret e rs next) (ys.foldl (grow r) H) =
+      follow xs (fun n ys => runFrom (ret n) (ys.foldl (grow r) H)) b e ys
+        fun e ys => runFrom (next e rs) (ys.foldl (grow r) H) := by
+  induction b generalizing e ys next with
+  | done => rfl
+  | ret a => simp only [Lists.Block.run, follow]; rw [runFrom_bind (term_over (cell_grows h ys) e hr a hs hn)]
+  | set y a rest ih =>
+    simp only [Lists.Block.straight, Lists.Block.names, Bool.and_eq_true] at hs hn
+    simp only [Lists.Block.run, follow]
+    rw [runFrom_bind (term_over (cell_grows h ys) e hr a hs.1 hn.1)]
+    exact ih hs.2 hn.2 _ _ _
+  | push y a rest ih =>
+    simp only [Lists.Block.straight, Lists.Block.names, Bool.and_eq_true, beq_iff_eq] at hs hn
+    obtain ⟨⟨rfl, ha⟩, hn⟩ := hn
+    simp only [Lists.Block.run, follow]
+    rw [runFrom_bind (term_over (cell_grows h ys) e hr a hs.1 ha), hr,
+      runFrom_bind (grow_run (cell_grows h ys) _).1, ← ih hs.2 hn, List.foldl_append]
+    rfl
+  | ite c yes no rest iy ino ir =>
+    simp only [Lists.Block.straight, Lists.Block.names, Bool.and_eq_true] at hs hn
+    simp only [Lists.Block.run, follow]
+    rw [runFrom_bind (term_over (cell_grows h ys) e hr _ hs.1.1.1.1 hn.1.1.1.1),
+      runFrom_bind (term_over (cell_grows h ys) e hr _ hs.1.1.1.2 hn.1.1.1.2)]
+    split
+    · rw [iy hs.1.1.2 hn.1.1.2]; simp only [ir hs.2 hn.2]
+    · rw [ino hs.1.2 hn.1.2]; simp only [ir hs.2 hn.2]
+  | _ => simp [Lists.Block.straight] at hs
+
+/-- What such a function gives for the content `xs`, whatever the heap: its result, and what it appends. -/
+def gives (fn : Lists.Prog) (e : Env) (xs : List Int) : Int × List Int :=
+  follow xs Prod.mk fn.body e [] fun _ ys => (0, ys)
+
+theorem run_gives {fn : Lists.Prog} {x : Nat} {xs : List Int} {H : Heap V} {args : List Arg}
+    (h : Strict.Cell H (Lists.argRefs args x) xs) (hs : fn.body.straight = true) (sure : fn.body.sure = true)
+    (hn : fn.body.names x = true) :
+    runFrom (fn.run args) H = (.ok (gives fn (Lists.argInts args) xs).1,
+      (gives fn (Lists.argInts args) xs).2.foldl (grow (Lists.argRefs args x)) H) := by
+  have b := block_over h (rs := Lists.argRefs args) rfl (γ := Int) Pure.pure fn.body hs hn (Lists.argInts args) []
+    fun _ _ => throw Lists.noReturn
+  refine b.trans ?_
+  rw [gives, follow_map fun p : Int × List Int =>
+    ((.ok p.1, p.2.foldl (grow (Lists.argRefs args x)) H) : Except PyException Int × Heap V)]
+  exact follow_sure _ _ _ sure _ _ _ _
+end
+
+/-- The arguments, the list being at `r`. -/
+def _root_.PastaLean.Split.Given.arg (r : Ref (List Int)) : Given → Arg | .int n => .int n | .ints _ => .ints r
+
+/-- `code` is the function with its list alone on a heap. -/
+def Writes (c : Callee) (code : List Given → Int × List Int) : Prop :=
+  All c.kinds fun gs => ∃ xs, target c.kinds gs = some (.ints xs) ∧
+    code gs = appended (fun r => c.fn.run (gs.map (Given.arg r))) xs
+
+theorem no_list {h : Heap Cell} (r : Ref (List Int)) {ks : List Kind} (none : ks.count .ints = 0) {vs : List Value}
+    {gs : List Given} (sh : List.Forall₂ (Shows h) (vs.map Value.arg) (gs.map Given.plain))
+    (fits : List.Forall₂ Plain.fits (gs.map Given.plain) (ks.map (·.ty))) :
+    gs.map (Given.arg r) = vs.map Value.arg := by
+  induction ks generalizing vs gs with
+  | nil => cases gs <;> cases vs <;> simp_all
+  | cons k ks ih =>
+    cases gs <;> cases vs <;> simp only [List.map_cons, List.map_nil, List.forall₂_cons, List.forall₂_nil_left_iff,
+      List.forall₂_nil_right_iff, reduceCtorEq] at sh fits
+    next g gs v vs =>
+    cases k with
+    | ints => simp at none
+    | int =>
+      cases g with
+      | ints => exact (fits.1 : False).elim
+      | int n =>
+        rw [List.map_cons, List.map_cons, ih (by simpa using none) sh.2 fits.2]
+        generalize v.arg = a at sh
+        obtain ⟨⟨⟩, -⟩ := sh
+        rfl
+
+/-- Where the one list is, among the kinds, the values and what is given for them. -/
+theorem target_at {h : Heap Cell} {ks : List Kind} (one : ks.count .ints = 1) {vs : List Value} {gs : List Given}
+    (sh : List.Forall₂ (Shows h) (vs.map Value.arg) (gs.map Given.plain))
+    (fits : List.Forall₂ Plain.fits (gs.map Given.plain) (ks.map (·.ty))) :
+    ∃ r xs, target ks vs = some (.list r) ∧ target ks gs = some (.ints xs) ∧ Strict.Cell h ⟨r⟩ xs.toList ∧
+      gs.map (Given.arg ⟨r⟩) = vs.map Value.arg ∧
+      ∀ q, Lists.argRefs (gs.map (Given.arg q)) (ks.idxOf .ints) = q := by
+  induction ks generalizing vs gs with
+  | nil => simp at one
+  | cons k ks ih =>
+    cases gs <;> cases vs <;> simp only [List.map_cons, List.map_nil, List.forall₂_cons, List.forall₂_nil_left_iff,
+      List.forall₂_nil_right_iff, reduceCtorEq] at sh fits
+    next g gs v vs =>
+    cases k with
+    | int =>
+      obtain ⟨r, xs, hv, hg, hc, ha, hq⟩ := ih (by simpa using one) sh.2 fits.2
+      cases g with
+      | ints => exact (fits.1 : False).elim
+      | int n =>
+        refine ⟨r, xs, hv, hg, hc, ?_, fun q => ?_⟩
+        · rw [List.map_cons, List.map_cons, ha]
+          generalize v.arg = a at sh
+          obtain ⟨⟨⟩, -⟩ := sh
+          rfl
+        · rw [List.idxOf_cons_ne _ (by decide)]
+          exact hq q
+    | ints =>
+      cases g with
+      | int => exact (fits.1 : False).elim
+      | ints xs =>
+        cases v with
+        | list r =>
+          have tail := no_list ⟨r⟩ (by simpa using one) sh.2 fits.2
+          obtain ⟨hs, -⟩ := sh
+          cases hs with
+          | ints hc => exact ⟨r, xs, rfl, rfl, hc, by rw [List.map_cons, List.map_cons, tail]; rfl, fun q => by
+              rw [List.idxOf_cons_self]; rfl⟩
+        | _ => exact absurd sh.1 (by simp only [Value.arg, Given.plain]; intro h; cases h)
+
+theorem ints_only {vs : List Value} {xs : List Int} (h : vs.mapM Value.int? = some xs) : vs = xs.map .int := by
+  induction vs generalizing xs with
+  | nil => simp at h; subst h; rfl
+  | cons v vs ih =>
+    rw [List.mapM_cons] at h
+    cases v with
+    | int n =>
+      rcases hy : vs.mapM Value.int? with _ | ys
+      · rw [hy] at h; cases h
+      · rw [hy] at h; cases h; rw [ih hy]; rfl
+    | _ => cases h
+
+/-- `append` of the interpreter, on a list of integers, is the one of the cells. -/
+theorem extend_run (h : Host X S) {r : Nat} (ys : List Int) {xs : List Int} (w : World S)
+    (hc : Strict.Cell w.heap (⟨r⟩ : Ref (List Int)) xs) :
+    (h.runtime.extend (.list r) ys).run w = .ok () { w with heap := ys.foldl (grow ⟨r⟩) w.heap } := by
+  induction ys generalizing w xs with
+  | nil => rfl
+  | cons y ys ih =>
+    have one : (h.runtime.append (.list r) (.int y)).run w = .ok () { w with heap := grow ⟨r⟩ w.heap y } := by
+      obtain ⟨c, hs, hp⟩ := hc
+      cases c with
+      | dict => simp [Storable.project] at hp
+      | list vs =>
+        have hv := ints_only hp
+        subst hv
+        have hg : grow (⟨r⟩ : Ref (List Int)) w.heap y =
+            ⟨w.heap.store.update r (.list (xs.map .int ++ [.int y])), max w.heap.next (r + 1), wf_write w.heap r _⟩ := by
+          unfold grow
+          simp only [modifyRef]
+          rw [runFrom_bind (read_cell ⟨_, hs, hp⟩)]
+          simp [writeRef, runFrom, HeapM.run, modify, modifyGet, MonadStateOf.modifyGet, EStateM.modifyGet, EStateM.run,
+            Storable.inject]
+        rw [hg]
+        change EStateM.run (match Value.list r, cell? w (.list r) with
+          | .list r, some (.list xs) => _ | _, _ => _) w = _
+        rw [show cell? w (.list r) = some (.list (xs.map .int)) from hs]
+        rfl
+    simp only [Runtime.extend]
+    rw [run_bind, show h.runtime.int y = Value.int y from rfl, one]
+    exact ih _ (grow_run hc y).2
+
+theorem own_cell (xs : List Int) : Strict.Cell (ownHeap xs) (⟨0⟩ : Ref (List Int)) xs := ⟨⟨xs⟩, rfl, rfl⟩
+
+/-- A region that writes is the call: the same integer, and the same items at the end of the list. -/
+theorem writes_sound (h : Host X S) {c : Callee} (hc : c.writer = true) {code : List Given → Int × List Int}
+    (right : Writes c code) (f : Value) (args : List Value) :
+    h.runtime.writes f c.name c.uses c.kinds code args = h.calls c f args := by
+  simp only [Callee.writer, Bool.and_eq_true, beq_iff_eq] at hc
+  obtain ⟨⟨⟨⟨⟨-, one⟩, straight⟩, sure⟩, names⟩, -⟩ := hc
+  unfold Runtime.writes Host.calls
+  refine congrArg (Bind.bind _) (funext fun q => ?_)
+  split <;> [skip; rfl]
+  refine congrArg (Bind.bind _) (funext fun q => ?_)
+  split <;> [skip; rfl]
+  refine congrArg (Bind.bind _) (funext fun q => ?_)
+  split <;> [skip; rfl]
+  funext w
+  change EStateM.run (_ >>= _) w = EStateM.run (_ >>= _) w
+  obtain ⟨g, hg, sg⟩ := givens_run h c.kinds args w
+  rw [run_bind, run_bind, hg]
+  cases g with
+  | none => rfl
+  | some gs =>
+    obtain ⟨sh, fits⟩ := sg gs rfl
+    obtain ⟨r, xs, hv, ht, hcell, ha, hq⟩ := target_at one sh fits
+    obtain ⟨ys, hy, hcode⟩ := All.get right fits
+    cases ht.symm.trans hy
+    have away := run_gives (V := Own) (fn := c.fn) (args := gs.map (Given.arg ⟨0⟩)) (by rw [hq]; exact own_cell xs.toList)
+      straight sure names
+    have here := run_gives (V := Cell) (fn := c.fn) (args := gs.map (Given.arg ⟨r⟩)) (by rw [hq]; exact hcell)
+      straight sure names
+    have same : Lists.argInts (gs.map (Given.arg ⟨0⟩)) = Lists.argInts (gs.map (Given.arg ⟨r⟩)) := by
+      funext x
+      simp only [Lists.argInts, List.getElem?_map]
+      rcases gs[x]? with _ | (_ | _) <;> rfl
+    rw [hq] at away here
+    have out : code gs = gives c.fn (Lists.argInts (gs.map (Given.arg ⟨r⟩))) xs.toList := by
+      obtain ⟨v, hs, hp⟩ := cell_grows (V := Own) (own_cell xs.toList)
+        (gives c.fn (Lists.argInts (gs.map (Given.arg ⟨0⟩))) xs.toList).2
+      obtain ⟨zs⟩ := v
+      cases hp
+      rw [hcode, appended, away]
+      change (_, ((Heap.store _ 0).map _).getD []) = _
+      rw [show Heap.store _ 0 = _ from hs, ← same]
+      simp
+    simp only [hv, out]
+    rw [run_bind, extend_run h _ w hcell]
+    rw [← ha]
+    change _ = h.ran (c.fn.run (gs.map (Given.arg ⟨r⟩))) w
+    simp only [Host.ran, here]
+    rfl
+
+/-- What `split_sound` asks of each callee and its term. -/
+def Fits (c : Callee) : Code → Prop
+  | .pure code => c.pure = true ∧ Right c.fn code
+  | .writes code => c.writer = true ∧ Writes c code
+
 /-- The split function is the function: for every host, whatever its code does to the shared cells, to the names
 or to who traces, and whether it raises. The end is the same value or the same exception, in the same world: what was
 written before an exception is there, and nothing that comes after it has run. -/
-theorem split_sound (p : Prog) (h : Host X S) (faithful : h.Faithful p) (codes : List (List Given → Int))
-    (pures : List.Forall₂ (fun c code => c.pure = true ∧ Right c.fn code) p.callees codes)
+theorem split_sound (p : Prog) (h : Host X S) (faithful : h.Faithful p) (codes : List Code) (pures : List.Forall₂ Fits p.callees codes)
     (args : List Value) :
     p.split h.runtime codes args = h.whole args := by
   funext w
@@ -434,7 +774,7 @@ theorem split_sound (p : Prog) (h : Host X S) (faithful : h.Faithful p) (codes :
       (funext fun k => funext fun f => funext fun args => ?_)
     rcases hk : p.callees[k]? with _ | c
     · rfl
-    · obtain ⟨code, hc, hp, right⟩ : ∃ code, codes[k]? = some code ∧ c.pure = true ∧ Right c.fn code := by
+    · obtain ⟨code, hc, hp⟩ : ∃ code, codes[k]? = some code ∧ Fits c code := by
         clear faithful
         revert pures k
         generalize p.callees = cs
@@ -446,8 +786,9 @@ theorem split_sound (p : Prog) (h : Host X S) (faithful : h.Faithful p) (codes :
           cases k with
           | zero => cases hk; exact ⟨_, rfl, one⟩
           | succ k => exact ih k hk
-      simp only [hc, Option.getD_some]
-      exact region_sound h hp right f args
+      cases code <;> simp only [hc]
+      · exact region_sound h hp.1 hp.2 f args
+      · exact writes_sound h hp.1 hp.2 f args
   · rfl
 
 section
@@ -460,7 +801,8 @@ theorem Exp.run_whole : (e : Exp) →
   | .atom _ => rfl
   | .call _ args => by simp only [Exp.run, Args.run_whole args]; rfl
   | .attr e _ | .item e _ | .len e => by simp only [Exp.run, Exp.run_whole e]; rfl
-  | .bin _ a b | .same a b => by simp only [Exp.run, Exp.run_whole a, Exp.run_whole b]; rfl
+  | .meth e _ args => by simp only [Exp.run, Exp.run_whole e, Args.run_whole args]; rfl
+  | .bin _ a b | .same a b | .get a b => by simp only [Exp.run, Exp.run_whole a, Exp.run_whole b]; rfl
 theorem Args.run_whole : (as : Args) →
     as.run ({ h with whole } : Host X S).runtime names callee s = as.run h.runtime names callee s
   | .nil => rfl

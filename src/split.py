@@ -2,7 +2,8 @@
 
 `split(session, source, name)` finds in the function the calls that may run as translated Lean (*pure*), the
 operations on lists and dicts whose law is known (*state*) and those that may run other Python code
-(*interpreted*, here the read of an attribute). It writes the program, on the operations of a
+(*interpreted*: the read of an attribute, `d[k]`, a method). A call that appends to its one list is translated
+too (*writes*). It writes the program, on the operations of a
 `PastaLean.Split.Runtime` that the interpreter gives, and a certificate. Only a proposal: the backend reads the
 function again, computes the regions again, and proves what the program does (`PyVerify/Strict/SplitTask.lean`).
 """
@@ -45,6 +46,13 @@ def outline(module, kept):
     return ast.unparse(ast.Module(body, module.type_ignores))
 
 
+def appends(g, c):
+    """May a function of the rule for lists be a region that writes? Straight code: it raises nothing."""
+    kinds = [x[0] for x in c["facts"] if len(x) == 2]
+    return (kinds.count("live-int-list") == 1 and ast.unparse(g.returns or ast.Constant(None)) == "int"
+            and not any(isinstance(n, (ast.For, ast.While, ast.Subscript)) for s in g.body for n in ast.walk(s)))
+
+
 def propose(module, name):
     """The certificate for `name`, the lines of its program, and the pure functions."""
     fn = function(module, name)
@@ -76,10 +84,12 @@ def propose(module, name):
             except Outside as why:
                 raise Outside(f"{f} is not a pure region: {why}") from None
             facts = [x[0] for x in c["facts"]]
-            if c["mode"] != "value" or "allocation-unobserved" in facts:
-                raise Outside(f"{f} is not a pure region: " + (
-                    "it writes" if c["mode"] != "value" else "it makes a list"))
-            callees[f] = dict(node=g, certificate=c, uses=[x[8:] for x in facts if x.startswith("builtin-")],
+            if "allocation-unobserved" in facts:
+                raise Outside(f"{f} is not a pure region: it makes a list")
+            writes = c["mode"] != "value"
+            if writes and not appends(g, c):
+                raise Outside(f"{f} writes, and is not straight code on one list that returns an integer")
+            callees[f] = dict(node=g, certificate=c, writes=writes, uses=[x[8:] for x in facts if x.startswith("builtin-")],
                               kinds=[x[0] for x in c["facts"] if len(x) == 2])
         return callees[f]
 
@@ -106,6 +116,17 @@ def propose(module, name):
                 if not k.isascii() or not k.isprintable():
                     raise Outside("key")
                 return f"{text}[{key}]", op("state", f"{text}[{key}]", depth, f"rt.item {term} {key}")
+            case ast.Subscript(x, k) if not isinstance(k, ast.Slice):
+                x, k = expr(x, depth), expr(k, depth)
+                text = f"{x[0]}[{k[0]}]"
+                return text, op("interpreted", text, depth, f"rt.get {x[1]} {k[1]}")
+            case ast.Call(ast.Attribute(x, method), args, []):
+                text, term = expr(x, depth)
+                text += f".{method}"
+                found = op("interpreted", text, depth, f"rt.attr {term} {json.dumps(method)}")
+                args = [expr(a, depth) for a in args]
+                text += f"({', '.join(a for a, _ in args)})"
+                return text, op("interpreted", text, depth, f"rt.call {found} [{', '.join(t for _, t in args)}]")
             case ast.BinOp(a, o, b) if type(o) in OPS:
                 a, b = expr(a, depth), expr(b, depth)
                 text = f"({a[0]} {SIGNS[type(o)]} {b[0]})"
@@ -126,10 +147,16 @@ def propose(module, name):
                     raise Outside("number of arguments")
                 calls.append((f, [a for a, _ in args]))
                 kinds = [{"exact-int": "int", "live-int-list": "ints"}[k] for k in c["kinds"]]
-                code = " ".join([f + "_array"] + [f"(PastaLean.Split.{k}At gs {i})" for i, k in enumerate(kinds)])
+                if c["writes"]:
+                    code = " ".join([f] + ["r" if k == "ints" else f"(PastaLean.Split.intAt gs {i})"
+                                           for i, k in enumerate(kinds)])
+                    own = f"(PastaLean.Split.intsAt gs {kinds.index('ints')})"
+                    code = f"PastaLean.Split.appended (fun r => {code}) {own}"
+                else:
+                    code = " ".join([f + "_array"] + [f"(PastaLean.Split.{k}At gs {i})" for i, k in enumerate(kinds)])
                 text = f"{f}({', '.join(a for a, _ in args)})"
-                return text, op("pure", text, depth, (
-                    f"rt.region {found} {json.dumps(f)} [{', '.join(map(json.dumps, c['uses']))}] "
+                return text, op("writes" if c["writes"] else "pure", text, depth, (
+                    f"rt.{'writes' if c['writes'] else 'region'} {found} {json.dumps(f)} [{', '.join(map(json.dumps, c['uses']))}] "
                     f"[{', '.join('.' + k for k in kinds)}] (fun gs => {code}) [{', '.join(t for _, t in args)}]"))
         return atom(node)
 
@@ -193,8 +220,6 @@ def propose(module, name):
                     a, value = atom(a)
                     said += f"{text}.append({a}); "
                     op("state", f"{text}.append({a})", depth, f"rt.append {term} {value}", result=False)
-                case ast.Expr(ast.Call(ast.Attribute(_, method))):
-                    raise Outside(f"method {method}")
                 case ast.Expr(x):
                     said += expr(x, depth)[0] + "; "
                 case ast.If(t, yes, no):
@@ -261,6 +286,14 @@ def remark(cost):
     return "; ".join(said)
 
 
+def on_own(code, name):
+    """The emitted definition of `name`, on a heap that holds its list alone."""
+    found = re.search(rf"^def {re.escape(name)} :=.*?(?=\n\n|\nend |\Z)", code, re.M | re.S)
+    if not found or found[0].count("(PastaLean.HeapM Val)") != 1:
+        raise Outside(f"the program of {name}")
+    return found[0].replace("(PastaLean.HeapM Val)", "(PastaLean.HeapM PastaLean.Split.Own)")
+
+
 def on_arrays(code, name):
     """The emitted definition of `name`, and the same text on arrays."""
     found = re.search(rf"^def {re.escape(name)} :=.*?(?=\n\n|\nend |\Z)", code, re.M | re.S)
@@ -292,11 +325,11 @@ def split(session, source: bytes, name: str):
         parts = [HEAD]
         for f, c in callees.items():
             result = session.translate(
-                ast.unparse(c["node"]), target="command", mode="run", best_effort=False, heap=False,
+                ast.unparse(c["node"]), target="command", mode="run", best_effort=False, heap=c["writes"],
                 generic_element=None, library_namespace=None, imports_add=True, prove_asserts=False)
             if not result.ok or result.degraded:
                 raise Outside(f"{f} is not translated: {result.error}")
-            parts.append(on_arrays(result.lean_code, f) + "\n")
+            parts.append((on_own if c["writes"] else on_arrays)(result.lean_code, f) + "\n")
     except Outside as why:
         return dict(info, reason="outside", detail=str(why)), None
     code = "\n".join([*parts, program, "end PastaLean.User.Root\n"])

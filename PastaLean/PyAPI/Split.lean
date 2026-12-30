@@ -61,6 +61,8 @@ structure Runtime (m : Type → Type) (V : Type) where
   attr : V → String → m V
   /-- `d["k"]`. -/
   item : V → String → m V
+  /-- `d[k]`, by the interpreter: it may run the code of `d` and of `k`. -/
+  get : V → V → m V
   /-- `l.append(v)`, its result dropped. -/
   append : V → V → m Unit
   /-- `a is b`. -/
@@ -98,6 +100,34 @@ def Runtime.region (rt : Runtime m V) (f : V) (name : String) (uses : List Strin
         match ← rt.givens types args with
         | some gs => return rt.int (code gs)
         | none => rt.call f args
+      else rt.call f args
+    else rt.call f args
+  else rt.call f args
+
+/-- The argument that is a list, for a function that has one. -/
+def target {V : Type} : List Kind → List V → Option V
+  | .ints :: _, v :: _ => some v
+  | .int :: ts, _ :: vs => target ts vs
+  | _, _ => none
+
+def Runtime.extend (rt : Runtime m V) (l : V) : List Int → m Unit
+  | [] => pure ()
+  | n :: rest => do
+    rt.append l (rt.int n)
+    rt.extend l rest
+
+/-- The same for a function that appends to its one list: `code` gives the result, and what is appended. No code of the
+interpreter runs from the questions to the last `append`: `givens` has said that the list is exact. -/
+def Runtime.writes (rt : Runtime m V) (f : V) (name : String) (uses : List String) (types : List Kind)
+    (code : List Given → Int × List Int) (args : List V) : m V := do
+  if ← rt.quiet then
+    if ← rt.kept name f then
+      if ← rt.stills uses then
+        match ← rt.givens types args, target types args with
+        | some gs, some l => do
+          rt.extend l (code gs).2
+          return rt.int (code gs).1
+        | _, _ => rt.call f args
       else rt.call f args
     else rt.call f args
   else rt.call f args

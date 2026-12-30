@@ -37,16 +37,45 @@ def mixed {m : Type → Type} [Monad m] {V : Type} (rt : PastaLean.Split.Runtime
 `Runtime` (`PyAPI/Split.lean`, which imports nothing) is the interface, a parameter: a record of operations in the
 monad and on the objects of the interpreter. PastaLean has no implementation of it, only the model below.
 
-## The three regions
+## The regions
 
 | Region | What it holds | Where it runs |
 |---|---|---|
 | pure | the call of a function defined once at the top of the module, annotated with `int` and `list[int]`, that the rules for lists admit in value mode ([strict-rules.md](strict-rules.md)) and that makes no list | the emitted definition, on an `Array Int` |
+| writes | the call of such a function that appends to its one list (below) | the emitted definition, on a heap that holds this list alone; then `append` of `Runtime` |
 | state | the read of a global name, `d["k"]`, `len`, `.append`, `is`, `+ - *`, comparisons, `if` | the operations of `Runtime` |
-| interpreted | the read of an attribute | the interpreter |
+| interpreted | the read of an attribute, `d[k]` for any `k` but a constant text, a method called with arguments by position | the interpreter |
 
 A state operation on an object of another kind, or on a key that is not there, is the interpreter's too: the region
 says what is expected, not what is assumed.
+
+## A region that writes
+
+```python
+def enter(log: list[int], plate: int, fee: int) -> int:
+    log.append(plate)
+    log.append(fee)
+    return fee * 2
+
+def arrive(log, queue, fees, zone):
+    return enter(log, queue.pop(), fees[zone])     # `pop` and `fees[zone]` by the interpreter, then `enter` in Lean
+```
+
+gives, for the call of `enter`,
+
+```lean
+rt.writes t1 "enter" [] [.ints, .int, .int]
+  (fun gs => PastaLean.Split.appended (fun r => enter r (intAt gs 1) (intAt gs 2)) (intsAt gs 0)) [v0, t3, t4]
+```
+
+`appended` (`PyAPI/SplitOwn.lean`) runs the emitted `enter`, the same text as for the rules with a heap, on a heap of its
+own that holds the content of the list, and gives the result and what was appended. `Runtime.writes` asks what `region`
+asks, then appends these integers to the list of the interpreter, one by one. The interpreter runs no other code between
+the questions and the last `append`, so nothing can be seen half done.
+
+The function has exactly one list among its parameters, so that no two of them can be the same list; the caller may
+share its lists as it likes. It is straight code: branches, integer locals, `append`, `len`; no loop, no index, no list
+made, and each path returns an integer. So it raises nothing. The whole list is copied for each call.
 
 ## The order
 
@@ -87,6 +116,8 @@ region after an interpreted one.
 - `Prog.python` is what Python does: at a pure call, while nobody traces and the names are what they were, the text of
   the function runs on the cells (`Lists.Prog.run`); otherwise the host says what happens.
 - `region_sound`: a pure region gives the value of the call and leaves the cells as they were.
+- `writes_sound`: a region that writes gives the value of the call, and leaves the cells as the call does: `run_gives`
+  says that what such a function returns and appends depends on the content of its list only, not on the heap.
 - `split_sound`: for every host, all arguments and every world, the split function ends as the interpreter that runs the
   whole function does: the same value or the same exception, in the same world. So what was written before an exception
   is there, and nothing after it has run (`stops`).
@@ -95,6 +126,8 @@ For each split, by the kernel, on the emitted text itself, with no other axiom t
 
 1. `Prog.value weighted [xs] = .ok (weighted xs)`: the loop ends and no index is outside;
 2. `weighted_array xs = weighted xs.toList`: the text on arrays is the one on lists;
+   For a function that writes, in place of 1 and 2: `enter r x y = Prog.run enter [r, x, y]` on that heap, and the
+   region gives what this run returns and appends (`Writes`);
 3. `mixed rt v0 v1 v2 = Prog.split rt p codes [v0, v1, v2]` for every `rt` in every lawful monad;
 4. `∀ h, h.Faithful p → ∀ v0 v1 v2, mixed h.runtime v0 v1 v2 = h.whole [v0, v1, v2]`.
 
@@ -125,9 +158,9 @@ the loop does more than that. A pure function without a loop costs more than it 
 
 ## Refused
 
-The called function writes, makes a list, reads an attribute, has an index or a loop that is not proved; it is
+The called function writes otherwise than above, makes a list, reads an attribute, has an index or a loop that is not proved; it is
 decorated, defined twice or bound again by the module; its name is a parameter or a local; the argument of `append` is
-more than a name or a constant; `d["k"] = v`, `del`, `+=`, other methods, loops, also one over a list whose body holds a
+more than a name or a constant; `d["k"] = v`, `del`, `+=`, a slice, a call with keywords, loops, also one over a list whose body holds a
 pure region, `try`, `yield`, `and`/`or`, a condition that is not one comparison; a name that a path leaves unbound; no
 pure call at all.
 

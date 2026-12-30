@@ -37,6 +37,13 @@ def above(xs: list[int], k: int) -> int:
     return n
 
 
+def logged(xs: list[int], n: int) -> int:
+    if n > 3:
+        xs.append(n)
+    xs.append(len(xs))
+    return len(xs) * n
+
+
 class Watched(dict):
     """A dict that runs `then` when an item is read."""
     def __getitem__(self, key):
@@ -115,10 +122,18 @@ SPLIT = {
     z = gate.value
     return b + (y * 1000), (a * 100) + (c * 10) + len(d["b"])
 ''',
+    # a region that writes, on lists that may be one, and again after the property
+    "ledger": '''def ledger(xs, d, gate):
+    first = logged(d["a"], weighted(xs))
+    y = gate.value
+    n = logged(xs, len(d["b"]))
+    return first + n, logged(d["b"], weighted(xs))
+''',
 }
 REGIONS = {"mixed": "state pure state interpreted state", "twice": "state pure interpreted state pure state",
            "arms": "state pure state interpreted state pure state",
            "early": "state interpreted pure state pure",
+           "ledger": "state pure writes interpreted state writes state pure writes",
            "held": "interpreted state pure state pure state interpreted state"}
 REGION = 'rt.region t1 "weighted" ["len"] [.ints] (fun gs => weighted_array (PastaLean.Split.intsAt gs 0)) [v0]'
 READ = '    let t4 ← rt.attr v2 "value"\n'
@@ -169,11 +184,33 @@ FORGED = {
     "callees": lambda c: c["callees"][0]["uses"].pop(),
     "body": lambda c: c.update(body=c["body"].replace('v1["a"]', 'v1["b"]')),
 }
+OWN = ("PastaLean.Split.appended (fun r => logged r (PastaLean.Split.intAt gs 1)) (PastaLean.Split.intsAt gs 0)")
+#: The same for `ledger`.
+ALTERED_LEDGER = {
+    "nothing written": [(OWN, f"(({OWN}).1, [])")],
+    "written twice": [(OWN, f"(({OWN}).1, ({OWN}).2 ++ ({OWN}).2)")],
+    "written in the other order": [(OWN, f"(({OWN}).1, ({OWN}).2.reverse)")],
+    "wrong integer written": [("PastaLean.pyAppend __hc_l n)", "PastaLean.pyAppend __hc_l (n +ₚ (1 : Int)))")],
+    "length read before the write": [
+        ("PastaLean.pyLen (← PastaLean.readRefM xs) *ₚ n", "(PastaLean.pyLen (← PastaLean.readRefM xs) -ₚ (1 : Int)) *ₚ n")],
+    "call made by the interpreter": [("rt.writes t1", "(fun f _ _ _ _ vs => rt.call f vs) t1")],
+    "len not looked at": [('"logged" ["len"]', '"logged" []')],
+}
+#: Certificates for `ledger`.
+FORGED_LEDGER = {
+    "regions": lambda c: next(x for x in c["regions"] if x[0] == "writes").__setitem__(0, "pure"),
+    "callees": lambda c: c["callees"][0]["facts"].pop(),
+}
 CALL = "def f(xs, d, gate):\n    n = {}(xs)\n    return gate.value\n"
 #: The module before the function, the function, and a part of the reason.
 REFUSED = [
     # the called function is no pure region
-    ("def g(xs: list[int]) -> int:\n    xs.append(1)\n    return len(xs)\n", CALL.format("g"), "it writes"),
+    ("def g(xs: list[int]) -> int:\n    for i in range(2):\n        xs.append(i)\n    return 1\n", CALL.format("g"),
+     "loop-in-heap-mode"),
+    *((f"def g(xs: list[int]{more}) -> {to}:\n{body}", CALL.format("g"), "g writes, and is not") for more, to, body in [
+        ("", "int", "    xs.append(1)\n    return xs[0]\n"), ("", "None", "    xs.append(1)\n"),
+        (", ys: list[int]", "int", "    xs.append(1)\n    return len(ys)\n")]),
+    ("def g(xs: list[int]) -> int:\n    return xs.pop()\n", CALL.format("g"), "g is not a pure region"),
     ("def g(xs: list[int]) -> int:\n    ys = [1]\n    return len(ys)\n", CALL.format("g"), "it makes a list"),
     ("def g(xs):\n    return len(xs)\n", CALL.format("g"), "g is not a pure region"),
     ("def g(xs: list[int]) -> int:\n    return xs[0]\n", CALL.format("g"), "an index is not proved"),
@@ -188,7 +225,7 @@ REFUSED = [
     ("", "def f(xs):\n    n = weighted(xs)\n    weighted = 1\n    return n\n", "name-capture"),
     # Python code may run where its effects would come at another moment than here
     ("", 'def f(xs, d, gate):\n    n = weighted(xs)\n    d["a"].append(gate.value)\n    return n\n', "expected"),
-    ("", "def f(xs, d, gate):\n    n = weighted(xs)\n    gate.go(n)\n    return n\n", "method go"),
+    ("", "def f(xs, d, gate):\n    n = weighted(xs)\n    gate.go(k=n)\n    return n\n", "Call"),
     ("", "def f(xs, d, gate):\n    n = weighted(xs)\n    if gate.value:\n        n = 0\n    return n\n", "condition"),
     # outside of the operations
     ("", 'def f(xs, d, gate):\n    n = weighted(xs)\n    d["a"] = xs\n    return gate.value\n', "Assign"),
@@ -196,6 +233,7 @@ REFUSED = [
     ("", "def f(xs, d, gate):\n    n = weighted(xs)\n    try:\n        gate.value\n    except ValueError:\n        n = 0\n"
          "    return n\n", "Try"),
     ("", "def f(xs, d, gate):\n    n = weighted(xs)\n    for x in xs:\n        gate.value\n    return n\n", "For"),
+    ("", "def f(xs, d, gate):\n    n = weighted(xs)\n    return xs[1:]\n", "Subscript"),
     ("", "def f(xs, d, gate):\n    yield weighted(xs)\n", "Yield"),
     ("", "async def f(xs, d, gate):\n    return weighted(xs)\n", "not one function"),
     ("", "def f(xs, d, gate):\n    if xs is d:\n        n = weighted(xs)\n    return n\n", "unbound-name"),
@@ -259,14 +297,17 @@ def leave : Run Unit := do
     finish v
 
 /-- The lists are at 0 (`xs`), 1 and 2 (or 1 twice), the dict at 3: `d` is this cell, or the object 9, an instance of
-`Watched`. The objects 100, 101 and 102 are `len`, `weighted` and `above`, 103 and 104 what replaces the first two. -/
+`Watched`. The objects 100, 101, 102 and 105 are `len`, `weighted`, `above` and
+`logged`, 103 and 104 what replaces the first two. -/
 def host : Host String Held where
   raised e := e.kind
   quiet w := !w.rest.traced
   load n := do
     let g := (← get).rest
-    match n with | "len" => return .other g.length | "weighted" => return .other g.weighted | _ => return .other 102
-  kept n f _ := f == .other (match n with | "len" => 100 | "weighted" => 101 | _ => 102)
+    match n with
+    | "len" => return .other g.length | "weighted" => return .other g.weighted
+    | "logged" => return .other 105 | _ => return .other 102
+  kept n f _ := f == .other (match n with | "len" => 100 | "weighted" => 101 | "logged" => 105 | _ => 102)
   still n w := n != "len" || w.rest.length == 100
   frame args body := do
     modify fun w => { w with rest := { w.rest with locals := args.toArray } }
@@ -287,6 +328,13 @@ def host : Host String Held where
       throw "TypeError"
     let xs ← content (args.headD .none)
     let short := (← get).rest.length == 104
+    if f == .other 105 then
+      let l := args.headD .none
+      let some (Value.int n) := args[1]? | throw "TypeError"
+      if n > 3 then push l (.int n)
+      let size (ys : List Value) : Int := if short then -1 else ys.length
+      push l (.int (size (← content l)))
+      return .int (size (← content l) * n)
     if f == .other 104 then return .int (-1)
     if f == .other 103 then return .int (-xs.length)
     if f == .other 101 && short then return .int 0
@@ -324,6 +372,7 @@ def host : Host String Held where
   item _ k := do
     bind (← get).rest.watch
     match cell? (← get) (.dict 3) with | some (.dict d) => return (d.lookup k).getD .none | _ => throw "KeyError"
+  pick _ _ := throw "pick"
   append _ _ := throw "append"
   same _ _ _ := false
   bin _ _ _ := throw "bin"
@@ -440,6 +489,7 @@ def host : Host String Held where
   call f args := do let w ← get; result s!"{name w f}({", ".intercalate (args.map (name w))})"
   attr v n := do result s!"{name (← get) v}.{n}"
   item v k := do result s!"{name (← get) v}[{k}]"
+  pick v k := do let w ← get; result s!"{name w v}[{name w k}]"
   append v x := do
     let w ← get
     note s!"{name w v}.append"
@@ -480,7 +530,7 @@ class Noting:
         return self.note(f"{self.text}.{name}")
 
     def __getitem__(self, key):
-        return self.note(f"{self.text}[{key}]")
+        return self.note(f"{self.text}[{noted(key)}]")
 
     def __call__(self, *args):
         return self.note(f"{self.text}({', '.join(map(noted, args))})")
@@ -512,7 +562,7 @@ def random_program(r, name):
     held = ["a", "b", "c"]
 
     def exp(depth):
-        k = r.randrange(9) if depth else 0
+        k = r.randrange(12) if depth else 0
         if k < 2:
             return r.choice(held)
         if k == 2:
@@ -524,6 +574,12 @@ def random_program(r, name):
         if k < 7:
             first = exp(depth - 1)
             return f"weighted({first})" if k == 5 else f"above({first}, {r.choice([exp(depth - 1), '3'])})"
+        if k == 9:
+            return f"{exp(depth - 1)}[{r.choice([exp(depth - 1), '4'])}]"
+        if k == 10:
+            return f"{exp(depth - 1)}.{r.choice('xyz')}({', '.join(exp(depth - 1) for _ in range(r.randrange(3)))})"
+        if k == 11:
+            return f"logged({exp(depth - 1)}, {r.choice([exp(depth - 1), '3'])})"
         return f"({exp(depth - 1)} {r.choice('+-*')} {r.choice([exp(depth - 1), '2'])})"
 
     def body(depth, pad):
@@ -609,7 +665,7 @@ def main():
             assert set(info["proved"]["axioms"]) <= {"propext", "Classical.choice", "Quot.sound"}
             assert "compiled Lean" in info["remark"]
             count += runs(name, code)
-            altered = {"mixed": ALTERED, "early": ALTERED_EARLY}.get(name, {})
+            altered = {"mixed": ALTERED, "early": ALTERED_EARLY, "ledger": ALTERED_LEDGER}.get(name, {})
             module = ast.parse(MODULE + source)
             kept = {n.name for n in module.body if isinstance(n, ast.FunctionDef)}
             ir = s.to_json_ir(outline(module, kept)) if altered else None  # as `split` gives it to the backend
@@ -620,7 +676,7 @@ def main():
                     wrong = wrong.replace(old, new) if what == "i for i + 1" else wrong.replace(old, new, 1)
                 verdict = s.certify(ir, info["certificate"], wrong)
                 assert verdict["result"] and not verdict["accepted"] and verdict["stage"] == "emitted", (what, verdict)
-            for what, change in FORGED.items() if name == "mixed" else ():
+            for what, change in {"mixed": FORGED, "ledger": FORGED_LEDGER}.get(name, {}).items():
                 forged = copy.deepcopy(info["certificate"])
                 change(forged)
                 verdict = s.certify(ir, forged, code)
@@ -636,8 +692,8 @@ def main():
             info, code = split(s, (MODULE + before + source).encode(), "f")
             assert code is None and part in str(info.get("detail")) + str(info.get("error")), (source, info)
     print(f"{len(SPLIT)} programs split and proved, {count} runs as CPython; {orders} operations of programs made at "
-          f"random in the same order; {len(ALTERED) + len(ALTERED_EARLY)} altered programs, "
-          f"{len(FORGED)} forged certificates and {len(REFUSED)} programs refused")
+          f"random in the same order; {len(ALTERED) + len(ALTERED_EARLY) + len(ALTERED_LEDGER)} altered programs, "
+          f"{len(FORGED) + len(FORGED_LEDGER)} forged certificates and {len(REFUSED)} programs refused")
 
 
 if __name__ == "__main__":
