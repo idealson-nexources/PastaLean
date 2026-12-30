@@ -18,3 +18,5 @@
 | a truth value that a loop changes | `staircase`, `toggles` | all taken by `blocks`, unchanged |
 | `xs.remove(e)` | `guest_list`, `swap_shift` | all taken by `blocks`, unchanged |
 | a comparison of three parts or more, whose middle may write | `thermostat`, `podium` | all taken by `blocks`, unchanged |
+| `^`, `&`, `\|`, `~`, `<<`, `>>`, `**` | `flag_word`, `dice` | chosen; the rule is not written yet |
+| a loop that names each list of a list of lists | `pantry`, `benches` | chosen; the rule is not written yet |

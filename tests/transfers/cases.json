@@ -212,6 +212,45 @@
     "s = [4]; ordered(s)",
     "s = [5, 4]; ordered(s)"
    ]
+  },
+  {
+   "file": "flag_word.py",
+   "for": "blocks: operations on bits, powers",
+   "calls": [
+    "f = [1, 0, 3]; pack(f, 0)",
+    "f = []; pack(f, -1)",
+    "f = [-1, 2, -3, 4]; pack(f, 9223372036854775807)",
+    "f = [7]; pack(f, -4)"
+   ]
+  },
+  {
+   "file": "dice.py",
+   "for": "blocks: operations on bits, powers",
+   "calls": [
+    "o = []; rolls(o, 7, 3)",
+    "o = [1]; rolls(o, -5, 2)",
+    "o = []; rolls(o, 18446744073709551616, 4)",
+    "o = [2]; rolls(o, 3, 0)"
+   ]
+  },
+  {
+   "file": "pantry.py",
+   "for": "blocks: a loop that names each list of a list of lists",
+   "calls": [
+    "a = [1]; b = []; j = [a, b, a]; top_up(j, 2)",
+    "j = []; top_up(j, 5)",
+    "a = [3, 4]; b = [-1]; j = [a, b]; top_up(j, -1)"
+   ]
+  },
+  {
+   "file": "benches.py",
+   "for": "blocks: a loop that names each list of a list of lists",
+   "calls": [
+    "a = [1, 2]; b = [3]; b2 = [a, b]; seat(b2, 9)",
+    "a = [1, 2]; b2 = [a, a]; seat(b2, 9)",
+    "b2 = []; seat(b2, 9)",
+    "a = []; b2 = [a, a]; seat(b2, 4)"
+   ]
   }
  ]
 }
