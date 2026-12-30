@@ -498,6 +498,7 @@ partial def close (simplify : TacticM Unit) (fuel : Nat) (fresh : Bool := false)
     let same ← try
         evalTactic (← `(tactic| with_reducible first
           | (refine loop_congr (fun _ _ => ?_) (fun _ => ?_))
+          | (refine loop_last (fun _ _ => ?_))
           | (refine ite_both (fun _ => ?_) (fun _ => ?_))
           | (refine congrArg (Bind.bind _) (funext fun _ => ?_))
           | rfl))

@@ -683,6 +683,10 @@ theorem loop_congr {ρ σ α β : Type} [ForIn (HeapM V) ρ α] {l : ρ} {s : σ
     {h k : σ → HeapM V β} (turn : ∀ a s, f a s = g a s) (rest : ∀ s, h s = k s) :
     (forIn l s f >>= h) = (forIn l s g >>= k) := by
   rw [funext fun a => funext (turn a), funext rest]
+/-- The same, when the function ends with the loop. -/
+theorem loop_last {ρ σ α : Type} [ForIn (HeapM V) ρ α] {l : ρ} {s : σ} {f g : α → σ → HeapM V (ForInStep σ)}
+    (turn : ∀ a s, f a s = g a s) : forIn l s f = forIn l s g := by
+  rw [funext fun a => funext (turn a)]
 
 /-- A function that touches no memory is emitted as a value: its steps, one after the other as actions. -/
 theorem lift_bind {α β : Type} (x : Id α) (k : α → Id β) :

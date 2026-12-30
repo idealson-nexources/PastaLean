@@ -105,6 +105,11 @@ ADMITTED = [
      "    for i in range(n):\n        s -= xs[i] // 3 % 1000\n    return s % 1000000007 - s // 7\n",
      [("a=[9223372036854775807,-9223372036854775807]", "a, 2"), ("a=[5,-7,2]", "a, 3"), ("a=[1]", "a, 2"), ("a=[]", "a, 0")],
      [("(1000 : Int)", "(1001 : Int)"), ("(3 : Int)", "(4 : Int)")]),
+    # A truth value that nobody reads, in a branch of a loop that ends the function.
+    ("def unread(xs: list[int], k: int) -> int:\n    for i in range(3):\n        if k == 0:\n            xs.append(1)\n        else:\n"
+     "            b = k != 2\n            k *= 2\n        if k != 1:\n            xs.append(2)\n    return k\n",
+     [("a=[]", "a, 0"), ("a=[]", "a, 1"), ("a=[]", "a, 2")],
+     [("__hc_l (1 : Int)", "__hc_l (2 : Int)"), ("k *ₚ (2 : Int)", "k")]),
     # Truth values: `and` and `or` stop, `not`, a comparison of three parts, a call that writes in a condition.
     ("def between(a: int, b: int, c: int) -> bool:\n    return a < b <= c\n\ndef push(xs: list[int], n: int) -> bool:\n    if between(0, n, 9):\n"
      "        xs.append(n)\n        return True\n    raise ValueError(\"no\")\n\ndef both(xs: list[int], n: int) -> bool:\n"
