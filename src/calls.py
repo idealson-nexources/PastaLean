@@ -396,10 +396,15 @@ def settle(obligations, facts, source, types):
     if facts is not None:
         if not isinstance(facts, dict) or facts.get("schema") != FACTS_SCHEMA or not isinstance(facts.get("facts"), list):
             raise FactRefused("the list of facts has another schema")
+        if more := sorted(map(str, set(facts) - {"schema", "facts"})):
+            raise FactRefused(f"the list of facts has another schema: {', '.join(more)}")
         for f in facts["facts"]:
             if not isinstance(f, dict):
                 raise FactRefused("a fact that is no object")
             name = f.get("obligation")
+            # What this reader does not know may be a condition: it is never passed over.
+            if more := sorted(map(str, set(f) - {"obligation", "conclusion", "source", "status", "certificate"})):
+                raise FactRefused(f"{name}: unknown field {', '.join(more)}")
             if f.get("source") != source:
                 raise FactRefused(f"{name}: about another source")
             if not isinstance(name, str) or name not in asked:

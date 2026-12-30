@@ -75,7 +75,7 @@ argument must have the type of its parameter by the rules: `note(xs, True)` with
 |---|---|
 | no fact for an obligation, `types="facts"` | refused, `argument-type-unjustified`; `detail` names each obligation that is not met |
 | `status: "unverified"` | the same: what a type inference says alone is no fact |
-| another `source`, another `conclusion`, an unknown `obligation`, another `status`, `verified` without `certificate`, another `schema` | refused, `fact-refused`, in both modes |
+| another `source`, another `conclusion`, an unknown `obligation`, another `status`, `verified` without `certificate`, another `schema`, a field that is not in the example above, in the list or in a fact | refused, `fact-refused`, in both modes |
 | the same fact with another `certificate` | the same program; the reference is repeated in the answer |
 
 PastaLean does not open the certificates: `verified` is the word of the caller, who must have checked the proof and

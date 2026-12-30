@@ -214,7 +214,8 @@ the first does.
 
 - `Blocks.table fns n` is the meaning, a tree where each step holds what comes after it. Theorem at each translation: as for `calls`,
   `∀ x₀ …, f x₀ … = (table fns n).int [x₀, …]`, whatever the aliases. The state of a loop is the tuple of the integers that its
-  body changes, on both sides: the loops are equal turn by turn, whether they end or not.
+  body changes, on both sides: the loops are equal turn by turn, whether they end or not:
+  `for x in xs: xs.append(x)` ends in neither.
 - `table_good`, `inner_arguments` (`BlocksSound.lean`): as for `calls`, with `ZeroDivisionError`, and the `OverflowError` of `pop`, among the ends; and the function ends. They
   hold of the functions without a loop over a list that may change; one with such a loop calls nothing and nothing calls it.
 - The same theorems say that a function changes only what its arguments lead to, or what it has made.

@@ -376,11 +376,13 @@ def facts(s):
     for types in ("facts", "rules"):
         for change, part in [(dict(conclusion="exact-str"), "is asked"), (dict(source=digest(b"other")), "another source"),
                              (dict(status="proved"), "status"), (dict(certificate=None), "no certificate"),
-                             (dict(obligation="twice@9:9/0"), "no such obligation")]:
+                             (dict(obligation="twice@9:9/0"), "no such obligation"),
+                             (dict(writes=[]), "unknown field writes"), (dict(kind="write"), "unknown field kind")]:
             wrong = copy.deepcopy(given)
             wrong["facts"][2].update(change)
             ask(wrong, types, "fact-refused", part)
         ask({**given, "schema": 2}, types, "fact-refused", "schema")
+        ask({**given, "assumes": []}, types, "fact-refused", "assumes")
     # A comment more, and the facts of the first text say nothing.
     other, result = s.strict_candidate(source + b"# more\n", facts=given)
     assert result is None and other["reason"] == "fact-refused"
