@@ -6,6 +6,7 @@ the digests are given for traceability. The caller must discharge the listed fac
 Annotations alone do not establish the types of values at a call site.
 """
 import ast
+import copy
 import hashlib
 import io
 import json
@@ -551,13 +552,16 @@ def candidate(session, source: bytes, requested="auto", facts=None, types="rules
     except (UnicodeError, SyntaxError):
         return reject("invalid-source")
     from . import calls
+    from .annotate import with_texts_read
+    # `"int"` says what `int` says: the backend is then given the tree, since the text has not these types.
+    quoted = with_texts_read(tree)
     several = len(tree.body) > 1 and all(isinstance(n, ast.FunctionDef) for n in tree.body)
     if not several and (len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef)):
         return reject("single-function-required")
     if several and entry is None and len(roots := calls.entries(tree)) > 1:
         return each_entry(session, source, requested, facts, types, roots)
     if several or facts is not None or entry is not None:
-        return file_candidate(session, text, tree, info, reject, facts, types, entry)
+        return file_candidate(session, text, tree, info, reject, facts, types, entry, quoted)
     fn = tree.body[0]
     info.update(name=fn.name, span=span(fn), nodes=[
         [type(n).__name__, span(n)] for n in ast.walk(fn) if hasattr(n, "lineno")
@@ -568,18 +572,18 @@ def candidate(session, source: bytes, requested="auto", facts=None, types="rules
         info["detail"] = str(why)
         # A loop that writes for the caller, an item write, a truth value: only `calls.py` and `blocks.py` read them.
         if type(why) is Outside and str(why) not in ("signature", "name-capture"):
-            return file_candidate(session, text, tree, info, reject, facts, types, entry)
+            return file_candidate(session, text, tree, info, reject, facts, types, entry, quoted)
         return reject("local-list-escapes" if isinstance(why, Escapes) else "unsupported-effects-or-types")
     mode = certificate["mode"]
     info.update(rule=rule, mode=mode, facts=labels(certificate["facts"]), certificate=certificate)
     if requested not in ("auto", mode):
         return reject("observable-state-requires-heap" if mode == "heap" else "mode-outside-rule")
-    info, result = certified(session, text, info, reject)
+    info, result = certified(session, text, info, reject, copy.deepcopy(tree) if quoted else None)
     if result is None and requested in ("auto", "heap"):
         # An index that nothing keeps inside, a loop in a loop: `blocks.py` says how these end.
         other = dict(schema=1, source=info["source"], requested=requested, mode=None, rule=None, facts=[], span=None,
                      status="refused", reason=None)
-        again = file_candidate(session, text, tree, other, lambda why: (other.update(reason=why) or other, None), facts, types, entry)
+        again = file_candidate(session, text, tree, other, lambda why: (other.update(reason=why) or other, None), facts, types, entry, quoted)
         if again[1] is not None:
             return again
     return info, result
@@ -603,7 +607,7 @@ def each_entry(session, source, requested, facts, types, roots):
     return info, result
 
 
-def file_candidate(session, text, tree, info, reject, facts, types, entry):
+def file_candidate(session, text, tree, info, reject, facts, types, entry, quoted=False):
     """Functions that call each other: the rule `calls`, or `blocks` for what the first does not read."""
     from . import blocks, calls
     info.update(rule="calls", types=types, obligations=[], given=[], nodes=[
@@ -654,7 +658,7 @@ def file_candidate(session, text, tree, info, reject, facts, types, entry):
         return reject("argument-type-unjustified")
     if info["requested"] not in ("auto", "heap"):
         return reject("observable-state-requires-heap")
-    return certified(session, text, info, reject, typed if info["given"] else None)
+    return certified(session, text, info, reject, typed if info["given"] or quoted else None)
 
 
 def certified(session, text, info, reject, tree=None):

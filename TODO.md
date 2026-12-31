@@ -165,6 +165,9 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   answer `Unsupported`, which is no exception of Python. Structural equality needs a check of
   the depth that CPython reaches (`RecursionError` on a cycle).
 
+- **Types written in a source** ([docs/annotate.md](docs/annotate.md)). Only modules that hold `def` and nothing else, with
+  headers on one line. `strict_candidate` and `diagnose` read `"list[int]"` as `list[int]`; a file with `modules` or `summaries`
+  (`src/modules.py`) and `split.py` do not yet.
 - **Strict candidates** ([docs/strict-rules.md](docs/strict-rules.md)). The rules cover one straight
   function (exact integers with `+ - *`, `len`, `append` at a parameter or at a constant element of it,
   `ValueError` with a literal) or one function on integers and lists with branches, locals and loops over
