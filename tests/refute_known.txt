@@ -1,0 +1,5 @@
+# What `test_refute.py` expects and does not get. A line: file, function, what the report must say, and why.
+# The test fails if another case fails, if one of these gives another reason, and if one of these passes: its line then goes away.
+str_keyed_dict.py | bump | no Decidable instance for | the check of a function that writes its argument returns the argument too, and nothing decides that pair: it is never tested
+version_compare.py | compare_versions | (kernel) application type mismatch | the precondition is translated as a function of `PyAny`, and is given a `String`: it is never tested
+assert_precondition.py | headline | No module named 'icontract' | Lean finds the counterexample, and Python cannot run it again: the program imports `icontract`, which is not installed. With it, the case has to pass

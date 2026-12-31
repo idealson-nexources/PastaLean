@@ -95,16 +95,14 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **A loop variable read after its loop** is refused when a name around the function has it, for Lean would read that one; without such a name Lean refuses the text.
 - **More ends of `while`**: a length that goes down with `pop`, a binary search, a step that is a name known to be positive.
 
-- **Five `tests/test_refute.py` cases fail with `PASTALEAN_BACKEND=interpreted`** (the same five before the rule
-  `blocks`; the native backend was not tried):
-  - `assert_precondition.py:headline`: Lean finds the counterexample, and the replay in Python dies because the optional
-    `icontract` is not installed. Install it, or skip the case as CrossHair's is.
+- **Three `tests/test_refute.py` cases are known to fail**, in `tests/refute_known.txt`, which the test compares with what the report says:
   - `str_keyed_dict.py:bump`: never tested, `no Decidable instance for runPure (pl_chk_bump …)`. Suspect the threaded
     return (`bump` hands back `(d, d)` and `obligations.py` renames `__return__` with no idea that the value moved to `.1`).
   - `version_compare.py:compare_versions`: never tested, the kernel refuses the statement: the precondition is a function
     of `PyAny`, and is given a `String`.
-  - `regex_near_miss.py`, `exponent_sign.py`: they depend on the speed of the machine. The search stops at about 2 s: run
-    alone, with 60000 tests allowed, both are `REFUTED`; in the whole run they are missed, once after some 500 tests.
+  - `assert_precondition.py:headline`: Lean finds the counterexample, and the replay in Python needs the optional `icontract`.
+- **`pastalean refute` stops on the clock**, 4 s and half a millisecond for each test: on a slow machine `regex_near_miss.py` and `exponent_sign.py` are then
+  missed (2 417 tests of 20 000). The test gives it the time, and its number of tests is what ends a search; who uses the command has to do so (`time_ms`).
 - **A tuple whose last part is a tuple, shown where its type is not known**: `print`, `str`, `len`, an f-string, `raise` and `==` refuse
   `(a, (b, c))` when `src/transpile/tuple_shapes.py` knows the type (names with an inferred type, literals, `items`, `enumerate`,
   `zip`, comprehensions, `map`, annotated functions and methods). A field of an object, a lambda, `next(iter(d.values()))` or the result
