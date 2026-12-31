@@ -32,3 +32,5 @@
 | `enumerate` | `roll_call`, `seat_tax` | both taken by `blocks`, unchanged |
 | `while`, with a proof that it ends | `thaw`, `meeting` | both taken by `blocks`, unchanged |
 | `list[bool]` | `lamp_row`, `attendance` | chosen; the rule is not written yet. Written without this form, both are taken |
+| `import m` and `m.f(x)` | `tests/modules/clinic`, `tests/modules/nursery` | chosen; the rule is not written yet |
+| a module that imports another one | `tests/modules/bakery`, `tests/modules/harbor` (which needs `m.f(x)` too, and reaches one module by two ways) | chosen; the rule is not written yet |

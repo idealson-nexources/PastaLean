@@ -1,0 +1,5 @@
+arrive 2 [1, 7] 7 3
+arrive -1 [1, 2, 3] 7 3
+treat 4 [5] [45] 90
+treat IndexError [] [1] 90
+treat 6 [3, 5] [3, 5] 11
