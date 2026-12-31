@@ -44,6 +44,8 @@ structure Reader where
   before : Array Named
   /-- Every function of the module: none of these names may be bound. -/
   module : Array String
+  /-- How many loops this point is in. -/
+  turns : Nat := 0
   obligations : Array Json := #[]
   writes : Array String := #[]
   /-- What was read, in the order of the source. -/
@@ -240,12 +242,26 @@ def Block.breaks : Block → Bool
   | .stop => true
   | .set _ _ k | .bind _ _ k | .mark _ _ k | .push _ _ k | .remove _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k
   | .drop _ k => k.breaks
-  | .ite _ a b | .loopElse _ _ _ _ a b => a.breaks || b.breaks
-  | .loop _ _ _ _ k => k.breaks
+  | .ite _ a b | .loopElse _ _ _ _ a b | .loopElseOut _ _ _ _ _ a b => a.breaks || b.breaks
+  | .loop _ _ _ _ k | .loopOut _ _ _ _ _ k => k.breaks
   | _ => false
+
+/-- The kind of the results that a turn of the loop with this body gives, when it may end the function. -/
+def Block.leaves : Block → Option Res
+  | .out r _ | .loopOut r .. | .loopElseOut r .. => some r
+  | .set _ _ k | .bind _ _ k | .mark _ _ k | .push _ _ k | .remove _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k
+  | .drop _ k | .loop _ _ _ _ k => k.leaves
+  | .ite _ a b | .loopElse _ _ _ _ a b => a.leaves <|> b.leaves
+  | _ => none
 
 /-- What a list of statements does before `k`, the rest. -/
 abbrev Part := Block → Block
+
+def Source.text : Source → String
+  | .range n => s!"range({n.text})" | .items xs => xs.text | .kept xs => s!"kept({xs.text})"
+  | .steps a b s => s!"range({a.text}, {b.text}, {s.text})"
+  | .numbered _ xs a => s!"enumerate({xs.text}, {a.text})" | .numberedKept _ xs a => s!"enumerate(kept({xs.text}), {a.text})"
+  | .during c => c.text
 
 /-- The functions read so far, as `Known` has them. -/
 def Reader.fns (s : Reader) : List Fn := (s.before.toList.map (·.fn)).reverse
@@ -273,14 +289,15 @@ partial def readPart (j : Json) (last : Bool) : R Part := do
   | "Return" =>
     unless last do throw "code after return"
     let v := field j "value"
-    if isEmpty v then say "return; "; return fun _ => .ret
-    let (a, b) ← match ← kindOf v with
-      | .int => do let a ← readInt v; pure (a, Block.retInt a)
-      | .ints => do let a ← readRefTerm v; pure (a, Block.retRef a)
-      | .bool => do let a ← readBool v; pure (a, Block.retBool a)
+    let inTurn := (← get).turns > 0
+    if isEmpty v then say "return; "; return fun _ => if inTurn then .out .none .nil else .ret
+    let (a, b, r) ← match ← kindOf v with
+      | .int => do let a ← readInt v; pure (a, Block.retInt a, Res.int)
+      | .ints => do let a ← readRefTerm v; pure (a, Block.retRef a, Res.ref)
+      | .bool => do let a ← readBool v; pure (a, Block.retBool a, Res.bool)
       | .rows => throw "a list of lists is returned"
     say s!"return {a.text}; "
-    return fun _ => b
+    return fun _ => if inTurn then .out r a else b
   | "Raise" =>
     unless last do throw "code after raise"
     match readExit ⟨#[], #[]⟩ j with
@@ -369,32 +386,66 @@ partial def readPart (j : Json) (last : Bool) : R Part := do
     let after := if ends (items j "body") then b else if ends (items j "orelse") then a else a.filter b.contains
     modify fun s => { s with bound := after }
     return fun k => .ite c (yes k) (no k)
-  | "For" =>
+  | "For" | "While" =>
     let r := field j "iter"
-    let src ← if kind r == "Range" then
+    -- `numbered`: the pair of names that `enumerate` binds.
+    let (src, names) ← if kind j == "While" then
+        pure (Source.during (← readBool (field j "test")), #[])
+      else if kind r == "Range" then
         unless text (field r "func") "id" == "range" && isEmpty (field r "keywords") do throw "loop"
-        let #[n] := items r "args" | throw "range with a start"
-        Source.range <$> readInt n
-      else Source.items <$> readRefTerm r
+        let src ← match items r "args" with
+          | #[n] => Source.range <$> readInt n
+          | #[a, b] => do pure (Source.steps (← readInt a) (← readInt b) (.lit 1))
+          | #[a, b, s] => do pure (Source.steps (← readInt a) (← readInt b) (← readInt s))
+          | _ => throw "number of arguments of range"
+        pure (src, #[field j "target"])
+      else if kind r == "Call" && text (field r "func") "id" == "enumerate" then
+        unless kind (field r "func") == "Name" && kind (field j "target") == "Tuple" do throw "loop"
+        let names := items (field j "target") "elts"
+        unless names.size == 2 do throw "target"
+        let named := field r "keywords"
+        let (xs, start) ← match items r "args", field named "start" with
+          | #[xs], .null => unless isEmpty named do throw "call"
+                            pure (xs, none)
+          | #[xs], a => unless named == Json.mkObj [("start", a)] do throw "call"
+                        pure (xs, some a)
+          | #[xs, a], .null => unless isEmpty named do throw "call"
+                               pure (xs, some a)
+          | _, _ => throw "number of arguments of enumerate"
+        let xs ← readRefTerm xs
+        let a ← match start with | some a => readInt a | none => pure (.lit 0)
+        pure (.numbered 0 xs a, names)
+      else pure (Source.items (← readRefTerm r), #[field j "target"])
     let old := (← get).bound
     let said := (← get).said
-    modify fun s => { s with said := "" }
-    let ((i, body), _) ← inside do return (← bindName (field j "target") .int, ← readParts (items j "body").toList)
+    modify fun s => { s with said := "", turns := s.turns + 1 }
+    let ((is, body), _) ← inside do return (← names.mapM (bindName · .int), ← readParts (items j "body").toList)
+    let i := is.back?.getD 0
+    if is.size == 2 && is[0]! == i then throw "one name for the number and the item"
     let body := body .next
     let fns := (← get).fns
-    let src := match src with | .items xs => if body.quiet ⟨[], [], [], [], fns⟩ then .kept xs else src | _ => src
-    modify fun s => { s with said := said ++ s!"for v{i} in {match src with
-      | .range n => s!"range({n.text})" | .items xs => xs.text | .kept xs => s!"kept({xs.text})"}: [" ++ s.said ++ "]" }
+    let quiet := body.quiet ⟨[], [], [], [], fns⟩
+    let src := match src with
+      | .items xs => if quiet then .kept xs else src
+      | .numbered _ xs a => if quiet && a.quiet ⟨[], [], [], [], fns⟩ then .numberedKept is[0]! xs a else .numbered is[0]! xs a
+      | _ => src
+    let head := if is.isEmpty then "while" else s!"for {", ".intercalate (is.toList.map (s!"v{·}"))} in"
+    modify fun s => { s with turns := s.turns - 1, said := said ++ s!"{head} {src.text}: [" ++ s.said ++ "]" }
     let names := (← get).names
     let state := (List.range names.size).filterMap fun x =>
-      if old.contains x && (i :: body.sets).contains x then some (x, names[x]!.2 == .bool) else none
+      if old.contains x && (is.toList ++ body.sets).contains x then some (x, names[x]!.2 == .bool) else none
+    if let .during c := src then
+      let refs := (List.range names.size).filter fun x => names[x]!.2 == .ints
+      unless c.finishes ⟨[], [], refs, [], fns⟩ state body do throw "a while whose end is not proved"
     let other := (items j "orelse").toList
-    if other.isEmpty then say "; "; return .loop i src state body
+    let loop := match body.leaves with | none => Block.loop i src state body | some r => .loopOut r i src state body
+    let loopElse := match body.leaves with | none => Block.loopElse i src state body | some r => .loopElseOut r i src state body
+    if other.isEmpty then say "; "; return loop
     say " else: ["
     let (other, _) ← inside (readParts other)
     say "]; "
     -- Without a `break` the `else` is what comes next.
-    return if body.breaks then fun k => .loopElse i src state body (other k) k else fun k => .loop i src state body (other k)
+    return if body.breaks then fun k => loopElse (other k) k else fun k => loop (other k)
   | k => throw s!"statement {k}"
 end
 
@@ -408,8 +459,8 @@ def Block.size : Block → Nat
   | .set _ _ k | .bind _ _ k | .mark _ _ k | .push _ _ k | .remove _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k
   | .drop _ k => k.size + 1
   | .ite _ a b => a.size + b.size + 1
-  | .loop _ _ _ a k => a.size + k.size + 1
-  | .loopElse _ _ _ a k b => a.size + k.size + b.size + 1
+  | .loop _ _ _ a k | .loopOut _ _ _ _ a k => a.size + k.size + 1
+  | .loopElse _ _ _ a k b | .loopElseOut _ _ _ _ a k b => a.size + k.size + b.size + 1
   | _ => 1
 
 def isBool (j : Json) : Bool := kind j == "Name" && text j "id" == "bool"
@@ -447,7 +498,12 @@ def Term.any (p : Term → Bool) (a : Term) : Bool := p a || match a with
   | .either a b | .chain a b | .link _ a b => a.any p || b.any p
   | _ => false
 
-def Source.any (p : Term → Bool) : Source → Bool | .range a | .items a | .kept a => a.any p
+def Source.any (p : Term → Bool) : Source → Bool
+  | .range a | .items a | .kept a | .during a => a.any p
+  | .steps a b s => a.any p || b.any p || s.any p
+  | .numbered _ xs a | .numberedKept _ xs a => xs.any p || a.any p
+def Source.ranges : Source → Bool | .range _ | .steps .. => true | _ => false
+def Source.numbers : Source → Bool | .numbered .. | .numberedKept .. => true | _ => false
 
 /-- Does some step of the block satisfy `q`, or some term of it `p`? -/
 def Block.any (q : Block → Bool) (p : Term → Bool) (b : Block) : Bool := q b || match b with
@@ -455,9 +511,9 @@ def Block.any (q : Block → Bool) (p : Term → Bool) (b : Block) : Bool := q b
   | .push a b k | .remove a b k => a.any p || b.any p || k.any q p
   | .put a b c k | .change _ a b c k => a.any p || b.any p || c.any p || k.any q p
   | .ite c a b => c.any p || a.any q p || b.any q p
-  | .loop _ s _ a k => s.any p || a.any q p || k.any q p
-  | .loopElse _ s _ a k b => s.any p || a.any q p || k.any q p || b.any q p
-  | .retInt a | .retRef a | .retBool a => a.any p
+  | .loop _ s _ a k | .loopOut _ _ s _ a k => s.any p || a.any q p || k.any q p
+  | .loopElse _ s _ a k b | .loopElseOut _ _ s _ a k b => s.any p || a.any q p || k.any q p || b.any q p
+  | .retInt a | .retRef a | .retBool a | .out _ a => a.any p
   | _ => false
 
 /-- What the caller of the entry must establish; the names are those of `Calls.File.facts`. -/
@@ -468,7 +524,8 @@ def File.facts (file : File) (entry : Named) : List Json :=
   let calls := term (· matches .call ..) || step (· matches .call ..)
   entry.fn.params.mapIdx (fun i t => .arr #[Calls.conclusion t, i])
     ++ one "builtin-len" (term (· matches .len _ | .rowCount _))
-    ++ one "builtin-range" (step (· matches .loop _ (.range _) .. | .loopElse _ (.range _) ..))
+    ++ one "builtin-range" (step fun | .loop _ s .. | .loopElse _ s .. | .loopOut _ _ s .. | .loopElseOut _ _ s .. => s.ranges | _ => false)
+    ++ one "builtin-enumerate" (step fun | .loop _ s .. | .loopElse _ s .. | .loopOut _ _ s .. | .loopElseOut _ _ s .. => s.numbers | _ => false)
     ++ one "builtin-ValueError" (step (· matches .raise _))
     ++ one "append-succeeds" (step (· matches .push ..))
     ++ one "allocation-unobserved" (term (· matches .new _))

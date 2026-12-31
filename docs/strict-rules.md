@@ -209,21 +209,39 @@ Rule `blocks`, tried when `calls` refuses the file. It has what `calls` has, and
 - `&`, `|`, `^`, `~` on integers of any size (`Bits.lean` proves that the runtime computes `Int.land`, `Int.lor`, `Int.xor`, on two's
   complements without an end); `<<`, `>>` and `**` by a constant from 0 to 1024;
 - names bound to a truth value, also one that a loop changes. A name has one kind: an integer or a truth value;
-- `for i in range(e):` and `for x in xs:`, with `break`, `continue`, `else`, integers that change in the body, writes, calls
-  and loops in it. No `return` in a loop.
+- `for i in range(e):`, `range(a, b)` and `range(a, b, s)` (`ValueError` when `s` is 0), `for x in xs:`,
+  `for i, x in enumerate(xs):`, `enumerate(xs, a)` and `enumerate(xs, start=a)`, with `break`, `continue`, `else`, `return`,
+  integers that change in the body, writes, calls and loops in it;
+- `while c:`, with the same, when its end is proved.
 
 Python's order: in `xs[k] = e` the value, the list, the index; in `xs[k] += e` the list, the index, the item, then `e`,
-and the place is looked at again for the write. The name that a loop binds first is not read after it.
+and the place is looked at again for the write. The name that a loop binds first is not read after it. The
+arguments of `range` and of `enumerate` are evaluated from left to right, once, before the first turn: in
+`enumerate(xs, xs.pop())` the first number is what `pop` gives, and the loop does not see that item.
+
+**The end of a `while`** (`Term.finishes`). The test, or a part of its `and`s, is `lo < hi` or `lo <= hi` (or `>`, `>=`), where both are
+sums and products of integers' names, numbers and `len(xs)`. On each path of a turn that comes back to the test, `lo` goes up or `hi` down, by
+constants (`i += 1`, `n = n - 2`) whose sum is at least 1; or `hi` is one name and becomes `hi // c` with `c` at least 2, when the test says
+that it is positive. The other names of the two do not change; when a length is read, the body changes no list. A
+path that ends with `break`, `return` or `raise` is free. All else is refused with `a while whose end is not proved`: `while True`,
+`while n != 0`, `while len(xs) > 0: xs.pop()`, `while a or b`, a step that is a name, a binary search. `during_good` proves that a loop which passes this
+ends, whatever a call or the test does to the lists; `nears_run` that a turn brings the two sides nearer. So a function with a `while` may be
+called, as the others.
 
 A loop over a list asks for the item at each turn, as in Python, when its body may change a list (`Source.items`): so
 a list that grows has more turns. When the body changes no list that was there before (`Block.quiet`), the certificate says
 `for v in kept(xs)`, a loop over the items of the start (`Source.kept`). `kept_is_live` and `kept_is_live_else` prove that this does what
-the first does.
+the first does. `enumerate` is the same loop with a number: `numbered_is_live`, `numbered_is_live_else`; with a `return` in
+the turns, `asked_is_live_out` and `asked_is_live_out_else`.
+
+A loop with a `return` in its turns has the result in its state, first, `none` until a turn gives one (`Block.loopOut`); what comes after the loop is
+done only when it is still `none`.
 
 - `Blocks.table fns n` is the meaning, a tree where each step holds what comes after it. Theorem at each translation: as for `calls`,
   `∀ x₀ …, f x₀ … = (table fns n).int [x₀, …]`, whatever the aliases. The state of a loop is the tuple of the integers and
   truth values that its body changes, on both sides: the loops are equal turn by turn, whether they end or not:
-  `for x in xs: xs.append(x)` ends in neither.
+  `for x in xs: xs.append(x)` ends in neither. A function that touches no list is emitted as a value, where a loop without an end would be some value and
+  not a run: there `lift_while` asks for the end again, on the emitted turns.
 - `table_good`, `inner_arguments` (`BlocksSound.lean`): as for `calls`, with `ZeroDivisionError`, and the `OverflowError` of `pop`, among the ends; and the function ends. They
   hold of the functions without a loop over a list that may change; one with such a loop calls nothing and nothing calls it.
 - The same theorems say that a function changes only what its arguments lead to, or what it has made.
@@ -233,7 +251,7 @@ the first does.
 `sum_range` for `range(n)` (`IndexError` when `n` is beyond the list), `sum_swing` for what goes up and comes back, however
 large.
 
-Not read: recursion, `while`, slices, `:=`, a list put in another one, lists other than of integers (so no
+Not read: recursion, a `while` whose end is not proved, `range` by name (`step=2`), `for a, b in xs`, slices, `:=`, a list put in another one, lists other than of integers (so no
 `list[bool]`).
 
 ## Above the functions

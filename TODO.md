@@ -83,6 +83,11 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   raises on. A pure runtime check is erased as dead code (`let _ := check x`), so it must travel as a
   value (`PyExcept`); refute does this only for the helpers its preconditions call (`_asserts_raise`).
 
+- **`list[bool]` in the rule `blocks`** (`tests/transfers/lamp_row.py`, `attendance.py`, refused with `list[bool]` in the signature). The meaning
+  has one kind of list of values, `Ref (List Int)`: a second one needs its own cells in `Holds`, `Fit` and `Allowed`, terms and steps for its
+  items, and an instance for the files that have none.
+- **More ends of `while`**: a length that goes down with `pop`, a binary search, a step that is a name known to be positive.
+
 - **Five `tests/test_refute.py` cases fail with `PASTALEAN_BACKEND=interpreted`** (the same five before the rule
   `blocks`; the native backend was not tried):
   - `assert_precondition.py:headline`: Lean finds the counterexample, and the replay in Python dies because the optional

@@ -634,7 +634,7 @@ class Walk:
             case ast.Call(ast.Name("range"), args, _) if "range" not in self.kinds:
                 for a in args:
                     self.expr(a, bound)
-                self.no("law", "range-with-start", src, "no law is written for `range` with a start or a step")
+                self.no("law", "range-with-start", src, "this rule has no `range` with a start or a step")
                 return "int"
         kind = self.expr(src, bound)
         if kind == "ints":

@@ -58,7 +58,7 @@ def isEmpty : Json → Bool
   | .null => true | .arr a => a.isEmpty | .obj o => o.toList.isEmpty | _ => false
 
 /-- Names whose meaning the fragment fixes. A function or a parameter with such a name captures it. -/
-def fixedNames : List String := ["len", "int", "list", "range", "ValueError", "__builtins__"]
+def fixedNames : List String := ["len", "int", "list", "range", "enumerate", "ValueError", "__builtins__"]
 
 def readTy (j : Json) : Read Ty :=
   let isList (j : Json) := kind j == "Subscript" && text (field j "value") "id" == "list"

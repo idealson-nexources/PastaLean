@@ -26,9 +26,9 @@
 | split: a function of the file that captures a variable is refused | `turnstile` (captures nothing), `tasting` (its property does) | `turnstile` is split and proved, `tasting` is refused; both unchanged |
 | a name for a type, above the functions | `tide_table`, `stamp_book` | both taken, unchanged |
 | the text that says what a file or a function is | `tally_sheet`, `night_shift` | both taken, unchanged |
-| `return` in a loop | `first_gap`, `customs` | chosen; the rule is not written yet. Written without this form, both are taken |
-| `range` with a start | `relay`, `rungs` | chosen; the rule is not written yet. Written without this form, both are taken |
-| `range` with a step | `fence`, `patrol` | chosen; the rule is not written yet. Written without this form, both are taken |
-| `enumerate` | `roll_call`, `seat_tax` | chosen; the rule is not written yet. Written without this form, both are taken |
-| `while`, with a proof that it ends | `thaw`, `meeting` | chosen; the rule is not written yet. Written without this form, both are taken |
+| `return` in a loop | `first_gap`, `customs` | both taken by `blocks`, unchanged |
+| `range` with a start | `relay`, `rungs` | both taken by `blocks`, unchanged |
+| `range` with a step | `fence`, `patrol` | both taken by `blocks`, unchanged |
+| `enumerate` | `roll_call`, `seat_tax` | both taken by `blocks`, unchanged |
+| `while`, with a proof that it ends | `thaw`, `meeting` | both taken by `blocks`, unchanged |
 | `list[bool]` | `lamp_row`, `attendance` | chosen; the rule is not written yet. Written without this form, both are taken |

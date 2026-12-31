@@ -10,7 +10,7 @@ from .strict import FIXED, RELATIONS, SIGNS, TYPES, Outside
 
 RESULTS = {**calls.RESULTS, "bool": "bool"}
 #: The facts of the entry besides the types of its parameters, in the order of `BlocksTask.lean`.
-ORDER = ("builtin-len", "builtin-range", "builtin-ValueError", "append-succeeds", "allocation-unobserved", "functions-kept",
+ORDER = ("builtin-len", "builtin-range", "builtin-enumerate", "builtin-ValueError", "append-succeeds", "allocation-unobserved", "functions-kept",
          "calls-succeed")
 WORDS = {ast.FloorDiv: "//", ast.Mod: "%", ast.BitAnd: "&", ast.BitOr: "|", ast.BitXor: "^"}
 #: By a constant only: `<<` is a product and `>>` a division, by a power of 2.
@@ -30,13 +30,12 @@ class Reading(calls.Reading):
 
     def steps(self, body):
         self.bound = set(self.names)
-        self.turns = 0
         if self.result == "?":
             # Without annotation, the first `return` says what the result is.
             if not any(isinstance(n, ast.Return) and n.value is not None for n in ast.walk(self.fn)):
                 self.result = None
         said = self.block(body)
-        self.loops = any(isinstance(n, ast.For) and not self.ranged(n.iter) and not self.quiet(n.body) for n in ast.walk(self.fn))
+        self.loops = any(isinstance(n, ast.For) and not self.ranged(n.iter) and not self.kept(n) for n in ast.walk(self.fn))
         if self.result is not None and self.falls(body):
             raise Outside("end-without-return")
         return said
@@ -51,6 +50,22 @@ class Reading(calls.Reading):
     @staticmethod
     def ranged(node):
         return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "range"
+
+    @staticmethod
+    def numbered(node):
+        """The list and the first number of `enumerate(…)`."""
+        match node:
+            case ast.Call(ast.Name("enumerate"), [xs], []):
+                return xs, ast.Constant(0)
+            case ast.Call(ast.Name("enumerate"), [xs, a], []) | ast.Call(ast.Name("enumerate"), [xs], [ast.keyword("start", a)]):
+                return xs, a
+            case ast.Call(ast.Name("enumerate")):
+                raise Outside("arguments of enumerate")
+
+    def kept(self, loop):
+        """May the list be read once, before the first turn?"""
+        pair = self.numbered(loop.iter)
+        return self.quiet(loop.body + ([pair[1]] if pair else []))
 
     def quiet(self, body):
         """The block changes no list that was there before it: `Block.quiet`."""
@@ -138,14 +153,19 @@ class Reading(calls.Reading):
     def block(self, body):
         return "".join(self.step(node, i == len(body) - 1) for i, node in enumerate(body))
 
+    def loop(self, head, names, inner, other):
+        old = set(self.bound)
+        names = ", ".join(self.bind(x, "int") for x in names)
+        said = f"{head.replace('{}', names, 1)}: [{self.block(inner)}]"
+        self.bound = set(old)
+        return said + (f" else: [{self.inside(other)[0]}]" if other else "") + "; "
+
     def step(self, node, last):
         match node:
             case ast.Pass():
                 return ""
             case ast.Return() | ast.Raise() | ast.Break() | ast.Continue() if not last:
                 raise Outside(f"a statement after {type(node).__name__}")
-            case ast.Return() if self.turns:
-                raise Outside("a return in a loop")
             case ast.Return(None) if self.result is None:
                 return "return; "
             case ast.Return(x) if x is not None and self.result is not None:
@@ -206,25 +226,26 @@ class Reading(calls.Reading):
                 (one, a), (two, b) = self.inside(yes), self.inside(no)
                 self.bound = b if isinstance(yes[-1], ENDS) else a if no and isinstance(no[-1], ENDS) else a & b
                 return f"if {test}: [{one}] else: [{two}]; "
+            case ast.While(test, inner, other):
+                return self.loop(f"while {self.truth(test)}", [], inner, other)
             case ast.For(x, src, inner, other, None):
                 if self.ranged(src):
-                    if len(src.args) != 1 or src.keywords:
-                        raise Outside("range with a start")
+                    if not 1 <= len(src.args) <= 3 or src.keywords:
+                        raise Outside("arguments of range")
                     self.seen.add("builtin-range")
-                    src = f"range({self.integer(src.args[0])})"
+                    parts = [self.integer(a) for a in src.args]
+                    src = f"range({', '.join(parts + ['1'] * (len(parts) == 2))})"
+                elif pair := self.numbered(src):
+                    if not isinstance(x, ast.Tuple) or [type(e) for e in x.elts] != [ast.Name] * 2 or x.elts[0].id == x.elts[1].id:
+                        raise Outside("target of enumerate")
+                    self.seen.add("builtin-enumerate")
+                    xs, a = self.list(pair[0]), self.integer(pair[1])
+                    src = f"enumerate({f'kept({xs})' if self.kept(node) else xs}, {a})"
                 else:
                     src = self.list(src)
-                old = set(self.bound)
-                x = self.bind(x, "int")
-                self.turns += 1
-                said = self.block(inner)
-                src = f"kept({src})" if not src.startswith("range(") and self.quiet(inner) else src
-                said = f"for {x} in {src}: [{said}]"
-                self.turns -= 1
-                self.bound = set(old)
-                if other:
-                    said += f" else: [{self.inside(other)[0]}]"
-                return said + "; "
+                    src = f"kept({src})" if self.kept(node) else src
+                xs = x.elts if src.startswith("enumerate(") else [x]
+                return self.loop(f"for {{}} in {src}", xs, inner, other)
         raise Outside(type(node).__name__)
 
 

@@ -28,7 +28,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-FIXED = {"len", "int", "list", "range", "ValueError", "__builtins__"}  # their meaning is part of the fragment
+FIXED = {"len", "int", "list", "range", "enumerate", "ValueError", "__builtins__"}  # their meaning is part of the fragment
 TYPES = {"int": "int", "list[int]": "ints", "list[list[int]]": "rows"}
 #: What a function gives, in the words of a summary (`modules.py`); a truth value is none of them.
 RESULT_KINDS = {"int": "exact-int", "ints": "live-int-list", None: "none"}
@@ -519,7 +519,7 @@ def straight(fn):
 def labels(facts):
     """The facts without the parameters, in the words of the first witnesses."""
     order = ["exact-int", "exact-bool", "live-int-list", "live-list-of-int-lists", "at-least-edges", "builtin-len",
-             "builtin-range", "builtin-ValueError", "append-succeeds", "allocation-unobserved", "exact-str",
+             "builtin-range", "builtin-enumerate", "builtin-ValueError", "append-succeeds", "allocation-unobserved", "exact-str",
              "live-dict-of-int-lists", "dict-changes-succeed", "functions-kept", "calls-succeed"]
     result = []
     for fact in sorted(facts, key=lambda f: order.index(f[0])):

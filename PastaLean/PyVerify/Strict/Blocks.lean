@@ -60,6 +60,14 @@ inductive Source
   | items (xs : Term)
   /-- A list that the body does not change: its items before the first turn. -/
   | kept (xs : Term)
+  /-- `range(a, b, s)`, with `s = 1` when the source has none. -/
+  | steps (a b s : Term)
+  /-- `enumerate(xs, a)`: the number is `p`; a list that is asked for its item at each turn. -/
+  | numbered (p : Nat) (xs a : Term)
+  /-- The same, when the body does not change the list. -/
+  | numberedKept (p : Nat) (xs a : Term)
+  /-- `while c`, which binds no name. -/
+  | during (c : Term)
   deriving Repr, DecidableEq, Inhabited
 
 /-- A step, and what comes after it. -/
@@ -86,6 +94,11 @@ inductive Block
   | retInt (a : Term) | retRef (a : Term) | retBool (a : Term) | ret | raise (msg : String)
   /-- The end of a turn, and `break`. -/
   | next | stop
+  /-- `return a` in a turn of a loop, for a function whose result is `res`. -/
+  | out (res : Res) (a : Term)
+  /-- A loop with a `return` in its turns: its state has the result first. -/
+  | loopOut (res : Res) (i : Nat) (src : Source) (state : List Slot) (body k : Block)
+  | loopElseOut (res : Res) (i : Nat) (src : Source) (state : List Slot) (body k broken : Block)
   deriving Repr, DecidableEq, Inhabited
 
 structure Fn where
@@ -122,11 +135,50 @@ def popError (xs : List Int) (k : Int) : PyException :=
   if -2 ^ 63 ≤ k ∧ k < 2 ^ 63 then .Raise "IndexError" (if xs.length = 0 then "pop from empty list" else "pop index out of range")
   else .Raise "OverflowError" "Python int too large to convert to C ssize_t"
 def removeError : PyException := .Raise "ValueError" "list.remove(x): x not in list"
+def stepError : PyException := .Raise "ValueError" "range() arg 3 must not be zero"
 def quoError : PyException := .Raise "ZeroDivisionError" "integer division or modulo by zero"
 def remError : PyException := .Raise "ZeroDivisionError" "integer modulo by zero"
 
 /-- The place of the item `k`, from the end if `k` is negative. -/
 def spot (xs : List Int) (k : Int) : Nat := (if k < 0 then k + xs.length else k).toNat
+
+/-- How many turns `range(a, b, s)` has. -/
+def stepCount (a b s : Int) : Nat := if 0 < s then ((b - a + s - 1) / s).toNat else ((a - b - s - 1) / -s).toNat
+/-- The integers of `range(a, b, s)`: `mem_stepped`. -/
+def stepped (a b s : Int) : List Int := (List.range (stepCount a b s)).map fun k : Nat => a + k * s
+
+theorem mem_stepped {a b s x : Int} (h : s ≠ 0) :
+    x ∈ stepped a b s ↔ ∃ k : Nat, x = a + k * s ∧ if 0 < s then x < b else b < x := by
+  simp only [stepped, List.mem_map, List.mem_range, stepCount]
+  refine exists_congr fun k => ?_
+  by_cases p : 0 < s
+  · simp only [p, ↓reduceIte, eq_comm (a := x)]
+    refine ⟨fun ⟨lt, e⟩ => ⟨e, ?_⟩, fun ⟨e, lt⟩ => ⟨?_, e⟩⟩
+    · have : ((k : Int) + 1) ≤ (b - a + s - 1) / s := by omega
+      have := (Int.le_ediv_iff_mul_le p).mp this
+      rw [Int.add_mul] at this; omega
+    · have : ((k : Int) + 1) ≤ (b - a + s - 1) / s := (Int.le_ediv_iff_mul_le p).mpr (by rw [Int.add_mul]; omega)
+      omega
+  · have q : 0 < -s := by omega
+    simp only [p, ↓reduceIte, eq_comm (a := x)]
+    have m : (k : Int) * -s = -(k * s) := Int.mul_neg ..
+    refine ⟨fun ⟨lt, e⟩ => ⟨e, ?_⟩, fun ⟨e, lt⟩ => ⟨?_, e⟩⟩
+    · have : ((k : Int) + 1) ≤ (a - b - s - 1) / -s := by omega
+      have := (Int.le_ediv_iff_mul_le q).mp this
+      rw [Int.add_mul] at this; omega
+    · have : ((k : Int) + 1) ≤ (a - b - s - 1) / -s := (Int.le_ediv_iff_mul_le q).mpr (by rw [Int.add_mul]; omega)
+      omega
+
+/-- The pairs of `enumerate(xs, n)`. -/
+def numberedFrom (n : Int) : List Int → List (Int × Int)
+  | [] => [] | x :: xs => (n, x) :: numberedFrom (n + 1) xs
+theorem numbered_get : ∀ (xs : List Int) (n : Int) (k : Nat), (numberedFrom n xs)[k]? = xs[k]?.map fun x => (n + k, x)
+  | [], _, _ => by simp [numberedFrom]
+  | x :: xs, n, 0 => by simp [numberedFrom]
+  | x :: xs, n, k + 1 => by
+    simp only [numberedFrom, List.getElem?_cons_succ, numbered_get xs (n + 1) k]
+    refine congrArg (Option.map · _) (funext fun _ => ?_)
+    simp only [Prod.mk.injEq, and_true]; omega
 
 /-! The state of a loop. `Slots` holds the names alone; `Tup B` the names, then something more. -/
 
@@ -262,6 +314,11 @@ def Term.runInts (T : Table V) (e : Env) (r : REnv) (w : WEnv) : Term → HeapM 
 end
 
 /-- What is done where a path ends: in the function, or in a turn of a loop. -/
+@[reducible] def Res.type : Res → Type | .int => Int | .ref => Ref (List Int) | .bool => Bool | .none => Unit
+/-- A result, if it is one of the kind that is asked for. -/
+def Res.same : (a b : Res) → a.type → Option b.type
+  | .int, .int, v => some v | .ref, .ref, v => some v | .bool, .bool, v => some v | .none, .none, v => some v | _, _, _ => Option.none
+
 structure Ends (V γ : Type) where
   int : Int → HeapM V γ := fun _ => misuse
   ref : Ref (List Int) → HeapM V γ := fun _ => misuse
@@ -269,6 +326,8 @@ structure Ends (V γ : Type) where
   unit : HeapM V γ := misuse
   next : Env → HeapM V γ := fun _ => misuse
   stop : Env → HeapM V γ := fun _ => misuse
+  /-- A `return` in a turn, with what the names are there. -/
+  out : (res : Res) → res.type → Env → HeapM V γ := fun _ _ _ => misuse
 
 /-- `xs.remove(v)`: the first item that is `v` goes. -/
 def takeOut (c : Ref (List Int)) (v : Int) : HeapM V Unit := do
@@ -279,6 +338,156 @@ def takeOut (c : Ref (List Int)) (v : Int) : HeapM V Unit := do
 def store (c : Ref (List Int)) (k v : Int) : HeapM V Unit := do
   let xs ← readRef c
   if Inside xs k then writeRef c (xs.set (spot xs k) v) else throw (assignErrorAt k)
+
+/-- What a loop goes over: the values of a list that is known before the first turn, or a list of the heap, whose item `n` is
+asked for at the turn `n`; and what the names of the loop are for each. A `while` has a test for each turn. -/
+def Source.over (T : Table V) (e : Env) (r : REnv) (w : WEnv) (i : Nat) {δ : Type}
+    (known : (α : Type) → List α → (α → Env → Env) → HeapM V δ)
+    (live : (α : Type) → Ref (List Int) → (Nat → Int → α) → (α → Env → Env) → HeapM V δ)
+    (test : (Env → HeapM V Bool) → HeapM V δ) : Source → HeapM V δ
+  | .during c => test fun e => c.runBool T e r w
+  | .range n => do known Int (counted (← n.runInt T e r w)) fun j e => e.set i j
+  | .items xs => do
+    let c ← xs.runRef T e r w
+    let _ ← readRef c
+    live Int c (fun _ j => j) fun j e => e.set i j
+  | .kept xs => do known Int (← readRef (← xs.runRef T e r w)) fun j e => e.set i j
+  | .steps a b s => do
+    let a ← a.runInt T e r w
+    let b ← b.runInt T e r w
+    let s ← s.runInt T e r w
+    if s = 0 then throw stepError else known Int (stepped a b s) fun j e => e.set i j
+  | .numbered p xs a => do
+    let c ← xs.runRef T e r w
+    let _ ← readRef c
+    let a ← a.runInt T e r w
+    live (Int × Int) c (fun n x => (a + n, x)) fun j e => (e.set p j.1).set i j.2
+  | .numberedKept p xs a => do
+    let xs ← readRef (← xs.runRef T e r w)
+    let a ← a.runInt T e r w
+    known (Int × Int) (numberedFrom a xs) fun j e => (e.set p j.1).set i j.2
+
+/-- A loop, with what a turn is and what comes after. -/
+def looped {γ : Type} (T : Table V) (e : Env) (r : REnv) (w : WEnv) (i : Nat) (src : Source) (xs : List Slot)
+    (turn : (γ : Type) → Ends V γ → Env → HeapM V γ) (rest : Env → HeapM V γ) : HeapM V γ :=
+  src.over T e r w i
+    (fun _ ys set => do
+      let s ← forIn ys (save e xs) fun j s =>
+        turn (ForInStep (Slots xs)) { next := fun e => pure (.yield (save e xs)), stop := fun e => pure (.done (save e xs)) }
+          (set j (load xs s e))
+      rest (load xs s e))
+    (fun _ c item set => do
+      let s ← forIn Lean.Loop.mk (saveT e (0 : Nat) xs) fun _ s => do
+        match (← readRef c)[more xs s]?.map (item (more xs s)) with
+        | none => return .done s
+        | some j =>
+          turn (ForInStep (Tup Nat xs)) {
+            next := fun e => pure (.yield (saveT e (more xs s + 1) xs)), stop := fun e => pure (.done (saveT e (more xs s + 1) xs)) }
+            (set j (loadT xs s e))
+      rest (loadT xs s e))
+    fun test => do
+      let s ← forIn Lean.Loop.mk (save e xs) fun _ s => do
+        if ← test (load xs s e) then
+          turn _ { next := fun e => pure (.yield (save e xs)), stop := fun e => pure (.done (save e xs)) } (load xs s e)
+        else return .done s
+      rest (load xs s e)
+
+/-- The same with an `else`: `rest true` is what comes after a `break`. -/
+def loopedElse {γ : Type} (T : Table V) (e : Env) (r : REnv) (w : WEnv) (i : Nat) (src : Source) (xs : List Slot)
+    (turn : (γ : Type) → Ends V γ → Env → HeapM V γ) (rest broken : Env → HeapM V γ) : HeapM V γ :=
+  src.over T e r w i
+    (fun _ ys set => do
+      let s ← forIn ys (saveT e false xs) fun j s =>
+        turn (ForInStep (Tup Bool xs)) {
+            next := fun e => pure (.yield (saveT e (more xs s) xs)), stop := fun e => pure (.done (saveT e true xs)) }
+          (set j (loadT xs s e))
+      if more xs s then broken (loadT xs s e) else rest (loadT xs s e))
+    (fun _ c item set => do
+      let s ← forIn Lean.Loop.mk (saveT e (false, (0 : Nat)) xs) fun _ s => do
+        match (← readRef c)[(more xs s).2]?.map (item (more xs s).2) with
+        | none => return .done s
+        | some j =>
+          turn (ForInStep (Tup (Bool × Nat) xs)) {
+            next := fun e => pure (.yield (saveT e ((more xs s).1, (more xs s).2 + 1) xs)),
+            stop := fun e => pure (.done (saveT e (true, (more xs s).2 + 1) xs)) }
+            (set j (loadT xs s e))
+      if (more xs s).1 then broken (loadT xs s e) else rest (loadT xs s e))
+    fun test => do
+      let s ← forIn Lean.Loop.mk (saveT e false xs) fun _ s => do
+        if ← test (loadT xs s e) then
+          turn _ { next := fun e => pure (.yield (saveT e (more xs s) xs)), stop := fun e => pure (.done (saveT e true xs)) } (loadT xs s e)
+        else return .done s
+      if more xs s then broken (loadT xs s e) else rest (loadT xs s e)
+
+def Term.runRes (T : Table V) (e : Env) (r : REnv) (w : WEnv) (a : Term) : (res : Res) → HeapM V res.type
+  | .int => a.runInt T e r w | .ref => a.runRef T e r w | .bool => a.runBool T e r w | .none => pure ()
+
+/-- The result of the function stands in the state of the loop. -/
+def leave {σ : Type} (res : Res) (at_ : Env → σ) (r : Res) (v : r.type) (e : Env) : HeapM V (ForInStep (Option res.type × σ)) :=
+  match r.same res v with | some v => pure (.done (some v, at_ e)) | none => misuse
+
+/-- `looped`, where a turn may end the function. -/
+def loopedOut {γ : Type} (T : Table V) (e : Env) (r : REnv) (w : WEnv) (res : Res) (i : Nat) (src : Source) (xs : List Slot)
+    (turn : (γ : Type) → Ends V γ → Env → HeapM V γ) (out : res.type → Env → HeapM V γ) (rest : Env → HeapM V γ) : HeapM V γ :=
+  src.over T e r w i
+    (fun _ ys set => do
+      let s ← forIn ys ((none : Option res.type), save e xs) fun j s =>
+        turn (ForInStep (Option res.type × Slots xs)) {
+            next := fun e => pure (.yield (none, save e xs)), stop := fun e => pure (.done (none, save e xs)),
+            out := leave res fun e => save e xs }
+          (set j (load xs s.2 e))
+      s.1.elim (rest (load xs s.2 e)) fun v => out v (load xs s.2 e))
+    (fun _ c item set => do
+      let s ← forIn Lean.Loop.mk ((none : Option res.type), saveT e (0 : Nat) xs) fun _ s => do
+        match (← readRef c)[more xs s.2]?.map (item (more xs s.2)) with
+        | none => return .done (none, s.2)
+        | some j =>
+          turn (ForInStep (Option res.type × Tup Nat xs)) {
+            next := fun e => pure (.yield (none, saveT e (more xs s.2 + 1) xs)),
+            stop := fun e => pure (.done (none, saveT e (more xs s.2 + 1) xs)),
+            out := leave res fun e => saveT e (more xs s.2 + 1) xs }
+            (set j (loadT xs s.2 e))
+      s.1.elim (rest (loadT xs s.2 e)) fun v => out v (loadT xs s.2 e))
+    fun test => do
+      let s ← forIn Lean.Loop.mk ((none : Option res.type), save e xs) fun _ s => do
+        if ← test (load xs s.2 e) then
+          turn _ {
+              next := fun e => pure (.yield (none, save e xs)), stop := fun e => pure (.done (none, save e xs)),
+              out := leave res fun e => save e xs }
+            (load xs s.2 e)
+        else return .done (none, s.2)
+      s.1.elim (rest (load xs s.2 e)) fun v => out v (load xs s.2 e)
+
+def loopedElseOut {γ : Type} (T : Table V) (e : Env) (r : REnv) (w : WEnv) (res : Res) (i : Nat) (src : Source) (xs : List Slot)
+    (turn : (γ : Type) → Ends V γ → Env → HeapM V γ) (out : res.type → Env → HeapM V γ) (rest broken : Env → HeapM V γ) : HeapM V γ :=
+  src.over T e r w i
+    (fun _ ys set => do
+      let s ← forIn ys ((none : Option res.type), saveT e false xs) fun j s =>
+        turn (ForInStep (Option res.type × Tup Bool xs)) {
+            next := fun e => pure (.yield (none, saveT e (more xs s.2) xs)), stop := fun e => pure (.done (none, saveT e true xs)),
+            out := leave res fun e => saveT e (more xs s.2) xs }
+          (set j (loadT xs s.2 e))
+      s.1.elim (if more xs s.2 then broken (loadT xs s.2 e) else rest (loadT xs s.2 e)) fun v => out v (loadT xs s.2 e))
+    (fun _ c item set => do
+      let s ← forIn Lean.Loop.mk ((none : Option res.type), saveT e (false, (0 : Nat)) xs) fun _ s => do
+        match (← readRef c)[(more xs s.2).2]?.map (item (more xs s.2).2) with
+        | none => return .done (none, s.2)
+        | some j =>
+          turn (ForInStep (Option res.type × Tup (Bool × Nat) xs)) {
+            next := fun e => pure (.yield (none, saveT e ((more xs s.2).1, (more xs s.2).2 + 1) xs)),
+            stop := fun e => pure (.done (none, saveT e (true, (more xs s.2).2 + 1) xs)),
+            out := leave res fun e => saveT e ((more xs s.2).1, (more xs s.2).2 + 1) xs }
+            (set j (loadT xs s.2 e))
+      s.1.elim (if (more xs s.2).1 then broken (loadT xs s.2 e) else rest (loadT xs s.2 e)) fun v => out v (loadT xs s.2 e))
+    fun test => do
+      let s ← forIn Lean.Loop.mk ((none : Option res.type), saveT e false xs) fun _ s => do
+        if ← test (loadT xs s.2 e) then
+          turn _ {
+              next := fun e => pure (.yield (none, saveT e (more xs s.2) xs)), stop := fun e => pure (.done (none, saveT e true xs)),
+              out := leave res fun e => saveT e (more xs s.2) xs }
+            (loadT xs s.2 e)
+        else return .done (none, s.2)
+      s.1.elim (if more xs s.2 then broken (loadT xs s.2 e) else rest (loadT xs s.2 e)) fun v => out v (loadT xs s.2 e)
 
 def Block.run (T : Table V) (w : WEnv) : Block → (γ : Type) → Ends V γ → Env → REnv → HeapM V γ
   | .set x a k, γ, E, e, r => do k.run T w γ E (e.set x (← a.runInt T e r w)) r
@@ -367,6 +576,28 @@ def Block.run (T : Table V) (w : WEnv) : Block → (γ : Type) → Ends V γ →
           stop := fun e => pure (.done (saveT e (true, (more xs s).2 + 1) xs)) }
           ((loadT xs s e).set i j) r
     if (more xs s).1 then broken.run T w γ E (loadT xs s e) r else k.run T w γ E (loadT xs s e) r
+  | .loop i (.steps a b s) xs body k, γ, E, e, r =>
+    looped T e r w i (.steps a b s) xs (fun γ E e => body.run T w γ E e r) fun e => k.run T w γ E e r
+  | .loop i (.during c) xs body k, γ, E, e, r =>
+    looped T e r w i (.during c) xs (fun γ E e => body.run T w γ E e r) fun e => k.run T w γ E e r
+  | .loop i (.numbered p l a) xs body k, γ, E, e, r =>
+    looped T e r w i (.numbered p l a) xs (fun γ E e => body.run T w γ E e r) fun e => k.run T w γ E e r
+  | .loop i (.numberedKept p l a) xs body k, γ, E, e, r =>
+    looped T e r w i (.numberedKept p l a) xs (fun γ E e => body.run T w γ E e r) fun e => k.run T w γ E e r
+  | .loopElse i (.steps a b s) xs body k broken, γ, E, e, r =>
+    loopedElse T e r w i (.steps a b s) xs (fun γ E e => body.run T w γ E e r) (fun e => k.run T w γ E e r) fun e => broken.run T w γ E e r
+  | .loopElse i (.during c) xs body k broken, γ, E, e, r =>
+    loopedElse T e r w i (.during c) xs (fun γ E e => body.run T w γ E e r) (fun e => k.run T w γ E e r) fun e => broken.run T w γ E e r
+  | .loopElse i (.numbered p l a) xs body k broken, γ, E, e, r =>
+    loopedElse T e r w i (.numbered p l a) xs (fun γ E e => body.run T w γ E e r) (fun e => k.run T w γ E e r) fun e => broken.run T w γ E e r
+  | .loopElse i (.numberedKept p l a) xs body k broken, γ, E, e, r =>
+    loopedElse T e r w i (.numberedKept p l a) xs (fun γ E e => body.run T w γ E e r) (fun e => k.run T w γ E e r) fun e => broken.run T w γ E e r
+  | .loopOut res i src xs body k, γ, E, e, r =>
+    loopedOut T e r w res i src xs (fun γ E e => body.run T w γ E e r) (E.out res) fun e => k.run T w γ E e r
+  | .loopElseOut res i src xs body k broken, γ, E, e, r =>
+    loopedElseOut T e r w res i src xs (fun γ E e => body.run T w γ E e r) (E.out res) (fun e => k.run T w γ E e r)
+      fun e => broken.run T w γ E e r
+  | .out res a, _, E, e, r => do E.out res (← a.runRes T e r w res) e
   | .retInt a, _, E, e, r => do E.int (← a.runInt T e r w)
   | .retRef a, _, E, e, r => do E.ref (← a.runRef T e r w)
   | .retBool a, _, E, e, r => do E.bool (← a.runBool T e r w)
@@ -375,11 +606,15 @@ def Block.run (T : Table V) (w : WEnv) : Block → (γ : Type) → Ends V γ →
   | .next, _, E, e, _ => E.next e
   | .stop, _, E, e, _ => E.stop e
 
+/-- A `return` in a loop of the function gives the result. -/
+def result {res : Res} (r : Res) (v : r.type) (_ : Env) : HeapM V res.type :=
+  match r.same res v with | some v => pure v | none => misuse
+
 def Fn.meaning (T : Table V) (fn : Fn) : Meaning V where
-  int as := fn.body.run T (argRows as) Int { int := pure } (argInts as) (argRefs as)
-  ref as := fn.body.run T (argRows as) (Ref (List Int)) { ref := pure } (argInts as) (argRefs as)
-  bool as := fn.body.run T (argRows as) Bool { bool := pure } (argInts as) (argRefs as)
-  unit as := fn.body.run T (argRows as) Unit { unit := pure () } (argInts as) (argRefs as)
+  int as := fn.body.run T (argRows as) Int { int := pure, out := result (res := .int) } (argInts as) (argRefs as)
+  ref as := fn.body.run T (argRows as) (Ref (List Int)) { ref := pure, out := result (res := .ref) } (argInts as) (argRefs as)
+  bool as := fn.body.run T (argRows as) Bool { bool := pure, out := result (res := .bool) } (argInts as) (argRefs as)
+  unit as := fn.body.run T (argRows as) Unit { unit := pure (), out := result (res := .none) } (argInts as) (argRefs as)
 
 /-- The functions, the last one first: the function `n` calls only those with a smaller number. -/
 def table : List Fn → Table V
@@ -389,10 +624,15 @@ end
 
 /-! ## The check -/
 
+/-- A list that is asked for its item at each turn. -/
+def Source.live : Source → Bool | .items _ | .numbered .. => true | _ => false
+
 /-- No loop over a list that may grow. Nothing here says that one ends, so its function calls nothing and nothing calls it.
 The other loops end. -/
 def Block.plain : Block → Bool
-  | .loop _ (.items _) .. | .loopElse _ (.items _) .. => false
+  | .loop _ (.items _) .. | .loopElse _ (.items _) .. | .loop _ (.numbered ..) .. | .loopElse _ (.numbered ..) .. => false
+  | .loopOut _ _ s _ a k => !s.live && a.plain && k.plain
+  | .loopElseOut _ _ s _ a k b => !s.live && a.plain && k.plain && b.plain
   | .loop _ _ _ a k => a.plain && k.plain
   | .loopElse _ _ _ a k b => a.plain && k.plain && b.plain
   | .set _ _ k | .bind _ _ k | .mark _ _ k | .push _ _ k | .remove _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k
@@ -465,7 +705,11 @@ def Term.quiet (k : Known) : Term → Bool
     a.quiet k && b.quiet k
   | _ => true
 
-def Source.term : Source → Term | .range a | .items a | .kept a => a
+/-- What the source is made of changes no list that was there before. -/
+def Source.quiet (k : Known) : Source → Bool
+  | .range a | .items a | .kept a | .during a => a.quiet k
+  | .steps a b s => a.quiet k && b.quiet k && s.quiet k
+  | .numbered _ xs a | .numberedKept _ xs a => xs.quiet k && a.quiet k
 
 /-- The block changes no list that was there before. -/
 def Block.quiet (k : Known) : Block → Bool
@@ -473,22 +717,90 @@ def Block.quiet (k : Known) : Block → Bool
   | .push .. | .remove .. | .put .. | .change .. => false
   | .call _ f as b => k.apart f && as.quiet k && b.quiet k
   | .ite c a b => c.quiet k && a.quiet k && b.quiet k
-  | .loop _ s _ a b => s.term.quiet k && a.quiet k && b.quiet k
-  | .loopElse _ s _ a b c => s.term.quiet k && a.quiet k && b.quiet k && c.quiet k
-  | .retInt a | .retRef a | .retBool a => a.quiet k
+  | .loop _ s _ a b | .loopOut _ _ s _ a b => s.quiet k && a.quiet k && b.quiet k
+  | .loopElse _ s _ a b c | .loopElseOut _ _ s _ a b c => s.quiet k && a.quiet k && b.quiet k && c.quiet k
+  | .retInt a | .retRef a | .retBool a | .out _ a => a.quiet k
   | _ => true
 
+/-! The end of a `while`: its test has a part `lo < hi` or `lo <= hi`, and on each path of a turn that comes back to the
+test, `lo` and `hi` have come nearer. -/
+
+/-- The integers that a term reads by their names. -/
+def Term.vars : Term → List Nat | .var x => [x] | .neg a => a.vars | .bin _ a b => a.vars ++ b.vars | _ => []
+/-- The lists whose length a term reads. -/
+def Term.sizes : Term → List Nat | .len (.var y) => [y] | .neg a => a.sizes | .bin _ a b => a.sizes ++ b.sizes | _ => []
+/-- Sums and products of names, numbers and lengths. -/
+def Term.flat : Term → Bool | .lit _ | .var _ | .len (.var _) => true | .neg a => a.flat | .bin _ a b => a.flat && b.flat | _ => false
+
+/-- The parts of a test that must hold for a turn, as `lo ≤ hi`; the flag: then `1 ≤ hi`. -/
+def Term.pairs : Term → List (Term × Term × Bool)
+  | .cmp .lt a b | .cmp .gt b a => [(a, b, match a with | .lit n => decide (0 ≤ n) | _ => false)]
+  | .cmp .le a b | .cmp .ge b a => [(a, b, match a with | .lit n => decide (1 ≤ n) | _ => false)]
+  | .both a b => a.pairs ++ b.pairs
+  | _ => []
+
+/-- `y + c`, for the number `c`. -/
+def Term.moved (y : Nat) : Term → Option Int
+  | .var z => if z = y then some 0 else none
+  | .bin .add a (.lit c) => (a.moved y).map (· + c)
+  | .bin .add (.lit c) a => (a.moved y).map (c + ·)
+  | .bin .sub a (.lit c) => (a.moved y).map (· - c)
+  | _ => none
+
+/-- `y // c` with `2 ≤ c`. -/
+def Term.halves (y : Nat) : Term → Bool | .quo (.var z) (.lit c) => z == y && decide (2 ≤ c) | _ => false
+
+/-- On each path to the end of the turn, `hi - lo` is less than at its start, by at least 1; here it is less by `d`. `first`:
+nothing that they read has changed. -/
+def Block.nears (lo hi : Term) (pos : Bool) (state : List Slot) : Block → Bool → Int → Bool
+  | .next, _, d => decide (1 ≤ d)
+  | .set y a k, first, d =>
+    if (lo.vars ++ hi.vars).contains y then
+      state.contains (y, false) &&
+        if lo == .var y && !hi.vars.contains y then
+          match a.moved y with | some c => k.nears lo hi pos state false (d + c) | none => false
+        else hi == .var y && !lo.vars.contains y &&
+          match a.moved y with
+          | some c => k.nears lo hi pos state false (d - c)
+          | none => first && pos && a.halves y && k.nears lo hi pos state false 1
+    else k.nears lo hi pos state first d
+  | .mark y _ k, first, d => !(lo.vars ++ hi.vars).contains y && k.nears lo hi pos state first d
+  | .bind _ _ k, first, d | .push _ _ k, first, d | .remove _ _ k, first, d | .put _ _ _ k, first, d | .change _ _ _ _ k, first, d
+  | .call _ _ _ k, first, d | .drop _ k, first, d => k.nears lo hi pos state first d
+  | .ite _ a b, first, d => a.nears lo hi pos state first d && b.nears lo hi pos state first d
+  | .loop _ _ xs _ k, first, d | .loopOut _ _ _ xs _ k, first, d =>
+    (lo.vars ++ hi.vars).all (fun y => !(xs.map (·.1)).contains y) && k.nears lo hi pos state first d
+  | .loopElse _ _ xs _ k b, first, d | .loopElseOut _ _ _ xs _ k b, first, d =>
+    (lo.vars ++ hi.vars).all (fun y => !(xs.map (·.1)).contains y) && k.nears lo hi pos state first d && b.nears lo hi pos state first d
+  | _, _, _ => true
+
+/-- A `while` with this test and this body ends, unless a turn raises. A length that the test reads must stay: then nothing writes. -/
+def Term.finishes (k : Known) (state : List Slot) (body : Block) (c : Term) : Bool :=
+  c.pairs.any fun (lo, hi, pos) => lo.flat && hi.flat && (lo.vars ++ hi.vars).all (fun y => !state.contains (y, true)) &&
+    ((lo.sizes ++ hi.sizes).isEmpty || (c.quiet k && body.quiet k && body.plain && (lo.sizes ++ hi.sizes).all k.refs.contains)) &&
+    body.nears lo hi pos state true 0
+
 /-- The source of a loop with this body. -/
-def Source.typed (k : Known) (body : Block) : Source → Bool
+def Source.typed (k : Known) (state : List Slot) (body : Block) : Source → Bool
+  | .during c => c.is k .bool && c.finishes k state body
   | .range n => n.is k .int | .items xs => xs.is k .ref | .kept xs => xs.is k .ref && body.quiet k && body.plain
+  | .steps a b s => a.is k .int && b.is k .int && s.is k .int
+  | .numbered _ xs a => xs.is k .ref && a.is k .int
+  | .numberedKept _ xs a => xs.is k .ref && body.quiet k && body.plain && a.is k .int && a.quiet k
+
+/-- The names that the source binds at each turn: with the number of `enumerate`; a `while` binds none. -/
+def Source.names (i : Nat) : Source → List Nat
+  | .during _ => []
+  | .numbered p .. | .numberedKept p .. => [i, p]
+  | _ => [i]
 
 /-- The integers and the truth values that a block binds. -/
 def Block.sets : Block → List Nat
   | .set x _ k | .mark x _ k => x :: k.sets
   | .bind _ _ k | .push _ _ k | .remove _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k | .drop _ k => k.sets
   | .ite _ a b => a.sets ++ b.sets
-  | .loop i _ _ a k => i :: a.sets ++ k.sets
-  | .loopElse i _ _ a k b => i :: a.sets ++ k.sets ++ b.sets
+  | .loop i s _ a k | .loopOut _ i s _ a k => s.names i ++ a.sets ++ k.sets
+  | .loopElse i s _ a k b | .loopElseOut _ i s _ a k b => s.names i ++ a.sets ++ k.sets ++ b.sets
   | _ => []
 
 /-- The lists that a block binds. -/
@@ -497,21 +809,33 @@ def Block.binds : Block → List Nat
   | .set _ _ k | .mark _ _ k | .push _ _ k | .remove _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k
   | .drop _ k => k.binds
   | .ite _ a b => a.binds ++ b.binds
-  | .loop _ _ _ a k => a.binds ++ k.binds
-  | .loopElse _ _ _ a k b => a.binds ++ k.binds ++ b.binds
+  | .loop _ _ _ a k | .loopOut _ _ _ _ a k => a.binds ++ k.binds
+  | .loopElse _ _ _ a k b | .loopElseOut _ _ _ _ a k b => a.binds ++ k.binds ++ b.binds
   | _ => []
 
 /-- What the body of a loop does to the names that were bound before it: `state` has the integers and the truth
 values that it changes and no other, once each, and it binds no list again. -/
-def Known.keeps (k : Known) (i : Nat) (state : List Slot) (body : Block) : Bool :=
-  state.all (fun (x, flag) => (if flag then k.flags else k.ints).contains x && (i :: body.sets).contains x) &&
+def Known.keeps (k : Known) (names : List Nat) (state : List Slot) (body : Block) : Bool :=
+  state.all (fun (x, flag) => (if flag then k.flags else k.ints).contains x && (names ++ body.sets).contains x) &&
   decide (state.map (·.1)).Nodup &&
-  (i :: body.sets).all (fun x => !(k.ints.contains x || k.flags.contains x) || (state.map (·.1)).contains x) &&
+  (names ++ body.sets).all (fun x => !(k.ints.contains x || k.flags.contains x) || (state.map (·.1)).contains x) &&
   body.binds.all (fun x => !k.refs.contains x)
+
+/-- The names of a loop are different ones, and hold no list and no truth value. -/
+def Known.fresh (k : Known) (xs : List Nat) : Bool :=
+  decide xs.Nodup && xs.all fun x => !k.refs.contains x && !k.rows.contains x && !k.flags.contains x
+
+/-- Where a block stands: outside of every loop, in a turn, or in a turn of loops that may all be left by a `return`. -/
+inductive Place | top | turn | out
+  deriving DecidableEq
+
+/-- What a `return` gives. -/
+def Term.gives (k : Known) (a : Term) : Res → Bool
+  | .int => a.is k .int | .ref => a.is k .ref | .bool => a.is k .bool | .none => true
 
 /-- Where a path may end: with a result `res`, or in a turn. A name has one kind on each path. A name that a loop binds
 first is not read after it: Python may have bound it, or not. -/
-def Block.typed (res : Res) : Block → Bool → Known → Bool
+def Block.typed (res : Res) : Block → Place → Known → Bool
   | .set x a rest, t, k =>
     a.is k .int && !k.refs.contains x && !k.rows.contains x && !k.flags.contains x &&
     rest.typed res t { k with ints := x :: k.ints }
@@ -528,20 +852,27 @@ def Block.typed (res : Res) : Block → Bool → Known → Bool
   | .drop a rest, t, k => a.is k .int && rest.typed res t k
   | .ite c a b, t, k => c.is k .bool && a.typed res t k && b.typed res t k
   | .loop i src state body rest, t, k =>
-    src.typed k body && k.keeps i state body && !k.refs.contains i && !k.rows.contains i && !k.flags.contains i &&
-    body.typed res true { k with ints := i :: k.ints } && rest.typed res t k
+    src.typed k state body && k.keeps (src.names i) state body && k.fresh (src.names i) &&
+    body.typed res .turn { k with ints := src.names i ++ k.ints } && rest.typed res t k
   | .loopElse i src state body rest broken, t, k =>
-    src.typed k body && k.keeps i state body && !k.refs.contains i && !k.rows.contains i && !k.flags.contains i &&
-    body.typed res true { k with ints := i :: k.ints } && rest.typed res t k && broken.typed res t k
-  | .retInt a, t, k => !t && res == .int && a.is k .int
-  | .retRef a, t, k => !t && res == .ref && a.is k .ref
-  | .retBool a, t, k => !t && res == .bool && a.is k .bool
-  | .ret, t, _ => !t && res == .none
+    src.typed k state body && k.keeps (src.names i) state body && k.fresh (src.names i) &&
+    body.typed res .turn { k with ints := src.names i ++ k.ints } && rest.typed res t k && broken.typed res t k
+  | .retInt a, t, k => t == .top && res == .int && a.is k .int
+  | .retRef a, t, k => t == .top && res == .ref && a.is k .ref
+  | .retBool a, t, k => t == .top && res == .bool && a.is k .bool
+  | .ret, t, _ => t == .top && res == .none
   | .raise _, _, _ => true
-  | .next, t, _ | .stop, t, _ => t
+  | .next, t, _ | .stop, t, _ => t != .top
+  | .out r a, t, k => t == .out && r == res && a.gives k r
+  | .loopOut r i src state body rest, t, k =>
+    t != .turn && r == res && (src.typed k state body && k.keeps (src.names i) state body && k.fresh (src.names i) &&
+    body.typed res .out { k with ints := src.names i ++ k.ints } && rest.typed res t k)
+  | .loopElseOut r i src state body rest broken, t, k =>
+    t != .turn && r == res && (src.typed k state body && k.keeps (src.names i) state body && k.fresh (src.names i) &&
+    body.typed res .out { k with ints := src.names i ++ k.ints } && rest.typed res t k && broken.typed res t k)
 
 def Fn.typed (before : List Fn) (fn : Fn) : Bool :=
-  fn.body.typed fn.res false ⟨Lists.slots .int fn.params, Lists.slots .bool fn.params, Lists.slots .ints fn.params, Lists.slots .rows fn.params,
+  fn.body.typed fn.res .top ⟨Lists.slots .int fn.params, Lists.slots .bool fn.params, Lists.slots .ints fn.params, Lists.slots .rows fn.params,
     if fn.plain then before else []⟩
 
 def typed : List Fn → Bool
@@ -608,6 +939,9 @@ theorem fdiv_eq (a b : Int) (h : b ≠ 0) : pyFloorDiv a b = a.fdiv b := by
   change (if b == 0 then _ else _) = _
   simp [h]
 
+theorem floor_pos (a b : Int) (h : 0 < b) : pyFloorDiv a b = a / b := by
+  rw [fdiv_eq a b (by omega), Int.fdiv_eq_ediv_of_nonneg _ (by omega)]
+
 theorem fmod_eq (a b : Int) (h : b ≠ 0) : (a %ₚ b : Int) = a.fmod b := by
   change pyMod a b = _
   simp only [pyMod, beq_iff_eq, h, ↓reduceIte, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
@@ -636,6 +970,39 @@ theorem modM_eq (a b : Int) :
   · simp only [pyModM, pyDivError?, PyNumKind.isZero, h, ↓reduceIte, fmod_eq a b h, Bool.not_eq_true',
       beq_eq_false_iff_ne, ne_eq, not_false_eq_true, orRaiseM, pure_bind]
 
+theorem pyRange_stepped (a b s : Int) (h : s ≠ 0) : pyRange b a s = stepped a b s := by
+  have go (f : Int → Int) (n t : Nat) :
+      (List.map f do let k ← List.range' 0 n t; pure (k : Int)) = (List.range n).map fun k : Nat => f ((k : Int) * t) := by
+    have e : (do let k ← List.range' 0 n t; pure (k : Int)) = (List.range' 0 n t).map fun k : Nat => (k : Int) :=
+      List.map_eq_flatMap.symm
+    rw [e]
+    exact List.ext_getElem (by simp) fun i _ _ => by simp [Int.mul_comm]
+  by_cases p : 0 < s
+  · simp only [pyRange, stepped, stepCount, p, ↓reduceIte]
+    rw [go fun i => a + i]
+    simp only [show ((s.toNat : Nat) : Int) = s by omega]
+  · have q : s < 0 := by omega
+    simp only [pyRange, stepped, stepCount, p, q, ↓reduceIte]
+    rw [go fun i => a - i]
+    simp only [show (((-s).toNat : Nat) : Int) = -s by omega, Int.mul_neg, Int.sub_eq_add_neg, Int.neg_neg]
+
+/-- `range(0, n)` and `range(n)` are emitted as one text. -/
+theorem stepped_counted (n : Int) : stepped 0 n 1 = counted n := by simp [stepped, stepCount, counted]
+
+theorem pyRangeM_eq (a b s : Int) :
+    (pyRangeM b a s : HeapM V (List Int)) = if s = 0 then throw stepError else pure (stepped a b s) := by
+  by_cases h : s = 0
+  · subst h; rfl
+  · simp only [pyRangeM, beq_iff_eq, h, ↓reduceIte, orRaiseM, pyRange_stepped a b s h]
+
+theorem pyEnumerate_eq : ∀ (xs : List Int) (n : Int), pyEnumerate xs n = numberedFrom n xs
+  | [], _ => rfl
+  | x :: xs, n => congrArg ((n, x) :: ·) (pyEnumerate_eq xs (n + 1))
+
+theorem pyIter_pairs (xs : List (Int × Int)) : pyIter xs = xs := rfl
+
+theorem iterMapM_eq {α β : Type} (f : α → β) (m : HeapM V (Option α)) : (iterMapM f m : HeapM V (Option β)) = m >>= fun x => pure (x.map f) := rfl
+
 theorem pure_ite {α : Type} (c : Prop) [Decidable c] (a b : α) :
     (pure (if c then a else b) : HeapM V α) = if c then pure a else pure b := by split <;> rfl
 
@@ -657,6 +1024,8 @@ theorem pure_beq (a b : Int) : (pure (a == b) : HeapM V Bool) = if a = b then pu
   by_cases h : a = b
   · simp [h]
   · rw [beq_eq_false_iff_ne.2 h]; simp only [h, ↓reduceIte]
+/-- An equality as a value, where a branch has decided it. -/
+theorem beq_off {a b : Int} (h : ¬a = b) : (a == b) = false := beq_eq_false_iff_ne.2 h
 theorem pure_not (b : Bool) : (pure (!b) : HeapM V Bool) = if b = true then pure false else pure true := by cases b <;> rfl
 /-- `and` and `or` as values: the part that decides. -/
 theorem value_and (a b : Bool) [Decidable (a = true)] : (if a = true then b else a) = (a && b) := by cases a <;> simp
@@ -708,11 +1077,91 @@ theorem lift_forIn {α σ : Type} (xs : List α) (s : σ) (f : α → σ → Id 
   | cons x xs ih =>
     simp only [List.forIn_cons, lift_bind, pure_bind]
     cases h : Id.run (f x s) <;> simp [ih]
+
+/-- A `while` that is a value, as an action. In `Id` a loop without end would be any value, so `less` says that it ends. -/
+theorem lift_while {σ : Type} (μ : σ → Int) (s : σ) (f : Unit → σ → Id (ForInStep σ))
+    (less : ∀ s s', Id.run (f () s) = .yield s' → 0 ≤ μ s ∧ μ s' < μ s) :
+    (pure (Id.run (forIn Lean.Loop.mk s f)) : HeapM V σ) = forIn Lean.Loop.mk s fun a s => pure (Id.run (f a s)) := by
+  suffices ∀ (n : Nat) s, (μ s + 1).toNat ≤ n →
+      (pure (Id.run (Lean.Loop.forIn Lean.Loop.mk s f)) : HeapM V σ) = Lean.Loop.forIn Lean.Loop.mk s fun a s => pure (Id.run (f a s)) from
+    this _ s (Nat.le_refl _)
+  have := Calls.instMonadTailHeapM (V := V)
+  have step (s : σ) (next : ∀ s', Id.run (f () s) = .yield s' →
+      (pure (Id.run (Lean.Loop.forIn Lean.Loop.mk s' f)) : HeapM V σ) = Lean.Loop.forIn Lean.Loop.mk s' fun a s => pure (Id.run (f a s))) :
+      (pure (Id.run (Lean.Loop.forIn Lean.Loop.mk s f)) : HeapM V σ) = Lean.Loop.forIn Lean.Loop.mk s fun a s => pure (Id.run (f a s)) := by
+    rw [Lean.Loop.forIn_eq_of_monadTail, Lean.Loop.forIn_eq_of_monadTail (m := HeapM V), lift_bind]
+    simp only [pure_bind]
+    cases h : Id.run (f () s) with
+    | done s' => rfl
+    | yield s' => exact next s' h
+  intro n
+  induction n with
+  | zero => exact fun s le => step s fun s' h => absurd (less s s' h) (by omega)
+  | succ n ih => exact fun s le => step s fun s' h => ih s' (by have := less s s' h; omega)
+
 end
 
+/-- That a turn of a loop comes nearer to its end, for `lift_while`: on each of its paths. -/
+macro "while_ends" : tactic => `(tactic| (
+  intro s s' h
+  simp only [bind, pure, Id.run, Strict.pyAdd_int, Strict.pySub_int, Strict.pyMul_int, floor_pos, Int.reduceLT] at h
+  (repeat' split at h) <;> first
+    | contradiction
+    | (injection h with h; subst h
+       first
+         | omega
+         | (simp only [Strict.pyAdd_int, Strict.pySub_int, Strict.pyMul_int, floor_pos, Int.reduceLT, Bool.and_eq_true,
+              decide_eq_true_eq] at *
+            omega))))
+
+open Lean in
+/-- The comparisons of integers that must hold, as `(lo, hi)`. -/
+private partial def parts (c : Lean.Expr) : Array (Lean.Expr × Lean.Expr) :=
+  match c.getAppFnArgs with
+  | (``GT.gt, #[_, _, a, b]) | (``GE.ge, #[_, _, a, b]) => #[(b, a)]
+  | (``LT.lt, #[_, _, a, b]) | (``LE.le, #[_, _, a, b]) => #[(a, b)]
+  | (``Eq, #[_, a, _]) => parts a
+  | (``and, #[a, b]) | (``And, #[a, b]) => parts a ++ parts b
+  | (``Decidable.decide, #[p, _]) => parts p
+  | _ => #[]
+
+open Lean Meta Simp in
+/-- `lift_while`, with `hi - lo` for a part `lo < hi` or `lo ≤ hi` of the test. -/
+simproc_decl liftWhile (Pure.pure (Id.run (forIn Lean.Loop.mk _ _))) := fun e => do
+  let some V := (← whnfR (← inferType e)).getAppArgs[0]? | return .continue
+  let loop := e.appArg!.appArg!
+  let f := loop.appArg!
+  let s := loop.appFn!.appArg!
+  let σ ← inferType s
+  let pairs ← lambdaTelescope f.headBeta fun xs body => do
+    let #[_, s] := xs | return #[]
+    let some c := body.find? (·.isAppOfArity ``ite 5) | return #[]
+    let mut out := #[]
+    for (lo, hi) in parts (c.getArg! 1) do
+      if lo.hasLooseBVars || hi.hasLooseBVars then continue
+      out := out.push (← mkLambdaFVars #[s] (← mkAppM ``HSub.hSub #[hi, lo]))
+    return out
+  for μ in pairs do
+    let less ← withLocalDeclD `s σ fun s => withLocalDeclD `s' σ fun s' => do
+      let h ← mkEq (← mkAppM ``Id.run #[(mkApp2 f (mkConst ``Unit.unit) s).headBeta]) (← mkAppM ``ForInStep.yield #[s'])
+      let int := mkConst ``Int
+      let at_ (s : Lean.Expr) := (mkApp μ s).headBeta
+      let le := mkApp4 (mkConst ``LE.le [.zero]) int (mkConst ``Int.instLEInt) (mkIntLit 0) (at_ s)
+      let lt := mkApp4 (mkConst ``LT.lt [.zero]) int (mkConst ``Int.instLTInt) (at_ s') (at_ s)
+      mkForallFVars #[s, s'] (← mkArrow h (mkAnd le lt))
+    let goal ← mkFreshExprSyntheticOpaqueMVar less
+    let done ← try
+        let (rest, _) ← Elab.runTactic goal.mvarId! (← `(tactic| while_ends))
+        pure rest.isEmpty
+      catch _ => pure false
+    if done then
+      let proof := mkAppN (mkConst ``lift_while) #[V, σ, μ, s, f, ← instantiateMVars goal]
+      let some (_, _, right) := (← instantiateMVars (← inferType proof)).eq? | return .continue
+      return .visit { expr := right, proof? := proof }
+  return .continue
 /-- First, for a function that is emitted as a value. -/
 macro "blocks_lift" : tactic => `(tactic| simp (maxSteps := 2000000) only [dite_eq_ite, Lists.pyRange_counted, lift_bind,
-  lift_ite, lift_forIn, Id.run_pure])
+  lift_ite, lift_forIn, liftWhile, Id.run_pure])
 
 /-- The branches, before `blocks_simp`: the instance in `decide (pyLen xs < n)` still speaks of `pyLen` when
 the rest is rewritten. -/
@@ -722,9 +1171,9 @@ macro "blocks_truth" : tactic => `(tactic| simp (maxSteps := 2000000) only [dite
   Bool.false_eq_true, ↓reduceIte, ↓reduceDIte])
 
 /-- One normal form for both sides; `*` has what is known of the functions that are called. -/
-macro "blocks_simp" : tactic => `(tactic| simp (maxSteps := 2000000) only [Fn.meaning, Block.run, store, takeOut, setItemM_eq, removeM_eq, popItemM_eq, floorDivM_eq,
+macro "blocks_simp" : tactic => `(tactic| simp (maxSteps := 2000000) only [Fn.meaning, Block.run, looped, loopedElse, loopedOut, loopedElseOut, leave, result, Res.same, Term.runRes, Option.elim_none, Option.elim_some, Source.over, store, takeOut, setItemM_eq, removeM_eq, popItemM_eq, floorDivM_eq,
   Bits.and_eq, Bits.or_eq, Bits.xor_eq, Bits.Op.eval, shiftLeft_eq, shiftRight_eq, pow_eq, Int.reduceToNat, Int.reducePow, Nat.reducePow,
-  modM_eq, fdiv_eq, fmod_eq, not_false_eq_true, Calls.iterSizeM_eq, Calls.iterStepM_eq, Lists.pyRange_counted, Lists.pyIter_list,
+  modM_eq, fdiv_eq, fmod_eq, not_false_eq_true, Calls.iterSizeM_eq, Calls.iterStepM_eq, iterMapM_eq, Option.map_id', Lists.pyRange_counted, pyRange_stepped, stepped_counted, pyRangeM_eq, pyEnumerate_eq, pyIter_pairs, Lists.pyIter_list,
   save, load, saveT, loadT, more, Prod.mk.eta, Term.runInt, Term.runRef, Term.runBool, Term.runLinks, Term.runArgs, Term.runInts, flag_same, argRows,
   Lists.argInts, Lists.argRefs, Op.eval, Rel.test, Env.set_apply, Lists.REnv.set, Nat.reduceEqDiff, OfNat.ofNat_ne_zero,
   OfNat.zero_ne_ofNat, OfNat.ofNat_ne_one, OfNat.one_ne_ofNat, zero_ne_one, one_ne_zero, Int.reduceEq, Int.reduceNeg,
@@ -733,6 +1182,6 @@ macro "blocks_simp" : tactic => `(tactic| simp (maxSteps := 2000000) only [Fn.me
   bind_assoc, pure_bind, bind_pure, bind_pure_unit, Lists.ite_bind, pure_ite, dite_eq_ite, value_and, value_or, ite_and, ite_or, ite_eq_false,
   pure_and, pure_or, pure_decide, pure_beq, pure_not, bne, truthy_bool, decide_true, decide_false, Bool.not_and, Bool.not_or,
   Bool.not_not, ite_not, Calls.toString_text, decide_eq_true_eq, beq_iff_eq, ne_eq, Bool.not_eq_true', Bool.true_eq_false,
-  Bool.false_eq_true, Bool.not_true, Bool.not_false, Bool.not_eq_eq_eq_not, *])
+  Bool.false_eq_true, Bool.not_true, Bool.not_false, Bool.not_eq_eq_eq_not, beq_self_eq_true, beq_off, *])
 
 end PastaLean.Strict.Blocks

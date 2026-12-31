@@ -140,8 +140,58 @@ ADMITTED = [
      "    return cursor[0]\n",
      [("a=[1,2,3];c=[0]", "a, c, 4"), ("a=[1,2]", "a, a, 3"), ("a=[];c=[5]", "a, c, 1"), ("a=[1];c=[]", "a, c, 0"), ("a=[1];c=[]", "a, c, 1")],
      [("reset scores i", "reset scores (1 : Int)"), ("step cursor", "step scores")]),
+    # `range` with a start and a step.
+    (*transfer("relay"), [("pyRange last (first +ₚ (1 : Int))", "pyRange last first"), ("gap > best", "gap ≥ best +ₚ (0 : Int) -ₚ (1 : Int)")]),
+    (*transfer("rungs"), [("pyRange top (2 : Int)", "pyRange top (1 : Int)"), ("pyRange top (2 : Int)", "pyRange top")]),
+    (*transfer("fence"), [("(0 : Int) (3 : Int)", "(0 : Int) (2 : Int)"), ("pyRange (-(1 : Int))", "pyRange (0 : Int)"), ("(-(2 : Int))", "(2 : Int)")]),
+    (*transfer("patrol"), [("← PastaLean.pyRangeM stop start step", "PastaLean.pyRange stop start step"),
+                           ("pyRangeM stop start step", "pyRangeM start stop step")]),
+    # The arguments from left to right, before the first turn: each changes the list that the next one reads.
+    ("def f(xs: list[int]) -> int:\n    t = 0\n    for i in range(xs.pop(), xs.pop(0)):\n        t = t * 3 + i\n    for i in range(xs[0], len(xs), xs.pop()):\n"
+     "        t = t * 3 + i\n        xs.append(i)\n    return t\n",
+     [("a=[5,2,1]", "a"), ("a=[1]", "a"), ("a=[]", "a"), ("a=[9,0,1,1,2]", "a"), ("a=[9,3,0,-1,2]", "a"), ("a=[3,1,0,2]", "a")],
+     [("start := (← PastaLean.popItemM xs (-1 : Int))", "start := (← PastaLean.popItemM xs (0 : Int))")]),
+    (*transfer("roll_call"), [("names", "late"), ("let name := Prod.snd p'_pair_1", "let name := Prod.fst p'_pair_1"),
+                              ("from_p'_pair_1_1 : Int := 0", "from_p'_pair_1_1 : Int := 1")]),
+    (*transfer("seat_tax"), [("Int := base", "Int := 0"), ("price +ₚ row", "price")]),
+    # `enumerate`: the first number is read once, after the list; the names that the body changes are the turn's own; the list shrinks and grows.
+    ("def f(xs: list[int], n: int) -> int:\n    t = 0\n    for i, x in enumerate(xs, start=xs.pop()):\n        t = t * 10 + i * x\n        i += 1\n        x = i\n"
+     "        if i < n:\n            xs.append(x)\n        elif i % 2 == 0:\n            xs.pop()\n    return t\n",
+     [("a=[5,2,1]", "a, 6"), ("a=[]", "a, 1"), ("a=[1,2,3,4,5]", "a, 0"), ("a=[7]", "a, 9")],
+     [("← PastaLean.popItemM xs (-1 : Int)", "← PastaLean.getItemM xs (-1 : Int)")]),
+    ("def g(xs: list[int], n: int) -> int:\n    t = 0\n    for i, x in enumerate(xs, n):\n        t += i * x\n    return t\n\n"
+     "def f(xs: list[int], n: int) -> int:\n    xs.append(1)\n    for i in range(n, 5, 2):\n        n += g(xs, i)\n    return n\n",
+     [("a=[5,2,1]", "a, 1"), ("a=[]", "a, 4"), ("a=[1]", "a, 7")], [("pyRange (5 : Int) n (2 : Int)", "pyRange (5 : Int) n (1 : Int)")]),
+    # `return` in a turn: of a loop over a list that the body changes, of a loop in a loop, beside `break` and `else`, of nothing.
+    (*transfer("first_gap"), [("return p'_ret_1\n        else", "break\n        else"), ("free := (0 : Int)\n      let", "free := free\n      let")]),
+    (*transfer("customs"), [("return Bool.false", "return Bool.true"), ("return Bool.false", "break"), ("bag *ₚ (2 : Int)", "bag")]),
+    ("def f(xs: list[int], n: int) -> int:\n    t = 0\n    for x in xs:\n        xs.append(t)\n        if x == n:\n            return x + t\n        if len(xs) > 9:\n"
+     "            break\n        t += x\n    else:\n        xs.append(-1)\n    return t\n",
+     [("a=[1,2,3]", "a, 3"), ("a=[1]", "a, 5"), ("a=[]", "a, 2"), ("a=[4]", "a, 4")],
+     [("return p'_ret_1", "break"), ("x +ₚ t", "t +ₚ t")]),
+    ("def f(xs: list[int], n: int) -> None:\n    for i in range(n):\n        if i == 3:\n            return\n        xs.append(i)\n    xs.append(n)\n",
+     [("a=[]", "a, 2"), ("a=[]", "a, 3"), ("a=[]", "a, 4"), ("a=[]", "a, -1")], [("return ()", "break")]),
+    # `while`, with its end.
+    (*transfer("thaw"), [("ice > (0 : Int)", "ice > (1 : Int)"), ("ice -ₚ (3 : Int)", "ice -ₚ (2 : Int)"), ("while (ice > (0 : Int)) do", "if ice > (0 : Int) then")]),
+    (*transfer("meeting"), [("low < high", "low ≤ high"), ("high := high -ₚ (1 : Int)", "high := high -ₚ (2 : Int)"), ("== want then \n          break", "== want then \n          low := low +ₚ (1 : Int)")]),
+    ("def f(xs: list[int], n: int) -> int:\n    i = 0\n    t = 0\n    while i < len(xs) and xs[i] != n:\n        t = t * 3 + xs[i]\n        i += 1\n    xs.append(t)\n    return i\n",
+     [("a=[1,2,3]", "a, 3"), ("a=[1]", "a, 5"), ("a=[]", "a, 2"), ("a=[4]", "a, 4")], [("i +ₚ (1 : Int)", "i +ₚ (2 : Int)"), ("!= n", "== n")]),
+    ("def f(xs: list[int], n: int) -> int:\n    on = True\n    while n >= 1 and on:\n        xs.append(n)\n        n //= 2\n        on = n != 5\n        k = 0\n"
+     "        while k < n:\n            k += 2\n            if k == 6:\n                return k\n            if k == n:\n                continue\n            xs[0] = k\n    else:\n        n -= 7\n    return n\n",
+     [("a=[]", "a, 3"), ("a=[1]", "a, 11"), ("a=[]", "a, 0"), ("a=[4]", "a, 5"), ("a=[4]", "a, 25"), ("a=[4]", "a, -5")],
+     [("k +ₚ (2 : Int)", "k +ₚ (3 : Int)"), ("on := n != (5 : Int)", "on := n == (5 : Int)")]),
+    # The test writes; a call in a turn.
+    ("def g(xs: list[int], n: int) -> int:\n    while n > 0 and xs.pop() > 0:\n        n -= 1\n    return n\n\ndef f(xs: list[int], n: int) -> int:\n    t = 0\n    while n > 0:\n"
+     "        n -= 1\n        xs.append(n)\n        t = t * 5 + g(xs, n)\n    return t\n",
+     [("a=[1,2,3]", "a, 3"), ("a=[1]", "a, 5"), ("a=[]", "a, 2"), ("a=[4]", "a, 1")], [("popItemM xs", "getItemM xs"), ("g xs n", "g xs t")]),
+    # The same as values: functions that touch no list.
+    ("def g(n: int, m: int) -> int:\n    k = 0\n    while n > 0 and k < m:\n        n -= 3\n        if n == 7:\n            return 5\n        k += 1\n        if n == 9:\n            break\n"
+     "        if n % 2 == 0:\n            n = n - 1\n    return n + k\n\ndef h(n: int) -> int:\n    k = 0\n    while n > 0:\n        n //= 2\n        i = 0\n        while i < n:\n            i += 2\n"
+     "            k += i\n    return k\n\ndef f(xs: list[int], n: int) -> int:\n    xs.append(h(n))\n    return g(n * 3, 4) + g(n, n)\n",
+     [("a=[]", f"a, {n}") for n in (-2, 0, 1, 4, 5, 10, 33)], [("n -ₚ (3 : Int)", "n -ₚ (2 : Int)"), ("k < m", "k ≤ m"), ("pyFloorDiv n (2 : Int)", "pyFloorDiv n (3 : Int)")]),
 ]
 
+ENDLESS = "a while whose end is not proved"
 HEAD = "def note(xs: list[int]) -> None:\n    xs.append(len(xs))\n\n"
 LOOP = "def f(xs: list[int], n: int) -> int:\n    k = 0\n    xs[0] = k\n    for {}:\n        {}\n    return k\n"
 #: Near ones, refused: source, a part of the detail.
@@ -158,9 +208,22 @@ KEPT_OUT = [
     # A path that gives no result, one that gives another kind, a `return` in a loop.
     ("def f(xs: list[int], n: int) -> int:\n    xs[0] = n\n    if n > 0:\n        return 1\n", "end-without-return"),
     ("def f(xs: list[int], n: int) -> bool:\n    xs[0] = n\n    return n\n", "Return"),
-    (LOOP.format("i in range(n)", "return xs[i]"), "a return in a loop"),
-    # `range` with a start, and a `range` that is another function.
-    (LOOP.format("i in range(1, n)", "xs[i] = k"), "range with a start"),
+    (LOOP.format("i in range(n)", "return xs[i] > 0"), "Return"),
+    (LOOP.format("i in range(n)", "return"), "Return"),
+    # `range` without argument, with four or by name, and a `range` that is another function.
+    (LOOP.format("i in range()", "xs[i] = k"), "arguments of range"),
+    (LOOP.format("i in range(1, n, 2, 3)", "xs[i] = k"), "arguments of range"),
+    (LOOP.format("i in range(n, step=2)", "xs[i] = k"), "arguments of range"),
+    # `enumerate` with one name, twice the same, a name for the pair in a pair; with other arguments; another function.
+    (LOOP.format("i in enumerate(xs)", "k += 1"), "target of enumerate"),
+    (LOOP.format("i, i in enumerate(xs)", "k += i"), "target of enumerate"),
+    (LOOP.format("i, (j, l) in enumerate(xs)", "k += i"), "target of enumerate"),
+    (LOOP.format("i, x in enumerate(xs, 1, 2)", "k += i"), "arguments of enumerate"),
+    (LOOP.format("i, x in enumerate(xs, begin=1)", "k += i"), "arguments of enumerate"),
+    (LOOP.format("i, x in enumerate(range(n))", "k += i"), "Call"),
+    (LOOP.format("i, x in xs", "k += i"), "target"),
+    ("def enumerate(n: int) -> list[int]:\n    return [n]\n\n" + LOOP.format("i, x in enumerate(xs)", "xs[i] = k"), ""),
+    (LOOP.format("i, x in enumerate(xs)", "k += i").replace("return k", "return x"), "unbound name x"),
     ("def range(n: int) -> list[int]:\n    return [n]\n\n" + LOOP.format("i in range(n)", "xs[i] = k"), ""),
     (LOOP.format("i in range(n)", "xs[i] = k").replace("n: int", "range: int").replace("(n)", "(range)"), "name-capture"),
     # A truth value is no integer here, nor the other way; a name has one kind.
@@ -194,13 +257,23 @@ KEPT_OUT = [
     ("def f(xs: list[int]) -> int:\n    return xs.remove(1)\n", "Call"),
     ("def f(rows: list[list[int]], xs: list[int]) -> None:\n    rows.remove(xs)\n", "name-or-type"),
     ("def f(xs: list[int]) -> None:\n    xs.remove(1, 2)\n", "Expr"),
-    # A slice, a list of lists that changes, `while`.
+    # A slice, a list of lists that changes.
     ("def f(xs: list[int]) -> None:\n    xs[:] = [1]\n", "target"),
     ("def f(rows: list[list[int]]) -> None:\n    rows[0] = [1]\n", "an item that is no integer"),
     ("def f(rows: list[list[int]]) -> None:\n    rows.pop()\n", "name-or-type"),
-    ("def f(xs: list[int]) -> None:\n    while len(xs) > 0:\n        xs.pop()\n", "While"),
+    # `while`: the end is not proved. Nothing counts, or not on all paths, or the wrong way, or by what may be 0; the bound moves; the test
+    # is `!=` or an `or`; the length that it reads changes; a half that may stay the same; the counter moves in a loop only.
+    *[(f"def f(xs: list[int], n: int) -> int:\n    k = 0\n    while {test}:\n        " + body.replace("; ", "\n        ") + "\n    xs.append(n)\n    return k\n", ENDLESS)
+      for test, body in [
+        ("True", "n -= 1; if n < 0:;     break"), ("n > 0", "if n % 2 == 0:;     continue; n -= 1"), ("n > 0", "n += 1; if n > 10:;     break"),
+        ("n > 0", "n -= xs[0]"), ("n > 0", "n -= 0; if n == 1:;     break"), ("k < n", "k += 1; n += 1; if k > 9:;     break"),
+        ("n != 0", "n -= 1; if n < 0:;     break"), ("n > 0 or xs[0] > 0", "n -= 1; xs[0] = 0"), ("k < len(xs)", "k += 1; if k < 4:;     xs.append(k)"),
+        ("len(xs) > 0", "xs.pop()"), ("n >= 0", "n //= 2; if n == 0:;     break"), ("n > 0", "n = n // 1; if k == 0:;     break"),
+        ("n > 0", "for i in range(2):;     n -= 1"), ("not n <= 0", "n -= 1"), ("n > xs[0]", "n -= 1")]],
+    ("def g(n: int) -> int:\n    while n != 0:\n        n -= 1\n    return n\n\ndef f(xs: list[int], n: int) -> int:\n    xs.append(1)\n    return g(n)\n", ENDLESS),
+    ("def f(xs: list[int], n: int) -> int:\n    while n > 0:\n        n -= 1\n        t = n\n    xs.append(1)\n    return t\n", "unbound name t"),
     # Two functions called from outside, and one of them is not read; two that call each other beside one that is.
-    (HEAD + "def f(xs: list[int]) -> None:\n    xs.pop()\n\ndef g(xs: list[int]) -> None:\n    while len(xs) > 0:\n        note(xs)\n", "While"),
+    (HEAD + "def f(xs: list[int]) -> None:\n    xs.pop()\n\ndef g(xs: list[int]) -> None:\n    while len(xs) > 0:\n        note(xs)\n", ENDLESS),
     ("def f(xs: list[int]) -> None:\n    xs.pop()\n\ndef g(xs: list[int]) -> None:\n    h(xs)\n\ndef h(xs: list[int]) -> None:\n    g(xs)\n", ""),
     # The name of a function is another object between two calls.
     (HEAD + "def g(xs: list[int]) -> None:\n    xs.pop()\n\ndef f(xs: list[int]) -> None:\n    note(xs)\n    note = g\n    note(xs)\n", ""),
@@ -278,16 +351,34 @@ class Bodies(Maker):
                 env[name] = "bool"
             elif k < 10 and depth < 3:
                 out.append(f"if {self.truth(env)}:")
-                out += ["    " + s for s in self.block(dict(env), depth + 1, loop) + ([self.rand.choice(["break", "continue"])]
+                out += ["    " + s for s in self.block(dict(env), depth + 1, loop) + ([self.rand.choice(["break", "continue", f"return {self.ends(env)}"])]
                         if loop and self.rand.randrange(3) == 0 else [])]
                 if self.rand.randrange(2):
                     out += ["else:"] + ["    " + s for s in self.block(dict(env), depth + 1, loop)]
             elif k < 12 and depth < 2:
-                over = self.lists and at and self.rand.randrange(2)
-                out.append(f"for i{self.count} in {at if over else f'range({self.rand.choice(['2', '3', f'len({at})' if at else '4'])})'}:")
-                inner = dict(env)
-                inner[f"i{self.count}"] = "int"
-                out += ["    " + s for s in self.block(inner, depth + 1, 2 if over or loop == 2 else 1)]
+                over, n, inner, before = self.lists and at and self.rand.randrange(2), self.count, dict(env), []
+                if self.rand.randrange(3) == 0:
+                    over = False
+                    more = f" and {self.truth(env, 1)}" if self.rand.randrange(2) else ""
+                    if self.rand.randrange(2):
+                        out += [f"w{n} = {self.rand.randrange(4)}", f"while w{n} > 0{more}:"]
+                        before = [f"w{n} -= {self.rand.randrange(1, 3)}"]
+                    else:
+                        out += [f"w{n} = {self.rand.randrange(4)}", f"while w{n} <= 4{more}:"]
+                        before = [f"w{n} = w{n} + {self.rand.randrange(1, 4)}"]
+                    env[f"w{n}"] = inner[f"w{n}"] = "int"
+                else:
+                    span = self.rand.choice(["2", "3", f"len({at})" if at else "4", f"{self.integer(env, 2)}, 3, 10 ** 18",
+                                             f"{self.rand.randrange(-3, 4)}, {self.rand.randrange(-3, 4)}, {self.rand.choice([1, 2, -1, -2, 0])}"])
+                    if self.lists and at and self.rand.randrange(3) == 0:
+                        over = True
+                        first = self.rand.choice(["", f", {self.integer(env, 1)}", f", start={self.integer(env, 1)}"])
+                        out.append(f"for i{n}, e{n} in enumerate({at}{first}):")
+                        inner[f"e{n}"] = "int"
+                    else:
+                        out.append(f"for i{n} in {at if over else f'range({span})'}:")
+                    inner[f"i{n}"] = "int"
+                out += ["    " + s for s in before + self.block(inner, depth + 1, 2 if over or loop == 2 else 1)]
                 if self.rand.randrange(3) == 0:
                     out += ["else:"] + ["    " + s for s in self.block(dict(env), depth + 1, loop)]
         return out or ["pass"]
@@ -298,8 +389,8 @@ class Bodies(Maker):
         kinds = [self.rand.choice(["int", "ints", "ints", "bool"]) for _ in range(self.rand.randrange(1, 4))]
         env = {f"p{i}": k for i, k in enumerate(kinds)}
         words = {"int": "int", "ints": "list[int]", "bool": "bool"}
+        ends = self.ends = {"int": self.integer, "bool": self.truth}[result]
         lines = self.block(env, 0, 0)
-        ends = {"int": self.integer, "bool": self.truth}[result]
         if self.rand.randrange(3) == 0:
             lines += [f"if {self.truth(env)}:", f"    return {ends(env)}"]
         lines.append(f"return {ends(env)}")
@@ -467,7 +558,7 @@ def main():
             info, result = s.strict_candidate(source.encode())
             assert result is None and part in info.get("detail", "") + str(info.get("error")), (source, info)
         # A summary that is out of date: the callee has changed since the certificate, or since the translation.
-        source = ADMITTED[-1][0]
+        source = next(a[0] for a in ADMITTED if "cursor[0] += 1" in a[0])
         later = source.replace("cursor[0] += 1", "cursor[0] += 2")
         old, new = (s.strict_candidate(t.encode()) for t in (source, later))
         ir = new[0]["trace"]["frontend"]
