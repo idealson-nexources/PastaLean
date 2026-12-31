@@ -318,6 +318,166 @@
     "m = [3, 4]; evening(m, m, m)",
     "n = [9]; evening([], n, n)"
    ]
+  },
+  {
+   "file": "tide_table.py",
+   "for": "a name for a type",
+   "calls": [
+    "h = [3, 9, 5]; warned(h, 4)",
+    "h = []; warned(h, 4)",
+    "h = [1]; warned(h, -7)",
+    "h = [10 ** 20]; warned(h, 2)"
+   ]
+  },
+  {
+   "file": "stamp_book.py",
+   "for": "a name for a type",
+   "calls": [
+    "b = [[1], [2, 3]]; stick(b, 5)",
+    "r = [4]; b = [r, r]; stick(b, 5)",
+    "b = [[1]]; stick(b, 5)"
+   ]
+  },
+  {
+   "file": "first_gap.py",
+   "for": "a return in a loop",
+   "calls": [
+    "s = [1, 0, 0, 2]; first_gap(s, 2)",
+    "s = [0, 1, 0]; first_gap(s, 2)",
+    "s = []; first_gap(s, 1)",
+    "s = [0]; first_gap(s, 0)"
+   ]
+  },
+  {
+   "file": "customs.py",
+   "for": "a return in a loop",
+   "calls": [
+    "l = []; inspect([5, 6], [6], l)",
+    "l = []; inspect([5], [], l)",
+    "l = [9]; inspect([5, -1, 4], [4], l)",
+    "x = [1, 0]; inspect([3], x, x)",
+    "x = [-1]; inspect(x, x, x)",
+    "b = [1]; l = [-5]; inspect(l, b, l)"
+   ]
+  },
+  {
+   "file": "relay.py",
+   "for": "range with a start",
+   "calls": [
+    "t = [1, 5, 2, 9]; relay(t, 0, 4)",
+    "t = [1, 5]; relay(t, 1, 0)",
+    "t = [1, 5]; relay(t, 0, 5)",
+    "t = [1, 5, 7]; relay(t, -3, 2)",
+    "t = []; relay(t, 0, 0)"
+   ]
+  },
+  {
+   "file": "rungs.py",
+   "for": "range with a start",
+   "calls": [
+    "m = []; rungs(m, 5)",
+    "m = [1]; rungs(m, 2)",
+    "m = []; rungs(m, 40)",
+    "m = []; rungs(m, -3)"
+   ]
+  },
+  {
+   "file": "fence.py",
+   "for": "range with a step",
+   "calls": [
+    "p = [0, 1, 2, 3, 4, 5, 6]; paint(p, 9)",
+    "p = []; paint(p, 9)",
+    "p = [5]; paint(p, 2)"
+   ]
+  },
+  {
+   "file": "patrol.py",
+   "for": "range with a step",
+   "calls": [
+    "d = []; patrol(d, 0, 7, 3)",
+    "d = []; patrol(d, 7, 0, -3)",
+    "d = [1]; patrol(d, 0, 7, 0)",
+    "d = []; patrol(d, 0, 7, -1)",
+    "d = []; patrol(d, 10 ** 20, 10 ** 20 + 5, 2)"
+   ]
+  },
+  {
+   "file": "roll_call.py",
+   "for": "enumerate",
+   "calls": [
+    "n = [4, -1, 5]; l = []; roll_call(n, l)",
+    "n = [1, -2]; roll_call(n, n)",
+    "n = [-2]; roll_call(n, n)",
+    "n = []; l = [3]; roll_call(n, l)",
+    "n = [1] * 9; l = []; roll_call(n, l)"
+   ]
+  },
+  {
+   "file": "seat_tax.py",
+   "for": "enumerate",
+   "calls": [
+    "s = [10, 20]; seat_tax(s, 1)",
+    "s = []; seat_tax(s, 4)",
+    "s = [3, 4, 5]; seat_tax(s, -1)",
+    "s = [1, 2]; seat_tax(s, 10 ** 20)"
+   ]
+  },
+  {
+   "file": "thaw.py",
+   "for": "while",
+   "calls": [
+    "l = []; thaw(9, l)",
+    "l = [2]; thaw(0, l)",
+    "l = []; thaw(-4, l)",
+    "l = []; thaw(1, l)"
+   ]
+  },
+  {
+   "file": "meeting.py",
+   "for": "while",
+   "calls": [
+    "s = [1, 3, 5, 8]; meeting(s, 9)",
+    "s = [1, 2]; meeting(s, 40)",
+    "s = []; meeting(s, 0)",
+    "s = [4]; meeting(s, 8)",
+    "s = [1, 3, 5, 8]; meeting(s, 0)"
+   ]
+  },
+  {
+   "file": "lamp_row.py",
+   "for": "a list of truth values",
+   "calls": [
+    "x = [True, False]; night(x, [0, 1, 1])",
+    "x = []; night(x, [0])",
+    "x = [False]; night(x, [])",
+    "x = [True, True, False]; night(x, [-1, -1, 2])"
+   ]
+  },
+  {
+   "file": "attendance.py",
+   "for": "a list of truth values",
+   "calls": [
+    "p = []; attendance(p, [3, 20], 18)",
+    "p = [True]; attendance(p, [], 18)",
+    "p = [False, True]; attendance(p, [18, 19], 18)"
+   ]
+  },
+  {
+   "file": "tally_sheet.py",
+   "for": "the text at the top of a file",
+   "calls": [
+    "s = [1, 2]; tally(s, 5)",
+    "s = []; tally(s, -10 ** 20)"
+   ]
+  },
+  {
+   "file": "night_shift.py",
+   "for": "the text at the top of a file",
+   "calls": [
+    "wage(10, 3)",
+    "wage(8, 3)",
+    "wage(-1, 10 ** 20)"
+   ]
   }
  ]
 }

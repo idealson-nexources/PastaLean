@@ -24,3 +24,11 @@
 | an import without effect above the functions: a name that nothing uses, a name of a type | `tide_marks`, `cold_shelf` | written and pushed before the rule. `cold_shelf` stays refused, and is without its import too: it returns a list that it makes, with `append` on another one |
 | the same | `rain_log` | written after the rule, in the place of `cold_shelf`; the rule was not changed for it |
 | split: a function of the file that captures a variable is refused | `turnstile` (captures nothing), `tasting` (its property does) | `turnstile` is split and proved, `tasting` is refused; both unchanged |
+| a name for a type, above the functions | `tide_table`, `stamp_book` | chosen; the rule is not written yet. Written without this form, both are taken |
+| the text that says what a file or a function is | `tally_sheet`, `night_shift` | chosen; the rule is not written yet. Written without this form, both are taken |
+| `return` in a loop | `first_gap`, `customs` | chosen; the rule is not written yet. Written without this form, both are taken |
+| `range` with a start | `relay`, `rungs` | chosen; the rule is not written yet. Written without this form, both are taken |
+| `range` with a step | `fence`, `patrol` | chosen; the rule is not written yet. Written without this form, both are taken |
+| `enumerate` | `roll_call`, `seat_tax` | chosen; the rule is not written yet. Written without this form, both are taken |
+| `while`, with a proof that it ends | `thaw`, `meeting` | chosen; the rule is not written yet. Written without this form, both are taken |
+| `list[bool]` | `lamp_row`, `attendance` | chosen; the rule is not written yet. Written without this form, both are taken |
