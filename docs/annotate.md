@@ -18,9 +18,12 @@ rules for a strict candidate ask for the types of the parameters, and read them 
 - It writes another file, and never over one that is there. No line, import or other character is added.
 - It asks for all or nothing: with one refusal, nothing is written. The answer, in JSON, gives every refusal and not the first alone.
 - A function for which the interface has no type keeps its header, and its name is in `without`.
-- Two passes are one. An interface may have a line `# source: SHA-256`: it is then for this text, or for this text without the
-  annotations that the tool writes, and stale for any other.
-- `from pastalean.annotate import annotate`; `annotate(source, interface, modules)` with `bytes` gives the answer and the text or `None`.
+- Two passes are one.
+- An interface may have a line `# source: SHA-256`. Then it has to come with its record, a JSON object with the SHA-256 of the interface (`interface`) and of the
+  source (`source`): `NAME.interface.json` beside `NAME.pyi`, or `--record`. An interface that was changed since, or made for another text than this one (or this one without
+  the annotations that the tool writes), is stale. An interface with neither line nor record, written by hand, is taken as it is: `recorded` in the answer is false.
+  Who changes the interface and its record together is not found out.
+- `from pastalean.annotate import annotate`; `annotate(source, interface, modules, record)` with `bytes` gives the answer and the text or `None`.
 
 ## Why texts
 
@@ -33,8 +36,12 @@ the code object of each function is the same, byte for byte.
 
 The module holds a docstring or none and `def`, each name once. A header is on one line, without decorator, with defaults
 that are constants, and the body begins on a line after it. The types are made of `int`, `bool`, `str`, `object`, `None`, `list[...]` and `|`: their text is made from the
-tree of the interface, so no quote, `\` or new line can come out. A body uses its own names, the functions of the module where it calls them, and some built-in
-functions that read no annotation: what else it names is refused.
+tree of the interface, so no quote, `\` or new line can come out. Python compiles the text without a warning: a warning shows the line.
+
+A body has only what is on three lists (`FORMS`, `KNOWN`, `METHODS` in `src/annotate.py`): statements and expressions; its own names, as Python's own table of
+symbols gives them, so that the variable of a comprehension is none of the function; the functions of the module, where it calls them; some built-in functions that read no annotation; the
+methods of lists, dicts, sets and texts, where it calls them. All else is refused: any other attribute, `eval`, `getattr`, `format` and `format_map`, which read attributes that a
+text names, `%` on a text, `with`, `lambda`. So a body has no way to the frame of a generator or of a traceback, nor to a function as a value.
 
 What a parameter or a variable of a function is called does not matter: an annotation is read among the names of the module.
 
@@ -43,6 +50,7 @@ What a parameter or a variable of a function is called does not matter: an annot
 | `reason` | What it says | A `.pyi`? |
 |---|---|---|
 | `invalid-source` | it is not a text of Python 3.12 | no |
+| `warning` | Python warns when it compiles the text, and shows the line | yes |
 | `encoding` | it is not UTF-8, or it begins with a byte order mark | yes |
 | `line-ends` | a line ends with `\r` alone | yes |
 | `future-import` | `from __future__` changes the code of each function | yes |
@@ -65,7 +73,7 @@ What a parameter or a variable of a function is called does not matter: an annot
 | `body-reads-annotations` | a body reads what the annotations change | yes |
 | `body` | a body has a form or a name whose effect on the annotations is not known | yes |
 | `invalid-interface` | the interface is not a text of Python 3.12 | no |
-| `interface-stale` | the interface was made for another text | no |
+| `interface-stale` | the interface was made for another text, or was changed since, or has no record that says for which | no |
 | `interface-disagrees` | the interface has a function, or parameters, that the source has not | no |
 | `interface-not-read` | the interface has more than imports and functions with all their types | yes |
 | `import-needed` | the type needs an import, which would run in the source and not in the interface | yes |

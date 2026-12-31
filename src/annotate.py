@@ -10,8 +10,10 @@ import hashlib
 import io
 import json
 import re
+import symtable
 import sys
 import tokenize
+import warnings
 from pathlib import Path
 
 NAMES = {"int", "bool", "str", "object", "list"}
@@ -19,6 +21,7 @@ NAMES = {"int", "bool", "str", "object", "list"}
 # What each refusal says, and whether an interface beside the source is still justified. "others": not for this function.
 WORDS = {
     "invalid-source": ("it is not a text of Python 3.12", "no"),
+    "warning": ("Python warns when it compiles the text, and shows the line", "yes"),
     "encoding": ("it is not UTF-8, or it begins with a byte order mark", "yes"),
     "line-ends": ("a line ends with `\\r` alone", "yes"),
     "future-import": ("`from __future__` changes the code of each function", "yes"),
@@ -41,7 +44,7 @@ WORDS = {
     "body-reads-annotations": ("a body reads what the annotations change", "yes"),
     "body": ("a body has a form or a name whose effect on the annotations is not known", "yes"),
     "invalid-interface": ("the interface is not a text of Python 3.12", "no"),
-    "interface-stale": ("the interface was made for another text", "no"),
+    "interface-stale": ("the interface was made for another text, or was changed since, or has no record that says for which", "no"),
     "interface-disagrees": ("the interface has a function, or parameters, that the source has not", "no"),
     "interface-not-read": ("the interface has more than imports and functions with all their types", "yes"),
     "import-needed": ("the type needs an import, which would run in the source and not in the interface", "yes"),
@@ -51,14 +54,26 @@ WORDS = {
 }
 # A name by which a decorator gets the annotations of what it decorates.
 READERS = {"__annotations__", "__annotate__", "annotations", "get_annotations", "get_type_hints", "signature", "getfullargspec", "wraps",
-           "update_wrapper", "WRAPPER_ASSIGNMENTS", "singledispatch", "singledispatchmethod", "register", "staticmethod",
+           "update_wrapper", "WRAPPER_ASSIGNMENTS", "format", "format_map", "singledispatch", "singledispatchmethod", "register", "staticmethod",
            "classmethod", "getsource", "getsourcelines", "vars", "globals", "eval", "exec", "getattr", "__dict__", "__code__", "__globals__"}
 # The names that a body may use besides its own and the functions of the module.
-KNOWN = {"abs", "all", "any", "bool", "chr", "dict", "divmod", "enumerate", "int", "isinstance", "len", "list", "max", "min", "ord",
+KNOWN = {"abs", "all", "any", "bin", "bool", "chr", "dict", "divmod", "enumerate", "filter", "int", "isinstance", "len", "list", "map", "max", "min", "ord",
          "pow", "print", "range", "repr", "reversed", "round", "set", "sorted", "str", "sum", "tuple", "zip", "float", "object",
          "AssertionError", "Exception", "IndexError", "KeyError", "OverflowError", "TypeError", "ValueError", "ZeroDivisionError"}
-OUTSIDE = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda, ast.Global, ast.Nonlocal, ast.Import, ast.ImportFrom,
-           ast.Await, ast.Yield, ast.YieldFrom, ast.Match, ast.TypeAlias)
+# The methods that a body may call, those of `list`, `dict`, `set`, `str` and `int`: none reads an attribute that a text names, as `format` does.
+METHODS = {"add", "append", "bit_count", "bit_length", "capitalize", "casefold", "center", "clear", "copy", "count", "difference", "difference_update", "discard",
+           "endswith", "extend", "find", "get", "index", "insert", "intersection", "intersection_update", "isalnum", "isalpha", "isdecimal", "isdigit",
+           "isdisjoint", "islower", "isnumeric", "isspace", "issubset", "issuperset", "isupper", "items", "join", "keys", "ljust", "lower", "lstrip",
+           "partition", "pop", "popitem", "remove", "removeprefix", "removesuffix", "replace", "reverse", "rfind", "rindex", "rjust", "rpartition", "rsplit",
+           "rstrip", "setdefault", "sort", "split", "splitlines", "startswith", "strip", "swapcase", "symmetric_difference", "symmetric_difference_update",
+           "title", "union", "update", "upper", "values", "zfill"}
+# The beginnings of the attributes that lead from a frame, a generator or a traceback to the names of the module.
+INSIDE = ("f_", "gi_", "tb_", "cr_", "ag_", "co_", "format")
+# The statements and the expressions that a body may have.
+FORMS = (ast.Expr, ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Return, ast.If, ast.For, ast.While, ast.Break, ast.Continue, ast.Pass, ast.Raise, ast.Assert, ast.Delete,
+         ast.Try, ast.ExceptHandler, ast.BoolOp, ast.NamedExpr, ast.BinOp, ast.UnaryOp, ast.IfExp, ast.Dict, ast.Set, ast.ListComp, ast.SetComp, ast.DictComp,
+         ast.GeneratorExp, ast.comprehension, ast.Compare, ast.Call, ast.keyword, ast.FormattedValue, ast.JoinedStr, ast.Constant, ast.Attribute, ast.Subscript,
+         ast.Starred, ast.Name, ast.List, ast.Tuple, ast.Slice, ast.expr_context, ast.boolop, ast.operator, ast.unaryop, ast.cmpop)
 
 
 class NotRead(Exception):
@@ -199,10 +214,15 @@ def read_by(decorator, tree, modules):
     return None
 
 
-def of_body(fn, functions):
-    """What in a body is outside: the word, the node and what is said of it."""
-    own = {a.arg for a in sum(parameters(fn), [])} | {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-    own |= {n.name for n in ast.walk(fn) if isinstance(n, ast.ExceptHandler) and n.name}
+def names_of_module(table):
+    """The names that a function, or what is inside it, looks up in the module: Python's own scopes. The variable of a comprehension is one
+    of the comprehension alone, and the same name beside it is the one of the module."""
+    return {x.get_name() for x in table.get_symbols() if x.is_global()}.union(*map(names_of_module, table.get_children()))
+
+
+def of_body(fn, functions, table):
+    """What in a body is outside: the word, the node and what is said of it. Only what is on the lists is taken."""
+    others = names_of_module(table)
     called, notes = set(), set()
     for n in ast.walk(fn):
         if isinstance(n, ast.Call):
@@ -216,13 +236,18 @@ def of_body(fn, functions):
             continue
         if text_of(n) is not None and "__annotations__" in n.value:
             yield "body-reads-annotations", n, "`__annotations__`"
-        if isinstance(n, OUTSIDE):
+        if not isinstance(n, FORMS):
             yield "body", n, type(n).__name__
-        elif isinstance(n, ast.Attribute) and n.attr.startswith("__") or isinstance(n, ast.Name) and n.id in READERS and n.id not in own:
-            name = n.attr if isinstance(n, ast.Attribute) else n.id
-            yield "body-reads-annotations" if name in READERS else "body", n, name
-        elif isinstance(n, ast.Name) and n.id not in own and not (n.id in functions and id(n) in called) and (n.id in functions or n.id not in KNOWN):
-            yield "body", n, f"`{n.id}` in another place than a call" if n.id in functions else f"`{n.id}`"
+        elif isinstance(n, ast.Attribute) and not (n.attr in METHODS and id(n) in called):
+            yield "body-reads-annotations" if n.attr in READERS or n.attr.startswith(("__", *INSIDE)) else "body", n, f"`.{n.attr}`"
+        elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mod) and (isinstance(n.left, ast.JoinedStr) or text_of(n.left) is not None):
+            yield "body", n, "`%` on a text"
+        elif isinstance(n, ast.Name) and n.id in others:
+            if n.id in functions:
+                if id(n) not in called:
+                    yield "body", n, f"`{n.id}` in another place than a call"
+            elif n.id not in KNOWN:
+                yield "body-reads-annotations" if n.id in READERS else "body", n, f"`{n.id}`"
 
 
 def closing(text, fn):
@@ -245,8 +270,8 @@ def closing(text, fn):
 class Reading:
     """One question: a source, an interface, and the texts of the modules that stand beside the source."""
 
-    def __init__(self, source, interface, modules):
-        self.source, self.interface, self.modules = source, interface, modules
+    def __init__(self, source, interface, modules, record):
+        self.source, self.interface, self.modules, self.record = source, interface, modules, record
         self.refused, self.written, self.without, self.edits = [], [], [], []
 
     def refuse(self, word, node=None, function=None, detail=None, where="source"):
@@ -265,12 +290,17 @@ class Reading:
             return self.refuse("line-ends")
         try:
             text = self.source.decode("utf-8")
-            self.tree = ast.parse(text, feature_version=(3, 12))
-            compile(self.tree, "source", "exec", dont_inherit=True)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                self.tree = ast.parse(text, feature_version=(3, 12))
+                compile(self.tree, "source", "exec", dont_inherit=True)
+                self.tables = {t.get_name(): t for t in symtable.symtable(text, "source", "exec").get_children()}
         except UnicodeError:
             return self.refuse("encoding")
         except (SyntaxError, ValueError, RecursionError) as why:
             return self.refuse("invalid-source", detail=str(why))
+        if why := warned(self.source):
+            self.refuse("warning", detail=why)
         return text
 
     def module(self, text):
@@ -310,7 +340,7 @@ class Reading:
                     self.refuse("annotation-evaluated", note, name, ast.unparse(note))
             if fn.body[0].lineno == closing(text, fn)[1]:
                 self.refuse("body-on-header", fn.body[0], name)
-            for word, node, detail in of_body(fn, functions):
+            for word, node, detail in of_body(fn, functions, self.tables[name]):
                 self.refuse(word, node, name, detail)
         return functions
 
@@ -320,9 +350,8 @@ class Reading:
             stub = ast.parse(self.interface.decode("utf-8"), feature_version=(3, 12))
         except (UnicodeError, SyntaxError, ValueError, RecursionError) as why:
             return self.refuse("invalid-interface", detail=str(why), where="interface") or {}
-        said = re.findall(rb"^# source: ([0-9a-f]{64})\r?$", self.interface, re.M)
-        if said and not {s.decode() for s in said} <= {hashlib.sha256(x).hexdigest() for x in (self.source, bare(self.source, self.tree))}:
-            self.refuse("interface-stale", where="interface")
+        if why := self.stale():
+            self.refuse("interface-stale", detail=why, where="interface")
         brought, entries, found = set(), {}, {}
         for i, n in enumerate(stub.body):
             if isinstance(n, (ast.Import, ast.ImportFrom)):
@@ -359,6 +388,21 @@ class Reading:
             if None not in texts:
                 found[name] = texts
         return found
+
+    def stale(self):
+        """Why the interface is not the one that was made for this text, if a line of it or a record says for which it was made."""
+        said = [s.decode() for s in re.findall(rb"^# source: ([0-9a-f]{64})\r?$", self.interface, re.M)]
+        if self.record is None:
+            return "it names its source, and no record is given: nothing says that it was not changed" if said else None
+        try:
+            record = json.loads(self.record)
+            source, interface = record["source"], record["interface"]
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return "the record has no `source` and `interface`"
+        if interface != hashlib.sha256(self.interface).hexdigest():
+            return "the record is of another interface"
+        if {source, *said} - {hashlib.sha256(x).hexdigest() for x in (self.source, bare(self.source, self.tree))}:
+            return "another source"
 
     def type(self, node, name, brought, functions):
         bad = False
@@ -402,7 +446,7 @@ class Reading:
             functions = self.module(text)
             types = self.types(functions)
             self.edit(text, functions, types)
-        done = dict(schema=1, source=hashlib.sha256(self.source).hexdigest(), interface=hashlib.sha256(self.interface).hexdigest(),
+        done = dict(schema=1, source=hashlib.sha256(self.source).hexdigest(), interface=hashlib.sha256(self.interface).hexdigest(), recorded=self.record is not None,
                     status="refused" if self.refused else "annotated", refused=self.refused, functions=[], without=[], inserted=[], result=None)
         if self.refused:
             return done, None
@@ -410,9 +454,21 @@ class Reading:
         again = ast.parse(result, feature_version=(3, 12))
         if shape(again) != shape(self.tree):
             raise AssertionError("the annotated text has another tree")
+        if why := warned(result):
+            raise AssertionError(why)
         done.update(functions=self.written, without=self.without, result=hashlib.sha256(result).hexdigest(),
                     inserted=[[line, column, said.decode()] for line, column, said in sorted(self.edits)])
         return done, result
+
+
+def warned(source):
+    """The first warning of the compiler, which would show the line, or `None`. Nothing is run."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        try:
+            compile(source, "source", "exec", dont_inherit=True)
+        except (SyntaxError, Warning) as why:
+            return str(why)
 
 
 def put(source, edits):
@@ -456,9 +512,10 @@ def bare(source, tree):
     return b"".join(lines)
 
 
-def annotate(source: bytes, interface: bytes, modules: dict | None = None):
-    """The answer, and the annotated source or `None`. `modules`: the texts of the modules that the source may import, by name."""
-    return Reading(source, interface, modules or {}).answer()
+def annotate(source: bytes, interface: bytes, modules: dict | None = None, record: bytes | None = None):
+    """The answer, and the annotated source or `None`. `modules`: the texts of the modules that the source may import, by name. `record`: JSON with the
+    SHA-256 of the interface, `interface`, and of the text it was made for, `source`; asked for if the interface has a line `# source:`."""
+    return Reading(source, interface, modules or {}, record).answer()
 
 
 def main(argv=None):
@@ -466,11 +523,13 @@ def main(argv=None):
     p.add_argument("source", type=Path)
     p.add_argument("interface", type=Path)
     p.add_argument("--to", type=Path, required=True, help="the file to make; it must not be there")
+    p.add_argument("--record", type=Path, help="the JSON that says for which text the interface was made; by default `NAME.interface.json` beside `NAME.pyi`, if it is there")
     a = p.parse_args(argv)
     if a.to.exists() or a.to.is_symlink():
         p.error(f"{a.to} is there already: nothing is written over")
     beside = {f.stem: f.read_bytes() for f in a.source.parent.glob("*.py") if f != a.source}
-    answer, result = annotate(a.source.read_bytes(), a.interface.read_bytes(), beside)
+    record = a.record or a.interface.with_suffix(".interface.json")
+    answer, result = annotate(a.source.read_bytes(), a.interface.read_bytes(), beside, record.read_bytes() if a.record or record.exists() else None)
     if result is not None:
         with a.to.open("xb") as f:
             f.write(result)

@@ -32,6 +32,7 @@ CALLS = {
 
 F = b"def f(xs, n):\n    return xs[n]\n"
 G = b"def f(xs: list[int], n: int, /) -> int: ...\n"
+ONE = b"def f(n: int, /) -> object: ...\n"
 READING = b"def seen(g):\n    return g.__annotations__ and g\n\n\n@seen\n"
 # The label, the source, the interface, the word that must be among the reasons, and the modules beside.
 REFUSED = [
@@ -95,6 +96,25 @@ REFUSED = [
     ("a body reads its annotations", F.replace(b"xs[n]", b"f.__annotations__"), G, "body-reads-annotations"),
     ("a body reads the names of the module", F.replace(b"xs[n]", b"globals()"), G, "body-reads-annotations"),
     ("a body reads them by `format`", F.replace(b"xs[n]", b"'{0.__annotations__}'.format(n)"), G, "body-reads-annotations"),
+    # Without a name that stands there: by `eval`, which is the one of the module beside a comprehension, by a format, through a generator or a traceback.
+    ("a name of a comprehension, and the same outside of it", b"def f(n):\n    [eval for eval in []]\n    return eval('f.__anno' + 'tations__')\n", ONE, "body-reads-annotations"),
+    ("`getattr` beside a comprehension", b"def f(n):\n    {getattr for getattr in ()}\n    return getattr(f, '__anno' + 'tations__')\n", ONE, "body-reads-annotations"),
+    ("a comprehension in a comprehension", b"def f(n):\n    return [[vars for vars in []] or vars() for x in [n]]\n", ONE, "body-reads-annotations"),
+    ("a format that is put together", b"def f(n):\n    g = (0 for x in [0])\n    return ('{0.__anno' + 'tations__}').format(g.gi_frame.f_globals['f'])\n", ONE, "body-reads-annotations"),
+    ("a format through a generator", b"def f(n):\n    g = (0 for x in [0])\n    return ('{0.gi_frame.f_glo' + 'bals[f].__anno' + 'tations__}').format(g)\n", ONE, "body-reads-annotations"),
+    ("a format through a traceback", b"def f(n):\n    try:\n        return n[0]\n    except TypeError as e:\n        return ('{0.__trace' + 'back__.tb_frame.f_glo' + 'bals[f].__anno' + 'tations__}').format(e)\n", ONE, "body-reads-annotations"),
+    ("`format_map`", F.replace(b"xs[n]", b"'{x}'.format_map(xs)"), G, "body-reads-annotations"),
+    ("a method that is not called", F.replace(b"xs[n]", b"xs.append"), G, "body"),
+    ("a method that is not on the list", F.replace(b"xs[n]", b"xs.go(n)"), G, "body"),
+    ("an attribute in an f-string", F.replace(b"xs[n]", b"f'{xs.gi_frame}'"), G, "body-reads-annotations"),
+    ("the frame of a generator", F.replace(b"xs[n]", b"(x for x in xs).gi_frame"), G, "body-reads-annotations"),
+    ("`%` on a text", F.replace(b"xs[n]", b"'%s' % xs"), G, "body"),
+    ("a `with`", F.replace(b"return xs[n]", b"with xs:\n        return n"), G, "body"),
+    ("a `lambda`", F.replace(b"xs[n]", b"sorted(xs, key=lambda x: x)"), G, "body"),
+    ("a name of nobody after `del`", F.replace(b"return xs[n]", b"del n\n    return open"), G, "body"),
+    # What Python says of the text itself.
+    ("a default of which Python warns", F.replace(b"n)", b"n='\\d')"), G.replace(b"n: int", b"n: str"), "warning"),
+    ("a body of which Python warns", F.replace(b"xs[n]", b"xs is 1"), G, "warning"),
     ("a body gives the function away", F.replace(b"xs[n]", b"[f]"), G, "body"),
     ("a body defines a function", F.replace(b"    return xs[n]", b"    def g(a: n):\n        return a\n    return g"), G, "body"),
     ("a body imports", F.replace(b"    return", b"    import os\n    return"), G, "body"),
@@ -128,6 +148,7 @@ ADMITTED = [
     ("other characters before", "\"\"\"é\"\"\"\n\n\ndef f(é, n, /):\n    return é[n]\n".encode(), G.replace(b"xs", "é".encode()), 'def f(é: "list[int]", n: "int", /) -> "int":'),
     ("a union", F, G.replace(b"-> int", b"-> int|None"), 'def f(xs: "list[int]", n: "int") -> "int | None":'),
     ("a separator of lines that Python does not count", "def f(xs, n):\n    return xs[n]  # \x0b\x85\u2028\n\n\ndef g(k):\n    return k\n".encode(), G + b"def g(k: int) -> int: ...\n", 'def g(k: "int") -> "int":'),
+    ("a body with methods, texts and an exception", F.replace(b"return xs[n]", b"try:\n        eval = [str(x).strip() for x in xs if x % 2]\n        eval.append(f'{n:>3}')\n    except ValueError as e:\n        raise TypeError(str(e)) from e\n    return len(', '.join(eval))"), G, 'def f(xs: "list[int]", n: "int") -> "int":'),
     ("a form feed", F + b"\x0c\ndef g(k):\n    return k\n", G + b"def g(k: int) -> int: ...\n", 'def g(k: "int") -> "int":'),
     ("a body with what it may have", b"def g(n):\n    return n\n\n\n" + F.replace(b"return xs[n]", b"a: Nobody = [g(x) for x in xs]\n    return a[n]"), G, 'def f(xs: "list[int]", n: "int") -> "int":'),
 ]
@@ -212,8 +233,33 @@ def test_modules():
             assert not f.__annotations__ and all(isinstance(t, str) for t in g.__annotations__.values()) and g.__annotations__
         # Two passes are one, also with an interface that says of which text it is.
         marked = b"# source: " + hashlib.sha256(source).hexdigest().encode() + b"\n" + stub
-        assert annotate(source, marked)[1] == result and annotate(result, marked)[1] == result and annotate(result, stub)[1] == result
+        made = record(source, marked)
+        assert annotate(source, marked, record=made)[1] == result and annotate(result, marked, record=made)[1] == result and annotate(result, stub)[1] == result
         print("written:", name, answer["functions"], len(CALLS[name]), "calls")
+
+
+def record(source, stub):
+    return json.dumps(dict(source=hashlib.sha256(source).hexdigest(), interface=hashlib.sha256(stub).hexdigest())).encode()
+
+
+def test_record():
+    """An interface that says of which text it is, or whose record does, is refused once it was changed: `int` that became `str`."""
+    marked = b"# source: " + hashlib.sha256(F).hexdigest().encode() + b"\n" + G
+    other = marked.replace(b"n: int", b"n: str")
+    assert annotate(F, marked, record=record(F, marked))[1]
+    for source, stub, made in [(F, other, record(F, marked)), (F, G.replace(b"n: int", b"n: str"), record(F, G)), (F, other, None), (F, marked, None), (F, G, record(F + b"\n", G)),
+                               (F + b"\n", marked, record(F + b"\n", marked)), (F, G, b"{"), (F, G, b"[]"), (F, G, b"{}")]:
+        answer, result = annotate(source, stub, record=made)
+        assert result is None and [r["word"] for r in answer["refused"]] == ["interface-stale"], (stub, made)
+    # The command finds the record beside the interface.
+    with tempfile.TemporaryDirectory() as folder:
+        source, stub, to = Path(folder, "m.py"), Path(folder, "m.pyi"), Path(folder, "n.py")
+        source.write_bytes(F)
+        Path(folder, "m.interface.json").write_bytes(record(F, marked))
+        for text, code in (marked, 0), (other, 1):
+            stub.write_bytes(text)
+            assert subprocess.run([sys.executable, "-m", "pastalean.annotate", source, stub, "--to", to], capture_output=True).returncode == code and to.exists() == (not code)
+            to.unlink(missing_ok=True)
 
 
 def test_two_lists_that_are_one():
@@ -246,6 +292,20 @@ def test_refused():
         met.add(word)
     assert met == set(WORDS), set(WORDS) - met
     assert next(r for r in annotate(*REFUSED[10][1:3], REFUSED[10][4])[0]["refused"])["detail"] == "noisy:1"
+
+
+def test_what_a_client_would_see():
+    """The programs that read their own annotations, with an ordinary call: with the types in the header, `f(1)` gives something else, or prints another warning."""
+    for label, source, stub, word, *_ in REFUSED:
+        if stub is ONE:
+            noted = source.replace(b"def f(n):", b'def f(n: "int") -> "object":')
+            assert b"tations__" not in source or repr(module(source)[0].f(1)) != repr(module(noted)[0].f(1)), label
+    shown = []
+    for text in ("def f(n='\\d'):\n    pass\n", "def f(n: \"str\"='\\d'):\n    pass\n"):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "m.py").write_text(text)
+            shown.append(subprocess.run([sys.executable, "m.py"], cwd=folder, capture_output=True, text=True).stderr)
+    assert "Warning" in shown[0] and shown[0] != shown[1]
 
 
 def test_what_each_refusal_avoids():
