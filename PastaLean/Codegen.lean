@@ -1,6 +1,7 @@
 import Lean
 import Qq
 import PastaLean.Basic
+import PastaLean.ReadAgain
 
 open Lean Meta Elab Term Qq Std
 
@@ -862,6 +863,7 @@ def getCodeCore (json: Json) (kind: SyntaxNodeKind) (checkCode : Bool := true) :
     let codeElab := code.run' {}
     let codeMeta := codeElab.run' {} {}
     let codeCore ← codeMeta.run' {} {}
+    let again ← readsAgain
     -- A pygen may return several commands wrapped in a null node (e.g. tuple-assign
     -- re-exports or top-level state-threading folds). Pretty-print each child and
     -- join them, since `ppCategory` cannot render a raw null node.
@@ -870,9 +872,12 @@ def getCodeCore (json: Json) (kind: SyntaxNodeKind) (checkCode : Bool := true) :
       for arg in codeCore.raw.getArgs do
         let child : TSyntax `command := ⟨← guardMinus arg⟩
         let childFmt ← PrettyPrinter.ppCategory `command child
+        if again then readAgain `command child childFmt
         fmts := fmts.push childFmt
       return .ok (Format.joinSep fmts.toList "\n\n")
-    let fmt ← PrettyPrinter.ppCategory kind (← guardMinus codeCore)
+    let codeCore ← guardMinus codeCore
+    let fmt ← PrettyPrinter.ppCategory kind codeCore
+    if again then readAgain kind codeCore fmt
     return .ok fmt
   catch e =>
     return .error s!"Error generating code: {← e.toMessageData.toString}"
