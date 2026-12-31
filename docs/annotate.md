@@ -9,7 +9,8 @@ def draw(jars: "list[int]", place: "int") -> "int":     # after
 ```
 
 ```
-python -m pastalean.annotate SOURCE.py INTERFACE.pyi --to ANOTHER.py
+python -m pastalean.annotate SOURCE.py INTERFACE.pyi --to ANOTHER.py --check 'COMMAND {folder} {source}'
+python -m pastalean.annotate SOURCE.py INTERFACE.pyi --to ANOTHER.py --by-hand
 ```
 
 It is optional: the interface says as much to a type checker without touching the source. What it gives to PastaLean: the
@@ -22,8 +23,13 @@ rules for a strict candidate ask for the types of the parameters, and read them 
 - An interface may have a line `# source: SHA-256`. Then it has to come with its record, a JSON object with the SHA-256 of the interface (`interface`) and of the
   source (`source`): `NAME.interface.json` beside `NAME.pyi`, or `--record`. An interface that was changed since, or made for another text than this one (or this one without
   the annotations that the tool writes), is stale. An interface with neither line nor record, written by hand, is taken as it is: `recorded` in the answer is false.
-  Who changes the interface and its record together is not found out.
-- `from pastalean.annotate import annotate`; `annotate(source, interface, modules, record)` with `bytes` gives the answer and the text or `None`.
+  Who changes the interface and its record together is not found out by this: hence the next point.
+- **Nothing is written before somebody answers for the interface.** `--check` gives the command by which its producer makes it again and compares it, byte by byte:
+  it is run first, without a shell, with the folder of the interface for `{folder}` and the source for `{source}`, and has to end with 0; the files have to
+  be the same before and after. `--by-hand` says that no tool made it, and is refused for an interface that has a record or names its source. With neither:
+  `interface-unchecked`. The answer keeps which it was (`checked`: `again` or `by hand`). The command is taken at its word: one that always ends with 0 checks nothing. And whoever takes the
+  record and the line away has an interface that is as if written by hand: `by hand` then stands in the answer.
+- `from pastalean.annotate import annotate`; `annotate(source, interface, modules, record, checked)` with `bytes` gives the answer and the text or `None`.
 
 ## Why texts
 
@@ -74,6 +80,7 @@ What a parameter or a variable of a function is called does not matter: an annot
 | `body` | a body has a form or a name whose effect on the annotations is not known | yes |
 | `invalid-interface` | the interface is not a text of Python 3.12 | no |
 | `interface-stale` | the interface was made for another text, or was changed since, or has no record that says for which | no |
+| `interface-unchecked` | nobody has made the interface again to compare it, and nobody says that it was written by hand | no |
 | `interface-disagrees` | the interface has a function, or parameters, that the source has not | no |
 | `interface-not-read` | the interface has more than imports and functions with all their types | yes |
 | `import-needed` | the type needs an import, which would run in the source and not in the interface | yes |

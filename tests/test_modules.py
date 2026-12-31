@@ -63,6 +63,9 @@ REFUSED = [
     (change(status="supposed"), "summary-supposed", "store.push"),
     (change(status="supposed", source=None, code=None, certificate=None, assumed=["store.push"], entry={"from": "declared"}), "summary-supposed", ""),
     (change(assumed=["vendor.step"]), "summary-supposed", "vendor.step"),
+    # What a producer may add one day is not read, so it is refused: here, by which exceptions the call ends.
+    (change(raises=[{"class": "IndexError", "appends": [0], "count": 1}]), "summary-refused", "fields: raises"),
+    (change(raises=[]), "summary-refused", "fields: raises"),
     (change(source=sha(STORE + b"\n")), "summary-stale", "another text of `store`"),
     (change(code=sha(b"def push(xs, v): ...")), "summary-stale", "another text of the function"),
     (change(consumer=dict(source=sha(GATE + b"\n"), name="push")), "summary-stale", "the file that calls"),

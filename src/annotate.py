@@ -1,6 +1,7 @@
 """Write the types of a `.pyi` in a source, as texts, on the lines that are there: `docs/annotate.md`.
 
-    python -m pastalean.annotate SOURCE.py INTERFACE.pyi --to ANOTHER.py
+    python -m pastalean.annotate SOURCE.py INTERFACE.pyi --to ANOTHER.py --check 'COMMAND {folder} {source}'
+    python -m pastalean.annotate SOURCE.py INTERFACE.pyi --to ANOTHER.py --by-hand
 
 Only for modules that hold `def` and nothing else. Whatever is not read is refused with a word, and then nothing is written."""
 import argparse
@@ -10,12 +11,16 @@ import hashlib
 import io
 import json
 import re
+import shlex
+import subprocess
 import symtable
 import sys
 import tokenize
 import warnings
 from pathlib import Path
 
+#: The line of an interface that names its source.
+MADE_FOR = re.compile(rb"^# source: ([0-9a-f]{64})\r?$", re.M)
 NAMES = {"int", "bool", "str", "object", "list"}
 
 # What each refusal says, and whether an interface beside the source is still justified. "others": not for this function.
@@ -45,6 +50,7 @@ WORDS = {
     "body": ("a body has a form or a name whose effect on the annotations is not known", "yes"),
     "invalid-interface": ("the interface is not a text of Python 3.12", "no"),
     "interface-stale": ("the interface was made for another text, or was changed since, or has no record that says for which", "no"),
+    "interface-unchecked": ("nobody has made the interface again to compare it, and nobody says that it was written by hand", "no"),
     "interface-disagrees": ("the interface has a function, or parameters, that the source has not", "no"),
     "interface-not-read": ("the interface has more than imports and functions with all their types", "yes"),
     "import-needed": ("the type needs an import, which would run in the source and not in the interface", "yes"),
@@ -270,8 +276,8 @@ def closing(text, fn):
 class Reading:
     """One question: a source, an interface, and the texts of the modules that stand beside the source."""
 
-    def __init__(self, source, interface, modules, record):
-        self.source, self.interface, self.modules, self.record = source, interface, modules, record
+    def __init__(self, source, interface, modules, record, checked):
+        self.source, self.interface, self.modules, self.record, self.checked = source, interface, modules, record, checked
         self.refused, self.written, self.without, self.edits = [], [], [], []
 
     def refuse(self, word, node=None, function=None, detail=None, where="source"):
@@ -352,6 +358,10 @@ class Reading:
             return self.refuse("invalid-interface", detail=str(why), where="interface") or {}
         if why := self.stale():
             self.refuse("interface-stale", detail=why, where="interface")
+        if self.checked not in ("again", "by hand"):
+            self.refuse("interface-unchecked", detail=self.checked, where="interface")
+        elif self.checked == "by hand" and (self.record is not None or MADE_FOR.search(self.interface)):
+            self.refuse("interface-unchecked", detail="it has a record, or a line that says for which text it was made: a tool made it", where="interface")
         brought, entries, found = set(), {}, {}
         for i, n in enumerate(stub.body):
             if isinstance(n, (ast.Import, ast.ImportFrom)):
@@ -391,7 +401,7 @@ class Reading:
 
     def stale(self):
         """Why the interface is not the one that was made for this text, if a line of it or a record says for which it was made."""
-        said = [s.decode() for s in re.findall(rb"^# source: ([0-9a-f]{64})\r?$", self.interface, re.M)]
+        said = [s.decode() for s in MADE_FOR.findall(self.interface)]
         if self.record is None:
             return "it names its source, and no record is given: nothing says that it was not changed" if said else None
         try:
@@ -446,7 +456,7 @@ class Reading:
             functions = self.module(text)
             types = self.types(functions)
             self.edit(text, functions, types)
-        done = dict(schema=1, source=hashlib.sha256(self.source).hexdigest(), interface=hashlib.sha256(self.interface).hexdigest(), recorded=self.record is not None,
+        done = dict(schema=1, source=hashlib.sha256(self.source).hexdigest(), interface=hashlib.sha256(self.interface).hexdigest(), recorded=self.record is not None, checked=self.checked,
                     status="refused" if self.refused else "annotated", refused=self.refused, functions=[], without=[], inserted=[], result=None)
         if self.refused:
             return done, None
@@ -512,10 +522,30 @@ def bare(source, tree):
     return b"".join(lines)
 
 
-def annotate(source: bytes, interface: bytes, modules: dict | None = None, record: bytes | None = None):
+def annotate(source: bytes, interface: bytes, modules: dict | None = None, record: bytes | None = None,
+             checked: str | None = None):
     """The answer, and the annotated source or `None`. `modules`: the texts of the modules that the source may import, by name. `record`: JSON with the
-    SHA-256 of the interface, `interface`, and of the text it was made for, `source`; asked for if the interface has a line `# source:`."""
-    return Reading(source, interface, modules or {}, record).answer()
+    SHA-256 of the interface, `interface`, and of the text it was made for, `source`; asked for if the interface has a line `# source:`. `checked`: "again", the producer made the
+    interface again and it is the same (`checked_by`); "by hand", no tool made it; all else is refused, and is the reason that is shown."""
+    return Reading(source, interface, modules or {}, record, checked).answer()
+
+
+def checked_by(command, source: Path, interface: Path):
+    """Runs the command that makes the interface again and compares it, without a shell: "again" if it ends with 0, or why it does not count.
+    `{folder}` is the folder of the interface and `{source}` the source: what does not name both does not look at them."""
+    try:
+        words = shlex.split(command)
+    except ValueError as why:
+        return f"the command is not read: {why}"
+    if not all(any(w in word for word in words) for w in ("{folder}", "{source}")):
+        return "the command names no `{folder}` or no `{source}`"
+    words = [w.replace("{folder}", str(interface.parent)).replace("{source}", str(source)) for w in words]
+    try:
+        run = subprocess.run(words, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError as why:
+        return f"the command does not run: {why}"
+    said = run.stdout.decode("utf-8", "replace").strip().splitlines()
+    return f"the command ends with {run.returncode}" + (f": {said[-1][:300]}" if said else "") if run.returncode else "again"
 
 
 def main(argv=None):
@@ -524,12 +554,20 @@ def main(argv=None):
     p.add_argument("interface", type=Path)
     p.add_argument("--to", type=Path, required=True, help="the file to make; it must not be there")
     p.add_argument("--record", type=Path, help="the JSON that says for which text the interface was made; by default `NAME.interface.json` beside `NAME.pyi`, if it is there")
+    how = p.add_mutually_exclusive_group()
+    how.add_argument("--check", metavar="COMMAND", help="makes the interface again and ends with 0 only if it is the same: run first, with `{folder}` and `{source}` filled in")
+    how.add_argument("--by-hand", action="store_true", help="no tool made the interface: it is taken as it is")
     a = p.parse_args(argv)
     if a.to.exists() or a.to.is_symlink():
         p.error(f"{a.to} is there already: nothing is written over")
     beside = {f.stem: f.read_bytes() for f in a.source.parent.glob("*.py") if f != a.source}
     record = a.record or a.interface.with_suffix(".interface.json")
-    answer, result = annotate(a.source.read_bytes(), a.interface.read_bytes(), beside, record.read_bytes() if a.record or record.exists() else None)
+    files = [a.source, a.interface] + [record] * bool(a.record or record.exists())
+    texts = [f.read_bytes() for f in files]
+    checked = checked_by(a.check, a.source, a.interface) if a.check is not None else "by hand" if a.by_hand else None
+    if [f.read_bytes() for f in files] != texts:
+        checked = "a file changed while it was compared"
+    answer, result = annotate(texts[0], texts[1], beside, texts[2] if texts[2:] else None, checked)
     if result is not None:
         with a.to.open("xb") as f:
             f.write(result)

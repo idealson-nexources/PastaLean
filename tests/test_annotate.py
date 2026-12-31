@@ -13,7 +13,8 @@ import types
 from pathlib import Path
 
 from pastalean import Session
-from pastalean.annotate import WORDS, annotate, bare, read_type
+from pastalean import annotate as tool_
+from pastalean.annotate import WORDS, bare, checked_by, read_type
 
 HERE = Path(__file__).resolve().parent
 BENCH = HERE.parent / "PastaBench/humaneval"
@@ -135,7 +136,13 @@ REFUSED = [
     ("a condition in the interface", F, b"if True:\n    " + G, "interface-not-read"),
     ("a decorator in the interface", F, b"@final\n" + G, "interface-not-read"),
 ]
-NOT_JUSTIFIED = {"invalid-source", "annotation-disagrees", "invalid-interface", "interface-stale", "interface-disagrees", "name-unresolved"}
+def annotate(source, stub, modules=None, record=None, checked=None):
+    """The interfaces of these tests are written by hand, except those that have a record or name their source."""
+    made = record is not None or b"# source:" in stub
+    return tool_.annotate(source, stub, modules, record, checked or ("again" if made else "by hand"))
+
+
+NOT_JUSTIFIED = {"interface-unchecked", "invalid-source", "annotation-disagrees", "invalid-interface", "interface-stale", "interface-disagrees", "name-unresolved"}
 
 # The label, the source, the interface, and the header that must come out.
 ADMITTED = [
@@ -258,7 +265,46 @@ def test_record():
         Path(folder, "m.interface.json").write_bytes(record(F, marked))
         for text, code in (marked, 0), (other, 1):
             stub.write_bytes(text)
-            assert subprocess.run([sys.executable, "-m", "pastalean.annotate", source, stub, "--to", to], capture_output=True).returncode == code and to.exists() == (not code)
+            assert subprocess.run([sys.executable, "-m", "pastalean.annotate", source, stub, "--to", to, "--check", SAME], capture_output=True).returncode == code and to.exists() == (not code)
+            to.unlink(missing_ok=True)
+
+
+#: Stands for the producer, which makes the interface of `F` again: it is `G`, with the digest of the source above it.
+PRODUCER = """import hashlib, pathlib, sys
+folder, source = map(pathlib.Path, sys.argv[1:])
+made = b"# source: " + hashlib.sha256(source.read_bytes()).hexdigest().encode() + b"\\n" + %r
+beside = [folder / (source.stem + end) for end in (".pyi", ".interface.json")]
+if beside[0].read_bytes() != made or hashlib.sha256(made).hexdigest().encode() not in beside[1].read_bytes():
+    sys.exit("another byte")
+"""
+SAME = f"{sys.executable} -c 'import sys; sys.argv[1:]' {{folder}} {{source}}"
+
+
+def test_checked():
+    """The interface and its record changed together: only who makes it again sees it. Nobody has, and nobody says that it is by hand: refused."""
+    marked = b"# source: " + hashlib.sha256(F).hexdigest().encode() + b"\n" + G
+    both = marked.replace(b"n: int", b"n: str")
+    assert annotate(F, both, record=record(F, both))[1], "the record alone does not see it"
+    for stub, made, how in [(G, None, "nobody"), (marked, record(F, marked), "nobody"), (marked, record(F, marked), "by hand"), (G, record(F, G), "by hand")]:
+        answer, result = tool_.annotate(F, stub, None, made, None if how == "nobody" else how)
+        assert result is None and [r["word"] for r in answer["refused"]] == ["interface-unchecked"], (stub, how)
+    with tempfile.TemporaryDirectory() as folder:
+        source, stub, to, producer = (Path(folder, n) for n in ("m.py", "m.pyi", "n.py", "again.py"))
+        source.write_bytes(F)
+        producer.write_text(PRODUCER % G)
+        again = f"{sys.executable} {producer} {{folder}} {{source}}"
+        for text, how, word in [(marked, ["--check", again], None), (both, ["--check", again], "another byte"), (both, [], None), (both, ["--by-hand"], "a tool made it"),
+                                (marked, ["--check", f"{sys.executable} {producer}"], "names no"), (marked, ["--check", "/nowhere {folder} {source}"], "does not run"),
+                                (marked, ["--check", "'{folder} {source}"], "is not read"),
+                                (marked, ["--check", f"{sys.executable} -c 'import sys; open(sys.argv[2], \"a\").write(\"#\")' {{folder}} {{source}}"], "a file changed")]:
+            source.write_bytes(F)
+            stub.write_bytes(text)
+            Path(folder, "m.interface.json").write_bytes(record(F, text))
+            ran = subprocess.run([sys.executable, "-m", "pastalean.annotate", source, stub, "--to", to, *how], capture_output=True, text=True)
+            answer = json.loads(ran.stdout)
+            good = text == marked and word is None
+            assert ran.returncode == (not good) and to.exists() == good, (how, ran)
+            assert good or [r["word"] for r in answer["refused"]] == ["interface-unchecked"] and (word or "") in str(answer["refused"][0]["detail"]), answer
             to.unlink(missing_ok=True)
 
 
@@ -290,7 +336,7 @@ def test_refused():
         pyi = found[word]["pyi"]
         assert pyi == ("no" if word in NOT_JUSTIFIED else "others" if word.startswith("decorator") else "yes"), (label, pyi)
         met.add(word)
-    assert met == set(WORDS), set(WORDS) - met
+    assert met | {"interface-unchecked"} == set(WORDS), set(WORDS) - met  # `test_checked`
     assert next(r for r in annotate(*REFUSED[10][1:3], REFUSED[10][4])[0]["refused"])["detail"] == "noisy:1"
 
 
@@ -338,7 +384,7 @@ def test_types():
 def test_command():
     with tempfile.TemporaryDirectory() as folder:
         source, stub, to = Path(folder, "m.py"), Path(folder, "m.pyi"), Path(folder, "n.py")
-        tool = [sys.executable, "-m", "pastalean.annotate", source, stub, "--to"]
+        tool = [sys.executable, "-m", "pastalean.annotate", source, stub, "--by-hand", "--to"]
         for text, code in (F, 0), (b"import noisy\n\n\n" + F, 1):
             source.write_bytes(text)
             Path(folder, "noisy.py").write_bytes(b"print('here')\n")
