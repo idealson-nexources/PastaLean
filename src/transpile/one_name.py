@@ -229,13 +229,17 @@ class _Seen:
 
     def __init__(self, module):
         # Every name that something binds, once for each time: a function, or `sum`, is what it seems when nothing else has its name.
-        bound = [n.get("name") if n.get("node_type") in ("FunctionDef", "ClassDef") else n.get("arg") if n.get("node_type") == "arg" else None for n in _nodes(module, True)]
-        bound += [_named(t) for n in _nodes(module, True) for t in _nodes(n.get("target"))] + [a.get("asname") or a.get("name") for a in _nodes(module, True) if "asname" in a]
-        self.taken = set(bound)
-        self.functions = {n["name"]: n for n in module.get("body", ()) if n.get("node_type") == "FunctionDef" and bound.count(n["name"]) == 1}
-        self.kinds, self.open = {}, set()
+        every = list(_nodes(module, True))
+        # Functions, classes, imports, handlers and patterns; and what `with` binds.
+        others = [n.get("asname") or n["name"] for n in every if isinstance(n.get("name"), str)] + [_named(t) for n in every for t in _nodes(n.get("optional_vars"))]
+        bound = others + [n["arg"] for n in every if n.get("node_type") == "arg"] + [_named(t) for n in every for t in _nodes(n.get("target"))]
+        self.taken = {*bound, "int", "bool", "float", "range", "abs", "sum", "min", "max"} if "*" in bound else set(bound)
+        self.functions = {n["name"]: n for n in module.get("body", ()) if n.get("node_type") == "FunctionDef" and bound.count(n["name"]) == 1 and "*" not in bound
+                          and not n.get("decorator_list")}
+        self.open = set()
         # A name whose type is not known somewhere is not known: the module's own have theirs in `__asked_module`, or nowhere.
         body = module.get("body", ())
+        self.kinds = {name: {None} for name in others}
         asked = "__asked_module" in self.functions
         for n in _nodes([n for n in body if not asked or n.get("node_type") in ("FunctionDef", "ClassDef")], True):
             if n.get("node_type") == "arg":

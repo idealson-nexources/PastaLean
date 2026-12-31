@@ -73,6 +73,8 @@ TYPES = [
     "def g(a: int, /, b: int, c: int = 4) -> str:\n    return str(b)\n\ndef f(n: int) -> str:\n    x = 3\n    x = n > 1\n    return g(1, x)\n#f(5)",
     "def g(k: int) -> tuple[int, bool]:\n    return k, k > 1\n\ndef f(n: int) -> str:\n    a, x = g(n)\n    x |= n > 9\n    return str(x)\n#f(6)",
     "def f(x, n: int) -> str:\n    x |= n > 9\n    return str(x)\n#f(True, 6)",
+    "def show(h):\n    def of(k: int) -> int:\n        print(k)\n        return h(k)\n    return of\n\n@show\ndef g(k: int) -> int:\n    return k + 1\n\ndef f(n: int) -> str:\n    x = 3\n    x = n > 1\n    return str(g(x))\n#f(5)",
+    "class C:\n    def __enter__(self) -> dict[int, int]:\n        return {5: 5}\n\n    def __exit__(self, a, b, c):\n        return None\n\ndef h(d: list[int]) -> int:\n    return d[0]\n\ndef f(n: int) -> str:\n    x = 3\n    x = n > 1\n    with C() as d:\n        d[x] = 2\n        return str(d)\n#f(5)",
     # The same name is a list in one function, and a dict in the module.
     "d = {5: 5}\n\ndef g(d: list[int]) -> int:\n    return d[0]\n\ndef f(n: int) -> str:\n    x = 0\n    x = n > 1\n    d[x] = 4\n    return str(d)\n#f(5)",
     "def f(n: int) -> str:\n    x = 3\n    x = n > 1\n    d: dict[int, int] = {}\n    d[x] = 2\n    return str(d)\n#f(6)",

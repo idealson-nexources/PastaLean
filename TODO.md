@@ -93,7 +93,7 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **A variable that is a boolean and a number**, `x = 3` then `x = n > 1`, is `1` and not `True` in Lean. The default translation refuses it where the variable is read elsewhere than in a test, an operation on
   numbers or a comparison, when the inference says of one of its values that it is a boolean (`two_types` in `src/transpile/one_name.py`). It refuses every `x: bool` that is given a number.
   - Not seen, and wrong when shown: `str(n if n > 9 else n > 1)`, a list of both, a default `x: int = True`, a boolean given to a parameter `int`, a field, a function with no return type that gives both,
-    `(n > 1) ^ (n > 9)`, `next(iter([n > 1]))`, a `nonlocal`; and what else the inference has no type for.
+    `(n > 1) ^ (n > 9)`, `next(iter([n > 1]))`, a `nonlocal`; and what else the inference has no type for; with `x |= n > 9` after one of these too.
     `x = -x` for an `x: bool` too (`-1` in Python, `True` in Lean).
   - Refused, and right: `g(x)` where `g` gives its parameter `int` back and the result is only counted with, the key of a dict that is only read, an index of a list whose type the inference
     has not, `sum([x], 1)`, `round(x)`. An `x: bool` that is given a number is refused too: its
