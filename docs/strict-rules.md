@@ -236,6 +236,23 @@ large.
 Not read: recursion, `while`, slices, `:=`, a list put in another one, lists other than of integers (so no
 `list[bool]`).
 
+## Imports
+
+A file may have imports above its functions if they change nothing of what the functions do (`src/imports.py`). They are left
+out, and what stays is read as before; each character keeps its place. The conditions:
+
+- they are the first statements, with nothing else on their lines;
+- the module is in a closed list of modules of Python (`math`, `typing`, `re`, `collections`, …), and so is each name that is
+  taken from it: another one could raise. `os`, `helper`, `collections.abc`, `from .m import x` and `import *` are refused;
+- no name that they bind is a built-in one (`import math as len`), begins with `__`, or is bound twice;
+- nothing in the file has one of these names: no parameter, local, function, call or type. One exception: `List[int]`, with
+  `List` of `typing`, in an annotation is read as `list[int]`. `Optional[int]` stays refused.
+
+The refusal is `single-function-required`, and `detail` says why. **Supposed**, and in `supposed` of the answer: that the name gives the module
+of Python, not a file beside. `strict_candidate(…, beside=["math", …])` takes the names of the files beside: then
+this is checked, and nothing is supposed. That the import of these modules shows no effect is known of CPython 3.12 and not proved; the
+theorems speak of the functions, not of the import. `split` leaves the import to the interpreter, and reads `List[int]` the same way.
+
 ## What is proved
 
 What is proved once for every accepted certificate, in `Rules.lean`:

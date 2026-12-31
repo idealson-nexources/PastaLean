@@ -168,6 +168,8 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **Types written in a source** ([docs/annotate.md](docs/annotate.md)). Only modules that hold `def` and nothing else, with
   headers on one line. `strict_candidate` and `diagnose` read `"list[int]"` as `list[int]`; a file with `modules` or `summaries`
   (`src/modules.py`) and `split.py` do not yet.
+- **Imports above the functions** (`src/imports.py`, `docs/strict-rules.md`). `Optional`, `Dict` and the other names of `typing` are
+  refused where they are used; a file with `modules` or `summaries` refuses `import math`.
 - **Strict candidates** ([docs/strict-rules.md](docs/strict-rules.md)). The rules cover one straight
   function (exact integers with `+ - *`, `len`, `append` at a parameter or at a constant element of it,
   `ValueError` with a literal) or one function on integers and lists with branches, locals and loops over

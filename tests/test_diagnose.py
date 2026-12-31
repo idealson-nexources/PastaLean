@@ -32,7 +32,7 @@ CASES = [
 ]
 FILES = [
     ("def f(n: int) -> int:\n    return n\n\ndef g(n: int) -> int:\n    return f(n) % 2\n", {"several-functions"}),
-    ("import math\nX = 1\nclass A:\n    def m(self):\n        return 1\n", {"import", "statement-of-module", "class", "no-function"}),
+    ("import os\nX = 1\nclass A:\n    def m(self):\n        return 1\n", {"import", "statement-of-module", "class", "no-function"}),
     ("def f(n: int) -> int:\n    return n\ndef f(n: int) -> int:\n    return n\n", {"several-functions", "defined-twice"}),
     ("def f(:\n", {"invalid-source"}),
 ]

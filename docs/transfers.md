@@ -21,4 +21,5 @@
 | `^`, `&`, `\|`, `~`, `<<`, `>>`, `**` | `flag_word`, `dice` | all taken by `blocks`, unchanged |
 | a loop that names each list of a list of lists | `pantry`, `benches` | chosen; the rule is not written yet |
 | a parameter that is a truth value | `night_rate`, `draft` | both taken by `blocks`, unchanged |
-| an import without effect above the functions: a name that nothing uses, a name of a type | `tide_marks`, `cold_shelf` | written and pushed before the rule |
+| an import without effect above the functions: a name that nothing uses, a name of a type | `tide_marks`, `cold_shelf` | written and pushed before the rule. `cold_shelf` stays refused, and is without its import too: it returns a list that it makes, with `append` on another one |
+| the same | `rain_log` | written after the rule, in the place of `cold_shelf`; the rule was not changed for it |

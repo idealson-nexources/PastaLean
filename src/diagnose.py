@@ -17,6 +17,7 @@ import sys
 
 from . import blocks, calls, split, strict
 from .annotate import with_texts_read
+from .imports import Kept, without_imports
 from .strict import FIXED, RELATIONS, SIGNS, Outside, digest, span
 
 SCHEMA = 1
@@ -846,6 +847,10 @@ def diagnose(source, session=None):
         report["module"].append(dict(phase="file structure", code="invalid-source", function=None, node="Module",
                                      span=[1, 0, 1, 0], says=str(why), stage="selector", rules=list(RULES)))
         return report
+    try:
+        tree = without_imports(data.decode("utf-8"), tree)[1]
+    except Kept:
+        pass
     with_texts_read(tree)
     report["module"] = file_structure(tree)
     functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}

@@ -201,15 +201,16 @@ class Session:
 
     def strict_candidate(self, source: bytes, requested: str = "auto", *, facts: dict | None = None,
                          types: str = "rules", entry: str | None = None, modules: dict | None = None,
-                         summaries: dict | None = None, module: str | None = None):
+                         summaries: dict | None = None, module: str | None = None, beside=None):
         """Select a candidate with explicit proof obligations, without certifying it. `facts`, `types` and `entry`
         are for a file whose functions call each other (`docs/facts.md`), `modules`, `summaries` and `module` for one that
-        imports functions of others (`docs/modules.md`)."""
+        imports functions of others (`docs/modules.md`), `beside`, the names of the modules beside the file, for one that
+        imports from Python (`docs/strict-rules.md`)."""
         if modules is not None or summaries is not None:
             from .modules import candidate
             return candidate(self, source, modules, summaries, module, requested, facts, types, entry)
         from .strict import candidate
-        return candidate(self, source, requested, facts, types, entry)
+        return candidate(self, source, requested, facts, types, entry, beside)
 
     def translate(self, source_code: str, *, filepath: str | Path | None = None, trace: dict | None = None, cyclic: bool = False, tree=None, **overrides) -> TranslationResult:
         """Translate Python source text to Lean.

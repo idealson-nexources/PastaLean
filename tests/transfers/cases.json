@@ -290,6 +290,15 @@
     "c = []; restack(c, 1)",
     "c = [-4]; restack(c, -4)"
    ]
+  },
+  {
+   "file": "rain_log.py",
+   "for": "an import without effect above the functions",
+   "calls": [
+    "d = [3, 9, 5]; settle(d, 5)",
+    "d = []; settle(d, 1)",
+    "d = [-4, -1180591620717411303424]; settle(d, 0)"
+   ]
   }
  ]
 }

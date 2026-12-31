@@ -12,6 +12,7 @@ import ast
 import json
 import re
 
+from .imports import Kept, without_imports
 from .strict import FIXED, RELATIONS, SIGNS, Outside, digest, lists
 
 OPS = {ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul"}
@@ -371,6 +372,10 @@ def split(session, source: bytes, name: str):
     except (UnicodeError, SyntaxError):
         return dict(info, reason="invalid-source"), None
     try:
+        try:
+            module = without_imports(source.decode("utf-8"), module)[1]
+        except Kept:
+            pass  # The interpreter runs the import, and is asked what each name gives.
         certificate, program, callees = propose(module, name)
         parts = [HEAD]
         for f, c in callees.items():

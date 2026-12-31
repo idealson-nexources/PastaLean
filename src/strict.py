@@ -531,12 +531,13 @@ def labels(facts):
     return result
 
 
-def candidate(session, source: bytes, requested="auto", facts=None, types="rules", entry=None):
+def candidate(session, source: bytes, requested="auto", facts=None, types="rules", entry=None, beside=None):
     """Return a versioned decision and, only for supported shapes, a strict translation.
 
     For a file of several functions: `entry` is the one that is called from outside (without it, each function that no
     other calls is one, and `entries` has the certificate of each), `facts` says the types of the
-    arguments of the inner calls, and with `types="facts"` nothing else may say them (`docs/facts.md`)."""
+    arguments of the inner calls, and with `types="facts"` nothing else may say them (`docs/facts.md`). `beside`: the names
+    of the modules that stand beside the file, if they are known (`imports.py`)."""
     if types not in ("rules", "facts"):
         raise ValueError(f"types must be 'rules' or 'facts', got {types!r}")
     info = dict(schema=1, source=digest(source), requested=requested, mode=None, rule=None,
@@ -553,13 +554,21 @@ def candidate(session, source: bytes, requested="auto", facts=None, types="rules
         return reject("invalid-source")
     from . import calls
     from .annotate import with_texts_read
+    from .imports import Kept, without_imports
+    try:
+        text, tree, renamed, supposed = without_imports(text, tree, beside)
+    except Kept as why:
+        info["detail"] = str(why)
+        return reject("single-function-required")
+    if supposed:
+        info["supposed"] = supposed
     # `"int"` says what `int` says: the backend is then given the tree, since the text has not these types.
-    quoted = with_texts_read(tree)
+    quoted = with_texts_read(tree) or renamed
     several = len(tree.body) > 1 and all(isinstance(n, ast.FunctionDef) for n in tree.body)
     if not several and (len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef)):
         return reject("single-function-required")
     if several and entry is None and len(roots := calls.entries(tree)) > 1:
-        return each_entry(session, source, requested, facts, types, roots)
+        return each_entry(session, source, requested, facts, types, roots, beside)
     if several or facts is not None or entry is not None:
         return file_candidate(session, text, tree, info, reject, facts, types, entry, quoted)
     fn = tree.body[0]
@@ -582,18 +591,18 @@ def candidate(session, source: bytes, requested="auto", facts=None, types="rules
     if result is None and requested in ("auto", "heap"):
         # An index that nothing keeps inside, a loop in a loop: `blocks.py` says how these end.
         other = dict(schema=1, source=info["source"], requested=requested, mode=None, rule=None, facts=[], span=None,
-                     status="refused", reason=None)
+                     status="refused", reason=None, **{k: info[k] for k in ("supposed",) if k in info})
         again = file_candidate(session, text, tree, other, lambda why: (other.update(reason=why) or other, None), facts, types, entry, quoted)
         if again[1] is not None:
             return again
     return info, result
 
 
-def each_entry(session, source, requested, facts, types, roots):
+def each_entry(session, source, requested, facts, types, roots, beside=None):
     """A file where several functions are called from outside: a certificate for each, of the same emitted text."""
     done = []
     for root in roots:
-        info, result = candidate(session, source, requested, facts, types, root)
+        info, result = candidate(session, source, requested, facts, types, root, beside)
         done.append((info, result))
         if result is None:
             return info, None
