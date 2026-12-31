@@ -560,14 +560,22 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.to.exists() or a.to.is_symlink():
         p.error(f"{a.to} is there already: nothing is written over")
-    beside = {f.stem: f.read_bytes() for f in a.source.parent.glob("*.py") if f != a.source}
     record = a.record or a.interface.with_suffix(".interface.json")
-    files = [a.source, a.interface] + [record] * bool(a.record or record.exists())
-    texts = [f.read_bytes() for f in files]
+
+    def there():
+        """The source, the interface and its record, `None` for what is not there; and the modules beside."""
+        return [f.read_bytes() if f.exists() or f == a.record else None for f in (a.source, a.interface, record)], \
+            {f.stem: f.read_bytes() for f in a.source.parent.glob("*.py") if f != a.source}
+
+    texts, beside = there()
+    if None in texts[:2]:
+        p.error("no source, or no interface")
     checked = checked_by(a.check, a.source, a.interface) if a.check is not None else "by hand" if a.by_hand else None
-    if [f.read_bytes() for f in files] != texts:
+    if there() != (texts, beside):
         checked = "a file changed while it was compared"
-    answer, result = annotate(texts[0], texts[1], beside, texts[2] if texts[2:] else None, checked)
+    if a.to.exists() or a.to.is_symlink():
+        p.error(f"{a.to} is there now: nothing is written over")
+    answer, result = annotate(texts[0], texts[1], beside, texts[2], checked)
     if result is not None:
         with a.to.open("xb") as f:
             f.write(result)

@@ -10,7 +10,7 @@ import pathlib
 import sys
 
 from pastalean import Session
-from pastalean.modules import effects
+from pastalean.modules import Refused, compose, effects
 from test_strict_calls import compared
 
 HERE = pathlib.Path(__file__).resolve().parent / "modules"
@@ -129,7 +129,6 @@ BINDINGS = [
     (GATE.replace(b"import push", b"import push, push as pull").replace(b"return push", b"return pull"), BARE, "name-bound-twice"),
     (GATE.replace(b"import push", b"import push as v").replace(b"push(", b"v("), BARE, "name-bound-twice"),
     (GATE, b"def push(:\n", "invalid-source"),
-    (GATE.replace(b"from store import push", b"from store import push; from store import other"), BARE, "invalid-source"),
     (GATE.replace(b"\n", b"\r\n"), BARE, "invalid-source"),
     (b"# coding: latin-1\n" + GATE, BARE, "invalid-source"),
     (GATE, b"# coding: latin-1\n" + BARE, "invalid-source"),
@@ -247,6 +246,36 @@ def answers(s):
         files = {**THREE, **changed}
         info, result = s.strict_candidate(files.pop("gate"), modules=files, module="gate")
         assert result is None and info["reason"] == reason, (changed, info["reason"], info.get("detail"))
+    # A name bound by a text of the tree, or written with letters that Python reads as others: the reader of one file does not see them either.
+    out = b"def k(n: int) -> int:\n    return n * 3\n"
+    inner = b"    def k(n):\n        return n * 100\n    return k(n)\n"
+    for gate, store in (
+            (b"import m\n\n\ndef f(\xef\xbd\x8d_g: int) -> int:\n    return m.g(\xef\xbd\x8d_g)\n", b"def g(n: int) -> int:\n    return n + 1\n"),
+            (b"from m import g\n\n\ndef f(n: int) -> int:\n    return g(n)\n", b"from s import h as k\n\n\ndef g(n: int) -> int:\n" + inner),
+            (b"from m import g as q, k as z\n\n\ndef f(n: int) -> int:\n    return q(n) + z(n)\n", b"def g(n: int) -> int:\n" + inner + b"\n\n" + out),
+            (b"from m import g as q, k as z\n\n\ndef f(n: int) -> int:\n    return q(n) + z(n)\n",
+             b"def g(n: int) -> int:\n    match n:\n        case k:\n            return k\n\n\n" + out)):
+        try:
+            compose(gate, {"m": store, "s": out.replace(b"k(", b"h(")}, None, "gate")
+            raise AssertionError(gate + store)
+        except Refused as why:
+            assert why.reason == "name-bound-twice", (why.reason, why.detail)
+    # A refusal, and not a fault of this program.
+    for source, files, said in (
+            (GATE, {"store": STORE}, change(arguments=[[], {}])), (GATE, {"store": STORE}, change(result=[])),
+            (GATE, {"store": BARE + b"\n\ndef g(n: int) -> int:\n    return " + b"-" * 20000 + b"n\n"}, None),
+            (GATE, {"store": BARE + b"\n\ndef g(n: int) -> int:\n    return " + b" + ".join([b"n"] * 9000) + b"\n"}, None),
+            (b"from store import \xef\xac\x81 as w\n\n\ndef f(n: int) -> int:\n    return w(n)\n", {"store": b"def \xef\xac\x81(n: int) -> int:\n    return n\n"}, None),
+            (b"import store\n# coding: latin-1\n\n\ndef f(n: int) -> int:\n    return store.push(n)\n", {"store": GIVES}, None)):
+        info, result = s.strict_candidate(source, modules=files, summaries=said, module="gate")
+        assert result is None and info["reason"] in ("invalid-source", "summary-refused"), info
+    # Imports on one line, a semicolon, spaces at the end of the lines of a text.
+    for source in (TAKES.replace(b"push\n", b"push;\n"), b"import store; from store import push  # both; here\n" + TAKES.split(b"\n", 1)[1]):
+        assert s.strict_candidate(source, modules={"store": GIVES}, module="gate")[1] is not None, source
+    assert '"""a  \n' in compose(b'from store import push\n\n\ndef f(n: int) -> int:\n    """a  \n    b"""\n    return push(n)\n', {"store": GIVES}, None, "gate")[0]
+    # Each function calls the one before it twice: the effects are looked for once.
+    many = b"def h0(xs, n):\n    xs.append(n)\n    return n\n" + b"".join(b"\n\ndef h%d(xs, n):\n    h%d(xs, n)\n    return h%d(xs, n)\n" % (i, i - 1, i - 1) for i in range(1, 60))
+    assert effects({f.name: f for f in ast.parse(many).body}, "h59")["appends"] == {0}
     # Two calls that would have one name: `a_b.c` and `a.b_c`.
     info, result = s.strict_candidate(b"import a, a_b\n\n\ndef f(n: int) -> int:\n    return a_b.c(n) + a.b_c(n)\n",
                                       modules={"a": b"def b_c(n: int) -> int:\n    return n\n", "a_b": b"def c(n: int) -> int:\n    return -n\n"}, module="gate")
@@ -322,7 +351,6 @@ def at_random(seed, files):
     does what the files do. How many were put together, and why the others were not."""
     import random
     from collections import Counter
-    from pastalean.modules import Refused, compose
     from test_strict_blocks import Bodies
     rand, why, done = random.Random(seed), Counter(), 0
     maker = Bodies(random.Random(seed))

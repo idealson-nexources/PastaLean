@@ -39,6 +39,8 @@ def parsed(source, what):
         return text, ast.parse(text, feature_version=(3, 12))
     except (UnicodeError, SyntaxError, ValueError):
         raise Refused("invalid-source", what) from None
+    except (RecursionError, MemoryError):
+        raise Refused("invalid-source", f"{what}: too deep") from None
 
 
 def plain(names, where):
@@ -67,8 +69,17 @@ def functions_only(tree, module):
     return found
 
 
+def bound_in(node):
+    """The names that this node binds or declares: Python keeps each as a text, or as one of a list of texts, in `def`, an argument, `except … as`,
+    `case`, `global`. A `Name`, the name of an attribute and that of a keyword are none of them."""
+    if isinstance(node, (ast.Name, ast.Constant, ast.Attribute, ast.keyword, ast.alias, ast.ImportFrom)):
+        return set()
+    return {v for _, x in ast.iter_fields(node) for v in (x if isinstance(x, list) else [x]) if isinstance(v, str)}
+
+
 def names(fn):
-    return ({n.id for n in ast.walk(fn) if isinstance(n, ast.Name)} | {a.arg for a in ast.walk(fn) if isinstance(a, ast.arg)})
+    """The names that are read or bound in a function, but for its own."""
+    return {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}.union(*(bound_in(n) for n in ast.walk(fn) if n is not fn))
 
 
 def imports_of(tree, module=None):
@@ -103,11 +114,8 @@ def with_names(text, tree, whole):
     called = {id(n.func.value): n.func for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
               and isinstance(n.func.value, ast.Name) and n.func.value.id in whole}
     for n in ast.walk(tree):
-        if isinstance(n, (ast.Constant, ast.Import, ast.ImportFrom, ast.alias)):
-            continue
-        # Python keeps a name as a text, or as one of a list of texts, in each place that binds one: `def`, an argument, `except … as`, `global`.
-        texts = {v for k, x in ast.iter_fields(n) if k != "attr" for v in (x if isinstance(x, list) else [x]) if isinstance(v, str)}
-        if id(n) not in called and (used := sorted(texts & set(whole))):
+        seen = {n.id} if isinstance(n, ast.Name) else bound_in(n)
+        if id(n) not in called and (used := sorted(seen & set(whole))):
             raise Refused("binding-not-read", f"line {getattr(n, 'lineno', 0)}: `{used[0]}` is a module, and only `{used[0]}.f(x)` is read")
     for f in called.values():
         found[f"{f.value.id}.{f.attr}"] = f"{f.value.id}_{f.attr}"
@@ -118,7 +126,7 @@ def with_names(text, tree, whole):
     plain(found.values(), "a function of a module")
     if len(set(found.values())) != len(found):
         raise Refused("name-bound-twice", ", ".join(sorted(found)))
-    if both := sorted(n for n in found.values() if re.search(rf"\b{n}\b", text)):
+    if both := sorted(set(found.values()) & set().union(*({n.id} if isinstance(n, ast.Name) else bound_in(n) for n in ast.walk(tree)))):
         raise Refused("name-bound-twice", ", ".join(both))
 
     class Named(ast.NodeTransformer):
@@ -136,13 +144,20 @@ def with_names(text, tree, whole):
 
 def without(text, statements):
     """The text with these statements blanked, so that what is left stands where it stood."""
-    lines = [line.encode() for line in text.split("\n")]
+    lines, met = [line.encode() for line in text.split("\n")], set()
     for n in statements:
         for i in range(n.lineno - 1, n.end_lineno):
             start = n.col_offset if i == n.lineno - 1 else 0
             end = n.end_col_offset if i == n.end_lineno - 1 else len(lines[i])
             lines[i] = lines[i][:start] + b" " * (end - start) + lines[i][end:]
-    return b"\n".join(line.rstrip() for line in lines).decode()
+            met.add(i)
+    for i in met:
+        # `import a; import b`: nothing but imports is on these lines.
+        code, mark, words = lines[i].partition(b"#")
+        lines[i] = (code.replace(b";", b" ") + mark + words).rstrip()
+    if 0 in met and len(lines) > 1 and re.match(rb"[ \t\f]*#.*?coding[:=]", lines[1]):
+        raise Refused("invalid-source", "line 2: `coding` in a comment, which would say how the file is written once the import above it is gone")
+    return b"\n".join(lines).decode()
 
 
 def renamed(fn, new):
@@ -160,8 +175,11 @@ def segment(text, fn, new):
     lines[-1] = lines[-1][:fn.end_col_offset]
     places = [(n.lineno - fn.lineno, n.col_offset, n.id) for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id in new]
     if fn.name in new:
-        places.append((0, re.match(rb"def\s+", lines[0]).end(), fn.name))
+        places.append((0, len(lines[0]) - len(re.sub(rb"^def\s+", b"", lines[0])), fn.name))
     for line, at, name in sorted(places, reverse=True):
+        # Python reads some letters as others, and a name may stand on the line after `def`.
+        if lines[line][at:at + len(name.encode())] != name.encode():
+            raise Refused("invalid-source", f"line {fn.lineno + line}: `{name}` is not written as it is read")
         lines[line] = lines[line][:at] + new[name].encode() + lines[line][at + len(name.encode()):]
     return b"\n".join(lines).decode()
 
@@ -170,8 +188,14 @@ def segment(text, fn, new):
 FRESH = ("list", "sorted", "len", "range", "sum", "abs", "int", "bool")
 
 
-def effects(functions, name):
-    """What the text of a function may do to the lists that it is given, by the number of the argument."""
+def effects(functions, name, known=None):
+    """What the text of a function may do to the lists that it is given, by the number of the argument. An item of an argument that is itself a list is
+    not looked at. `known`: what was found of the functions that it calls."""
+    known = {} if known is None else known
+    if name in known:
+        return known[name]
+    # A function that calls itself is refused elsewhere.
+    known[name] = {"writes": set(), "appends": set(), "cuts": set()}
     fn = functions[name]
     params = {a.arg: {i} for i, a in enumerate(fn.args.args)}
 
@@ -221,10 +245,11 @@ def effects(functions, name):
             case ast.Call(ast.Attribute(value, does)) if does in EFFECTS:
                 done[EFFECTS[does]] |= lists(value)
             case ast.Call(ast.Name(f), args, words) if f in others:
-                inner, order = effects(others, f), [a.arg for a in others[f].args.args]
+                inner, order = effects(functions, f, known), [a.arg for a in others[f].args.args]
                 for i, a in [*enumerate(args), *((order.index(w.arg), w.value) for w in words if w.arg in order)]:
                     for k in done:
                         done[k] |= lists(a) if i in inner[k] else set()
+    known[name] = done
     return done
 
 
@@ -271,7 +296,7 @@ def checked(summaries, source, bound, given, used, dotted):
             raise Refused("summary-refused", f"{what}: verified, and no certificate is named")
         size = len(fn.args.args)
         if s["returns"] not in ("always", "perhaps") or not isinstance(s["arguments"], list) or len(s["arguments"]) != size \
-                or any(a not in ARGUMENTS for a in s["arguments"]) or s["result"] not in RESULT_KINDS.values():
+                or any(not isinstance(a, str) or a not in ARGUMENTS for a in s["arguments"]) or s["result"] not in tuple(RESULT_KINDS.values()):
             raise Refused("summary-refused", f"{what}: a type that is none of this rule, or the number of arguments")
         for k in ("writes", "appends", "cuts"):
             if not isinstance(s[k], list) or any(type(i) is not int or not 0 <= i < size for i in s[k]) or s[k] != sorted(set(s[k])):
@@ -285,7 +310,7 @@ def circle(source, modules, module):
     def taken(text):
         try:
             tree = ast.parse(text)
-        except (SyntaxError, ValueError):
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             return []
         return [m for n in ast.walk(tree) for m in ([n.module] if isinstance(n, ast.ImportFrom) else
                                                      [a.name for a in n.names] if isinstance(n, ast.Import) else [])]
@@ -373,7 +398,7 @@ def compose(source, modules, summaries, module):
             if here in where:
                 raise Refused("name-bound-twice", f"{here}: in {m} and in {where[here] or 'the file'}")
             where[here] = m
-            if any(isinstance(k, ast.arg) and k.arg in new or isinstance(k, ast.Name) and k.id in new and not isinstance(k.ctx, ast.Load)
+            if any(k is not fn and bound_in(k) & set(new) or isinstance(k, ast.Name) and k.id in new and not isinstance(k.ctx, ast.Load)
                    for k in ast.walk(fn)):
                 raise Refused("name-bound-twice", f"{m}.{n}: a local has the name of a function that is taken")
             # A name that is written there now has to be new in each text: `len`, `range`, a local.
@@ -390,8 +415,9 @@ def compose(source, modules, summaries, module):
     for name, fn in functions.items():
         for n in sorted(names(fn) & set(functions) - may[name]):
             raise Refused("name-bound-twice", f"`{n}` in `{name}` is not the one of {where[n] or 'the file'}")
+    known = {}
     for here, s in said.items():
-        for k, places in effects(functions, here).items():
+        for k, places in effects(functions, here, known).items():
             if lost := sorted(places - set(s[k])):
                 raise Refused("summary-disagrees", f"{s['module']}.{s['function']}: the text {k} argument {lost[0]}, and the summary does not say it")
 
@@ -433,6 +459,8 @@ def candidate(session, source, modules, summaries=None, module=None, requested="
         whole, more, about, said = compose(source, dict(modules or {}), summaries, module)
     except Refused as why:
         return dict(refused, reason=why.reason, detail=why.detail), None
+    except (RecursionError, MemoryError):
+        return dict(refused, reason="invalid-source", detail="too deep"), None
     if facts is not None and isinstance(facts, dict) and isinstance(facts.get("facts"), list):
         # What is said of this file is said of the one that is read: its calls stand at the same places.
         facts = dict(facts, facts=[dict(f, source=digest(whole.encode())) if isinstance(f, dict) and f.get("source") == digest(source)

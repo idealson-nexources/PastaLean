@@ -24,7 +24,7 @@ very texts, and nothing else writes in the modules.
   loading it runs nothing. A function that is not taken may be anything else inside, but for `global` and `import`.
 - Refused: `import a.b`, `*`, one function under two names (`f(x)` and `m.f(x)`), an import in a function, a name bound twice, any other statement at the top (so
   `m.f = g` and `f = g`), a name that would find the function of another file (`len` defined in one of them),
-  a name with two underscores before it, `int`, `list` or `bool` bound by one of the files, and the names of the modules of Python.
+  a name that is written with letters that Python reads as others where it has to be written anew, a name with two underscores before it, `int`, `list` or `bool` bound by one of the files, and the names of the modules of Python.
 - A module may import too, in the same ways: `modules` then has each file that is loaded, also one that nothing is taken from, since its import runs. Each
   function has one name in the composed text, whichever way each file calls it: the one that `source` gives it, or its own. Two functions of one name are refused,
   and so is a name that a file only has by an import (`from store import cut`, where `store` has it from `shop`).
@@ -62,7 +62,7 @@ types come from: `{"from": "declared"}`, `{"from": "uses"}`, or `callers` as abo
 **A summary admits nothing wrong.** It gives types to be tried: the body is read again with them, and each argument must have
 the type of its parameter. What is false is refused, or was of no use. `returns` is not looked at: the rules say themselves which
 exceptions a call raises. The effects are read from above, in the composed text, so those of a function of a third file count; but `source` and `code` are of the file
-of the function alone: a summary is not stale when a file that this one imports changes: a list that a call gives back may be each of its arguments. With `entry` from the callers, `info["supposed"]` has "no other caller"; the translation does not rest on it.
+of the function alone: a summary is not stale when a file that this one imports changes: a list that a call gives back may be each of its arguments. A list that is an item of an argument is not looked at. With `entry` from the callers, `info["supposed"]` has "no other caller"; the translation does not rest on it.
 
 PastaLean does not open the certificate; `info["summaries"]` repeats the reference.
 

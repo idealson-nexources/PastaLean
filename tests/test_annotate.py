@@ -308,6 +308,18 @@ def test_checked():
             to.unlink(missing_ok=True)
 
 
+def test_a_check_that_writes():
+    """The record that the check makes, the interface that it takes away, a module beside that it changes, the result that it makes."""
+    for does, code in ((f"echo {{}} > m.interface.json", 1), ("rm m.pyi", 1), ("echo > beside.py", 1), ("echo > n.py", 2), ("true", 0)):
+        with tempfile.TemporaryDirectory() as folder:
+            source, stub, to = (Path(folder, n) for n in ("m.py", "m.pyi", "n.py"))
+            source.write_bytes(F)
+            stub.write_bytes(G)
+            ran = subprocess.run([sys.executable, "-m", "pastalean.annotate", source, stub, "--to", to, "--check", f"sh -c 'cd $0 && {does}' {{folder}} {{source}}"], capture_output=True, text=True)
+            assert ran.returncode == code and "Traceback" not in ran.stderr and (to.exists() and b"def" in to.read_bytes()) == (code == 0), (does, ran)
+            assert code != 1 or "a file changed" in ran.stdout, ran
+
+
 def test_two_lists_that_are_one():
     source, stub = b"def f(xs, ys):\n    xs.append(1)\n    return ys.pop(0)\n", b"def f(xs: list[int], ys: list[int]) -> int: ...\n"
     a, b = same_program(source, annotate(source, stub)[1])
