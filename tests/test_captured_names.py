@@ -96,7 +96,7 @@ def renaming(rand, many):
         assert t in new and not {*new.values()} & {*re.findall(r"\w+", text)}, new
         assert in_python(ast.unparse(tree)) == in_python(text), (new, text)
         changed += len(new)
-    for text in ("def f(**k):\n    pass\ntrue = 1\nf(true=2)", "true = 1\nprint(globals())", "from other import true", "class A:\n    none = 1", "true = 1\nf(**{'true': 2})"):
+    for text in ("def f(**k):\n    pass\ntrue = 1\nf(true=2)", "true = 1\nprint(globals())", "from other import true", "class A:\n    none = 1", "class A:\n    def pyPrintArg(self):\n        return 50", "class A:\n    def g(self):\n        self.some = 1", "true = 1\nf(**{'true': 2})"):
         try:
             assert not rename(ast.parse(text)), text
         except Taken:

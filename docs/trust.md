@@ -300,8 +300,8 @@ same where one could be read for the other are refused by the check, as far as `
 
 A variable of the program with a name that the generator writes itself, `true`, `none`, `List` or `caught`, would be read for it: `f(False, [1, 5])` was 100 and not 0 for a parameter `true` and a `for … else`. The front
 end gives such a variable, parameter or function another name (`src/transpile/taken_names.py`). It refuses a class with such a name (`repr` shows it), an import, a class attribute or a decorated method (`A.true` is
-what `true` means in the methods of `A`), a keyword of a call that may be one, and a program that asks for its names (`globals`, `getattr`). A field or a plain method keeps its name: it takes the object, so
-its type is not that of the constant. A new name stands nowhere in the file, and the old names put back give the tree that was read, which
+what `true` means in the methods of `A`), a keyword of a call that may be one, and a program that asks for its names (`globals`, `getattr`). A field or a plain method keeps its name: it takes the
+object, so its type is not that of the constant, and Lean refuses the text where it reads it; but one that the text applies to a value, as `some` or `pyPrintArg`, may be applied to the object, and is refused too. A new name stands nowhere in the file, and the old names put back give the tree that was read, which
 is checked each time. The answer of the strict rules and of `split` has the change in `renamed`, `{"true": "v_true"}`: their certificate counts the variables and does not name them; it names the functions, and one
 that would change is refused there (`name-capture`). The list of these names was read from
 `PastaLean/PyGens`, by hand; for a constant that the list has not, `guardNames` writes it from the root (`_root_.Bool.true`) where the same command binds its name. **Tested**, not proved:

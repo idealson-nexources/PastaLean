@@ -1,14 +1,17 @@
-"""One name for two things, which Lean would read in silence: a loop variable read after its loop, where a name around the function has it, and a variable
-that is a boolean and then a number (`Bool` and `Int` are converted to each other). `docs`: TODO.md says what is not seen."""
+"""One name for two things, which Lean would read in silence: a variable that a loop or a branch binds and that is read after it, where Lean has forgotten it
+and reads a name around, or a default (`read_after`), and a variable that is a boolean and a number, for `Bool` and `Int` are converted to each other (`two_types`)."""
 import ast
+import copy
 
-_SCOPE = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+_FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
+_SCOPE = (*_FUNCTION, ast.Lambda, ast.ClassDef)
+_FOR = (ast.For, ast.AsyncFor)
 _COMP = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
 def _own(node):
     """The nodes of a scope, without those of the functions in it."""
-    todo = list(node.body)
+    todo = list(node.body) if isinstance(node.body, list) else [node.body]
     while todo:
         n = todo.pop()
         yield n
@@ -16,100 +19,269 @@ def _own(node):
             todo.extend(ast.iter_child_nodes(n))
 
 
-def _stores(nodes):
-    return [(n.id, n.lineno) for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+def _stored(nodes):
+    return {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+
+
+def _params(f):
+    return {a.arg for a in ast.walk(f.args) if isinstance(a, ast.arg)}
+
+
+def _names(scope):
+    """The names that a scope binds, but by its loops and its comprehensions."""
+    own = list(_own(scope))
+    loops = {id(m) for n in own for g in ([n] if isinstance(n, _FOR) else n.generators if isinstance(n, _COMP) else ()) for m in ast.walk(g.target)}
+    found = _stored(n for n in own if id(n) not in loops) | {n.name for n in own if isinstance(n, (*_FUNCTION, ast.ClassDef))}
+    return found | {(a.asname or a.name).split(".")[0] for n in own if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
 
 
 def _reads(node, name):
-    """Does this read `name`, but in a loop, a comprehension or a function that binds it?"""
+    """Does this read the `name` of the scope that it stands in?"""
     if isinstance(node, ast.Name):
-        return node.id == name and isinstance(node.ctx, ast.Load)
-    if isinstance(node, (ast.For, ast.AsyncFor)) and name in dict(_stores(ast.walk(node.target))):
-        return any(_reads(n, name) for n in node.orelse)
-    if isinstance(node, _COMP) and any(name in dict(_stores(ast.walk(g.target))) for g in node.generators):
-        return False
-    if isinstance(node, _SCOPE[:3]) and name in {a.arg for a in ast.walk(node.args) if isinstance(a, ast.arg)}:
-        return False
+        return node.id == name and not isinstance(node.ctx, ast.Store)
+    if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
+        return True
+    if isinstance(node, _COMP) and name in _stored(m for g in node.generators for m in ast.walk(g.target)):
+        return _reads(node.generators[0].iter, name)
+    if isinstance(node, (*_FUNCTION, ast.Lambda)):
+        outer = [*node.args.defaults, *filter(None, node.args.kw_defaults), *getattr(node, "decorator_list", ())]
+        again = any(isinstance(n, ast.Nonlocal) and name in n.names for n in _own(node))
+        hidden = name in _params(node) or not again and name in _names(node) | _stored(m for n in _own(node) if isinstance(n, _FOR) for m in ast.walk(n.target))
+        return any(_reads(n, name) for n in outer) or not hidden and any(_reads(n, name) for n in (node.body if isinstance(node.body, list) else [node.body]))
     return any(_reads(n, name) for n in ast.iter_child_nodes(node))
 
 
-def read_after(tree):
-    """The line of such a loop and its variable, or `None`."""
-    def names(scope):
-        found = {n for n, _ in _stores(_own(scope))} | {n.name for n in _own(scope) if isinstance(n, _SCOPE) and not isinstance(n, ast.Lambda)}
-        found |= {(a.asname or a.name).split(".")[0] for n in _own(scope) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
-        return found | {a.arg for a in ast.walk(getattr(scope, "args", ast.arguments())) if isinstance(a, ast.arg)}
+class _Left(Exception):
+    pass
 
-    def look(scope, around):
-        inner = around if isinstance(scope, ast.ClassDef) else around | names(scope)
+
+def _flow(body, name, left):
+    """Follows the value that a loop leaves in `name`: `left` when it may be there before these statements, `None` where nothing goes on. Raises `_Left` where it is
+    read. Gives what holds after, and whether it held after any of the statements."""
+    ever = bool(left)
+
+    def join(*states):
+        there = [s for s in states if s is not None]
+        return any(there) if there else None
+
+    def look(node):
+        if left and node is not None and _reads(node, name):
+            raise _Left
+
+    def around(loop, target):
+        nonlocal left, ever
+        entry, first = left, left
+        for _ in range(2):
+            inside, held = _flow(loop.body, name, False if target else first)
+            jumps = {type(n) for n in _own(loop) if isinstance(n, (ast.Break, ast.Continue))}
+            first = join(entry, inside, held if ast.Continue in jumps else None)
+        left = True if target else join(first, held if ast.Break in jumps else None)
+        if loop.orelse:
+            left, held = _flow(loop.orelse, name, left)
+        ever = ever or held or bool(left)
+
+    for s in body:
+        if left is None:
+            break
+        match s:
+            case ast.For() | ast.AsyncFor():
+                look(s.iter)
+                around(s, name in _stored(ast.walk(s.target)))
+            case ast.While():
+                look(s.test)
+                around(s, False)
+                look(s.test)
+            case ast.If():
+                look(s.test)
+                a, b = _flow(s.body, name, left), _flow(s.orelse, name, left)
+                left, ever = join(a[0], b[0]), ever or a[1] or b[1]
+            case ast.With() | ast.AsyncWith():
+                for i in s.items:
+                    look(i.context_expr)
+                left, held = _flow(s.body, name, left and name not in _stored(m for i in s.items for m in ast.walk(i)))
+                ever = ever or held
+            case ast.Try() | ast.TryStar():
+                a, held = _flow(s.body, name, left)
+                hands = [_flow(h.body, name, held) for h in s.handlers]
+                b = _flow(s.orelse, name, a)
+                left, ever = join(b[0], *(h[0] for h in hands)), ever or held or b[1] or any(h[1] for h in hands)
+                left, held = _flow(s.finalbody, name, left if left is not None else None if not s.finalbody else ever)
+                ever = ever or held
+            case ast.Match():
+                look(s.subject)
+                cases = [_flow(c.body, name, left) for c in s.cases]
+                left, ever = join(left, *(c[0] for c in cases)), ever or any(c[1] for c in cases)
+            case ast.Return() | ast.Raise():
+                look(s)
+                left = None
+            case ast.Break() | ast.Continue():
+                left = None
+            case ast.FunctionDef(name=n) | ast.AsyncFunctionDef(name=n) | ast.ClassDef(name=n):
+                look(s)
+                left = left and n != name
+            case _:
+                look(s)
+                if name in _stored(ast.walk(s)) or isinstance(s, ast.Delete) and _reads(s, name):
+                    left = False
+        ever = ever or bool(left)
+    return left, ever
+
+
+def read_after(tree):
+    """The line and the name of a variable that Lean forgets before Python does, and why; or `None`."""
+    def loops_of(own):
+        return [n for n in own if isinstance(n, _FOR)]
+
+    def look(f, around):
+        own = list(_own(f))
+        for name in sorted(_stored(m for x in loops_of(own) for m in ast.walk(x.target)) - _params(f)):
+            mine = [x for x in loops_of(own) if name in _stored(ast.walk(x.target))]
+            targets = {id(m) for x in mine for m in ast.walk(x.target)}
+            # Bound before its loops, it is one variable in Lean too.
+            if any(isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store) and id(n) not in targets and n.lineno < mine[0].lineno for n in own):
+                continue
+            try:
+                _flow(f.body, name, False)
+            except _Left:
+                return mine[0].lineno, name, "a loop variable that is read after its loop"
+            if any(isinstance(n, _FUNCTION) and n.lineno < mine[0].lineno and _reads(n, name) for n in own):
+                return mine[0].lineno, name, "a loop variable that a function reads"
+        for n in own:
+            if isinstance(n, (*_FUNCTION, ast.ClassDef)) and n not in f.body and n.name in around:
+                return n.lineno, n.name, "defined in a branch, with the name of another"
+        return below(f, around | _names(f) | _params(f))
+
+    def below(scope, around):
         for f in _own(scope):
             if isinstance(f, ast.ClassDef):
-                if found := look(f, inner):
-                    return found
-            elif isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                own = list(_own(f))
-                params = {a.arg for a in ast.walk(f.args) if isinstance(a, ast.arg)}
-                for loop in own:
-                    if isinstance(loop, (ast.For, ast.AsyncFor)):
-                        targets = {id(n) for m in own if isinstance(m, (ast.For, ast.AsyncFor)) for n in ast.walk(m.target)}
-                        before = {n for n, line in _stores(m for m in own if id(m) not in targets) if line < loop.lineno}
-                        for name in sorted({n for n, _ in _stores(ast.walk(loop.target))} & inner - params - before):
-                            if any(_reads(s, name) for s in f.body):
-                                return loop.lineno, name
-                if found := look(f, inner):
-                    return found
+                fields = {n.attr for n in ast.walk(f) if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store)}
+                found = below(f, around | _names(f) | fields)
+            else:
+                found = look(f, around) if isinstance(f, _FUNCTION) else None
+            if found:
+                return found
         return None
-    return look(tree, set())
+
+    top = _names(tree)
+    for part in tree.body:
+        if not isinstance(part, _SCOPE):
+            for name in sorted(_stored(m for x in loops_of([part, *_own(ast.Module([part], []))]) for m in ast.walk(x.target))):
+                elsewhere = name in _names(ast.Module([p for p in tree.body if p is not part], []))
+                loop = next(x for x in _own(ast.Module([part], [])) if isinstance(x, _FOR) and name in _stored(ast.walk(x.target)))
+                try:
+                    if elsewhere or name not in top:
+                        _flow([part, *tree.body[tree.body.index(part) + 1:]], name, False)
+                except _Left:
+                    return loop.lineno, name, "a loop variable that is read after its loop"
+                if elsewhere and any(isinstance(f, (*_FUNCTION, ast.ClassDef)) and _reads(f, name) for f in tree.body):
+                    return loop.lineno, name, "a variable of the module that a loop binds again, and that a function reads"
+    return below(tree, top)
+
+
+_NUMBER = ("int", "float")
+_BITS = ("and", "or", "xor", "bitand", "bitor", "bitxor")
 
 
 def _type(t):
     return t.get("id") if isinstance(t, dict) and t.get("node_type") == "Name" else None
 
 
-def two_types(module):
-    """The line and the name of a variable that is a boolean and a number, by the types that were inferred; or `None`."""
-    returns = {n.get("name"): _type(n.get("returns")) for n in module.get("body", ()) if n.get("node_type") == "FunctionDef"}
+def _nodes(v, into=False):
+    """The nodes of a tree, without those of the functions in it."""
+    if isinstance(v, dict):
+        yield v
+        for k, x in v.items():
+            if not k.startswith("_"):
+                yield from _nodes(x, into)
+    elif isinstance(v, list):
+        for x in v:
+            if into or not (isinstance(x, dict) and x.get("node_type") in ("FunctionDef", "ClassDef")):
+                yield from _nodes(x, into)
 
-    def boolean(v, known):
-        match v:
-            case {"node_type": "Compare"} | {"node_type": "Constant", "value": True | False} | {"node_type": "UnaryOp", "op": "not"}:
-                return True
-            case {"node_type": "Name", "id": name}:
-                return known.get(name) == {"bool"}
-            case {"node_type": "Call", "func": {"node_type": "Name", "id": name}}:
-                return name == "bool" or returns.get(name) == "bool"
-            case {"node_type": "BoolOp"}:
-                return all(boolean(x, known) for x in v.get("values") or (v.get("left"), v.get("right")))
+
+def _shown(v, name, test=False):
+    """Is `name` read where `True` is not 1: elsewhere than in a test, an operation on numbers, a comparison or an index?"""
+    if isinstance(v, list):
+        return any(_shown(x, name) for x in v)
+    if not isinstance(v, dict):
         return False
+    kind, op = v.get("node_type"), v.get("op")
+    if kind == "Name":
+        return v.get("id") == name and not test
+    for k, x in v.items():
+        if k.startswith("_") or k == "target" and kind in ("Assign", "AugAssign", "AnnAssign", "For"):
+            continue
+        calm = (kind in ("If", "While", "IfExp", "Assert") and k == "test" or kind == "UnaryOp" or kind == "BoolOp" and test or kind == "BinOp" and op not in _BITS
+                or kind == "Compare" and op not in ("is", "is_not", "isnot") or kind == "AugAssign" and k == "value" and op not in _BITS or kind == "Subscript" and k == "slice"
+                or kind == "Call" and k == "args" and _named(v.get("func")) in ("int", "bool", "float", "range"))
+        if any(_shown(y, name, calm) for y in (x if isinstance(x, list) else [x])):
+            return True
+    return False
 
-    def nodes(v):
-        if isinstance(v, dict):
-            yield v
-            for x in v.values():
-                if not (isinstance(x, dict) and x.get("node_type") in ("FunctionDef", "Lambda")):
-                    yield from nodes(x)
-        elif isinstance(v, list):
-            for x in v:
-                if not (isinstance(x, dict) and x.get("node_type") in ("FunctionDef", "Lambda")):
-                    yield from nodes(x)
 
-    def functions(v):
-        for x in v.values() if isinstance(v, dict) else v if isinstance(v, list) else ():
-            if isinstance(x, dict) and x.get("node_type") == "FunctionDef":
-                yield x
-            yield from functions(x)
+def _named(v):
+    return v.get("id") if isinstance(v, dict) and v.get("node_type") == "Name" else None
 
-    for f in functions(module):
-        params = {a["arg"]: _type(a.get("annotation")) for a in f.get("args", {}).get("args", ()) if isinstance(a, dict)}
-        own = [n for s in f.get("body", ()) if s.get("node_type") != "FunctionDef" for n in nodes(s)]
-        known = {n: {t} for n, t in params.items()}
-        for n in own:
-            if n.get("_ty") and n.get("node_type") == "Name":
-                known.setdefault(n["id"], set()).add(_type(n["_ty"]))
+
+def _parts(v):
+    """The values that an expression may be."""
+    match v:
+        case {"node_type": "IfExp", "body": a, "orelse": b}:
+            return _parts(a) + _parts(b)
+        case {"node_type": "BoolOp", "values": values} if not v.get("_chain"):
+            return [p for x in values for p in _parts(x)]
+    return [v]
+
+
+def two_types(module, infer):
+    """The line and the name of a variable that is a boolean and a number, and is seen; or `None`. `infer` gives a module with its types: the values that
+    are given to a variable of numbers are asked for, each as a variable of its own."""
+    asked = []  # line, name, the statement, a value or what a loop goes through
+
+    def look(scope, all_of_it):
+        own = [n for s in scope.get("body", ()) if s.get("node_type") not in ("FunctionDef", "ClassDef") for n in _nodes(s)]
+        params = {a["arg"]: _type(a.get("annotation")) for a in _nodes((scope.get("args") or {}).get("args") or []) if "arg" in a} if "args" in scope else {}
+        numbers = {_named(n["target"]) for n in own if n.get("node_type") == "Assign" and n["target"] and any(
+            isinstance(v, dict) and type(v.get("value")) in (int, float) and v.get("node_type") == "Constant" for v in _parts(n.get("value")))}
         for n in own:
             kind, target = n.get("node_type"), n.get("target")
-            for t in nodes(target) if kind in ("Assign", "AnnAssign", "AugAssign", "For") else ():
-                if t.get("node_type") == "Name" and _type(t.get("_ty")) in ("int", "float") and (
-                        params.get(t["id"]) == "bool" or kind in ("Assign", "AnnAssign") and t is target and boolean(n.get("value"), known)):
-                    return t.get("_line"), t["id"]
-    return None
+            if kind not in ("Assign", "AnnAssign", "AugAssign", "For"):
+                continue
+            pairs = {}
+            if target.get("node_type") in ("Tuple", "List") and isinstance(n.get("value"), dict) and n["value"].get("node_type") in ("Tuple", "List"):
+                pairs = {id(a): b for a, b in zip(target.get("elts", ()), n["value"].get("elts", ()))}
+            for t in _nodes(target):
+                name = _named(t)
+                # A variable without a type may have a `float`; it matters when one of its values is a constant that is a number.
+                if not name or not (_type(t.get("_ty")) in _NUMBER or not t.get("_ty") and name in numbers):
+                    continue
+                if params.get(name) == "bool":
+                    return t.get("_line"), name
+                if (t is target or id(t) in pairs) and (kind != "AugAssign" or n.get("op") in _BITS) and _shown(all_of_it, name):
+                    loop = kind == "For"
+                    for v in [n["iter"]] if loop else _parts(pairs.get(id(t), n.get("value"))):
+                        if v and not (v.get("node_type") == "Constant" and not isinstance(v.get("value"), bool)):
+                            asked.append((t.get("_line"), name, n, v, loop))
+        return None
+
+    if found := look(module, module.get("body")):
+        return found
+    for f in _nodes(module, True):
+        if f.get("node_type") == "FunctionDef" and (found := look(f, f.get("body"))):
+            return found
+    if not asked:
+        return None
+    before = {}
+    for i, (_, _, n, v, loop) in enumerate(asked):
+        target = {"node_type": "Name", "id": f"__asked_{i}"}
+        before.setdefault(id(n), []).append(
+            {"node_type": "For", "target": target, "iter": v, "body": [{"node_type": "Pass"}], "orelse": []} if loop else {"node_type": "Assign", "target": target, "value": v})
+
+    def with_questions(v):
+        if isinstance(v, dict):
+            return {k: with_questions(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [y for x in v for y in (*copy.deepcopy(before.get(id(x), [])), with_questions(x))]
+        return v
+    answers = {n["id"]: _type(n.get("_ty")) for n in _nodes(infer(with_questions(module)), True) if str(_named(n)).startswith("__asked_") and n.get("_ty")}
+    return next((q[:2] for i, q in enumerate(asked) if answers.get(f"__asked_{i}") == "bool"), None)

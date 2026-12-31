@@ -2236,7 +2236,7 @@ def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=
                 raise WouldDiffer(text)
             logger.warning(text)
     if not _BEST_EFFORT and not infer_only and (found := read_after(ast_tree)):
-        raise WouldDiffer(f"line {found[0]}: the loop variable `{found[1]}` is read after its loop, and a name around the function has it: Lean would read that one")
+        raise WouldDiffer(f"line {found[0]}: `{found[1]}` is {found[2]}; Lean would read something else in silence")
     if not _BEST_EFFORT and not infer_only and (line := lone_tuple(ast_tree)):
         raise WouldDiffer(f"line {line}: a tuple of one, or an empty one that is shown, is no tuple in Lean")
     strip_contract_decorators(ast_tree)
@@ -3202,8 +3202,8 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
         if not best_effort and (line := merged(ast_json)) is not None:
             return {"result": False, "error": f"line {line}: a tuple whose last part is a tuple is shown, measured or compared; "
                                               "in Lean `(a, (b, c))` is `(a, b, c)`"}
-        if not best_effort and (found := two_types(ast_json)):
-            return {"result": False, "error": f"line {found[0]}: `{found[1]}` is a boolean and a number; Lean would convert one to the other"}
+        if not best_effort and (found := two_types(ast_json, lambda m: client.infer_types(m, heap=heap))):
+            return {"result": False, "error": f"line {found[0]}: `{found[1]}` is a boolean and a number, and is seen; Lean would convert one to the other"}
         if mode != "run":
             _LAST_FLOAT_DECIDES.extend(float_decides(ast_json))
         # Inference stamps operators that dispatch to a raising dunder; propagate those effects.

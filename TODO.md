@@ -90,9 +90,11 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **Recursion in the strict rules**: a proof that it ends is not enough. CPython raises `RecursionError` after some 1000 nested calls, and the emitted text does not:
   `f(5000)` for `1 + f(n - 1)`, `f(2 ** 1200)` for `1 + f(n // 2)` (`tests/test_recursion_depth.py`). A rule has to give a bound on the depth, proved, that who uses the
   theorem compares with the room that is left; or say that the room is supposed.
-- **A variable that is a boolean and then a number** is refused in the default translation (`src/transpile/one_name.py`), where the types that were inferred say it. Not seen: a list of both, a boolean given to a
-  parameter `int`, a field. Also refused though Lean would be right: `x = n` for a parameter `x: bool`, with no loop and no branch.
-- **A loop variable read after its loop** is refused when a name around the function has it, for Lean would read that one; without such a name Lean refuses the text.
+- **A variable that is a boolean and a number**, `x = 3` then `x = n > 1`, is `1` and not `True` in Lean. The default translation refuses it where the value may be seen: read elsewhere than in a test, an
+  operation on numbers, a comparison, an index (`two_types` in `src/transpile/one_name.py`, which asks the inference what each value is). It refuses every `x: bool` that is given a number. Not seen, and wrong:
+  an expression that is one or the other (`str(n if n > 9 else n > 1)`), a list of both, a default `x: int = True`, a boolean given to a parameter `int`, a field, a function with no return type that gives both.
+- **A loop variable read after its loop** is refused in the default translation (`read_after`, there), unless the variable was bound before the loop: Lean has forgotten it, and reads the name that is around, or a
+  default. It has to be one variable, and an error where Python has not bound it.
 - **More ends of `while`**: a length that goes down with `pop`, a binary search, a step that is a name known to be positive.
 
 - **Three `tests/test_refute.py` cases are known to fail**, in `tests/refute_known.txt`, which the test compares with what the report says:

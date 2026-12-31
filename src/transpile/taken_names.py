@@ -1,6 +1,6 @@
 """Names of a program that the emitted text uses itself, as `true`, `none` or `List`: Lean would read the variable where the generator means the constant.
 A variable, a parameter or a function gets another name. A class that has one is refused, for `repr` shows it, and so is an import, a class attribute and a static
-method, which Lean would read in the methods of the class; a field or another method keeps its name."""
+method, which Lean would read in the methods of the class; a field or another method keeps its name, but where the constant is applied to a value."""
 import ast
 import re
 
@@ -16,6 +16,11 @@ BY_NAME = {"globals", "locals", "vars", "eval", "exec", "getattr", "setattr", "d
 
 def taken(name):
     return name in TAKEN or bool(MADE.match(name))
+
+
+def applied(name):
+    """Does the text apply it to a value, which may be an object of the class that has a member of this name?"""
+    return name in ("some", "pure", "throw", "decide", "toString", "toValue", "truthy", "beq", "getElem", "not_") or bool(MADE.match(name))
 
 
 class Taken(ValueError):
@@ -54,15 +59,15 @@ def renamed(tree, known, everywhere):
             case ast.ClassDef(name, _, _, body):
                 classes.setdefault(name, n)
                 for m in body:
-                    # A field or a method takes the object: Lean does not read it for a constant, but for `some`, which takes a value too.
-                    for k in ([m.name] if isinstance(m, ast.ClassDef) or getattr(m, "decorator_list", ()) or getattr(m, "name", "") == "some" else
+                    # A field or a method takes the object: Lean does not read it for a constant, but for one that takes a value too.
+                    for k in ([m.name] if isinstance(m, ast.ClassDef) or getattr(m, "decorator_list", ()) or applied(getattr(m, "name", "")) else
                               [t.id for t in ast.walk(m) if isinstance(t, ast.Name) and isinstance(t.ctx, ast.Store)] if not isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) else ()):
                         members.setdefault(k, m)
             case ast.FunctionDef(name) | ast.AsyncFunctionDef(name) if id(n) not in methods:
                 bound.setdefault(name, n)
             case ast.Attribute(_, name):
                 words.add(name)
-                if name == "some" and isinstance(n.ctx, ast.Store):
+                if applied(name) and isinstance(n.ctx, ast.Store):
                     members.setdefault(name, n)
             case ast.ExceptHandler(name=str(name)) | ast.MatchAs(name=str(name)) | ast.MatchStar(name=str(name)) | ast.MatchMapping(rest=str(name)):
                 bound.setdefault(name, n)

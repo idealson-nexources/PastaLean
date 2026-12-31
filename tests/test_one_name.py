@@ -1,55 +1,112 @@
-"""One name for two things (`src/transpile/one_name.py`): a loop variable read after its loop where a name around the function has it, a variable that is a
-boolean and then a number. Refused with a reason; what is beside does as in Python."""
+"""One name for two things (`src/transpile/one_name.py`): a variable read after the loop or the branch that binds it, where a name around the function has it,
+is refused or right; one that is a boolean and a number is refused where it is seen. What is beside does as in Python."""
+import collections
 import contextlib
 import io
+import re
 
 from pastalean import Session
 from pastalean.backend.lean import run_program
 
+#: Lean would read the `w` around. `W` stands for what is there: 7.
+AROUND = ["w = 7", "def w() -> int:\n    return 7"]
 LOOPS = [
-    "i = 7\ndef f(xs: list[int]) -> int:\n    for i in xs:\n        pass\n    return i\n#f([1, 2])",
-    "i = 7\ndef f(n: int) -> int:\n    for x in range(n):\n        for i in range(x + 1):\n            pass\n        n += i\n    return n\n#f(3)",
-    "i = 7\ndef f(xs: list[int]) -> int:\n    for k, i in enumerate(xs):\n        pass\n    return sum([i for y in xs])\n#f([1, 2])",
-    "def i() -> int:\n    return 7\n\ndef f(xs: list[int]) -> int:\n    for i in xs:\n        pass\n    return i\n#f([1, 2])",
-    "def f(i: int, xs: list[int]) -> int:\n    def g() -> int:\n        for i in xs:\n            pass\n        return i\n    return g() + i\n#f(3, [1, 2])",
+    "return w", "return sum([w for y in xs])", "return sum([1 for w in range(w)])", "t = 0\n    for w in range(w):\n        t += 1\n    return t", "g = lambda w=w: w\n    return g()",
+    "def g(k: int, w: int = w) -> int:\n        return w\n    return g(0)", "def g() -> int:\n        return w\n    return g()", "while w > 1:\n        w -= 1\n    return w",
 ]
+OTHER_LOOPS = [
+    "i = 7\ndef f(n: int) -> int:\n    for x in range(n):\n        for i in range(x + 1):\n            pass\n        n += i\n    return n\n#f(3)",
+    "def f(w: int, xs: list[int]) -> int:\n    def g() -> int:\n        for w in xs:\n            pass\n        return w\n    return g() + w\n#f(3, [1, 2])",
+    "class A:\n    @staticmethod\n    def w() -> int:\n        return 7\n\n    @staticmethod\n    def g(xs: list[int]) -> int:\n        for w in xs:\n            pass\n        return w\n#A.g([1, 2])",
+    "class A:\n    w = 7\n\n    @staticmethod\n    def g(xs: list[int]) -> int:\n        for w in xs:\n            pass\n        return w\n#A.g([1, 2])",
+    "def w() -> int:\n    return 7\n\ndef f(xs: list[int]) -> int:\n    if len(xs) > 1:\n        def w() -> int:\n            return 3\n    return w()\n#f([1, 2])",
+    "def f(xs: list[int]) -> int:\n    for w in xs:\n        pass\n    if len(xs) > 5:\n        w = 0\n    return w\n#f([1, 2])",
+    "def f(xs: list[int]) -> int:\n    t = 0\n    while t < 5:\n        for w in xs:\n            if w > 1:\n                break\n        t += w\n    return t\n#f([1, 2])",
+    "def f(xs: list[int]) -> int:\n    def g() -> int:\n        return w\n    for w in xs:\n        pass\n    return g()\n#f([1, 2])",
+    "def f(xs: list[int]) -> int:\n    for id in xs:\n        pass\n    return id\n#f([1, 2])",
+]
+#: Values of `x` after `x = 3`, and what comes before `f`.
+BOOLEANS = ["n > 1", "any([n > 1])", "'ab'.startswith('a')", "isinstance(n, int)", "True if n > 1 else 4", "n - n or n > 1", "[n > 1, n > 2][0]", "{'a': n > 1}['a']", "B", "g(n)", "h(n)", "not n",
+            "A(n).big()"]
+BEFORE = """B = True
+
+class A:
+    def __init__(self, k: int):
+        self.k = k
+
+    def big(self) -> bool:
+        return self.k > 1
+
+def g(n: int) -> bool:
+    return n > 1
+
+def h(n: int):
+    return n > 1
+
+"""
+SEEN = ["return str(x)", "return f'{x}'", "print(x)\n    return ''", "return str([x])", "y = x\n    return str(y)", "return str(x and n)", "return str(x is True)"]
+CALM = ["return 'a' if x else 'b'", "while x and n > 0:\n        n -= 1\n    return str(n)", "return str(x + n * x)", "return str(x == 1 or x > n)", "return 'ab'[x % 2]", "return str(int(x))"]
 TYPES = [
     "def f(x: bool, xs: list[int]) -> int:\n    t = 0\n    for x in xs:\n        t += x\n    return t\n#f(True, [4, 5])",
     "def f(x: bool, xs: list[int]) -> int:\n    for x in xs:\n        pass\n    return x\n#f(True, [4, 5])",
-    "def f(n: int) -> str:\n    x = 3\n    x = n > 1\n    return str(x)\n#f(6)",
     "def f(xs: list[int]) -> str:\n    x = False\n    for y in xs:\n        x = y\n    return str(x)\n#f([])",
-    "def g(n: int) -> bool:\n    return n > 1\n\ndef f(n: int) -> str:\n    x = 3\n    x = g(n)\n    return str(x)\n#f(6)",
+    "def f(n: int) -> str:\n    x = 5\n    for x in [n > 1, n > 9]:\n        pass\n    return str(x)\n#f(6)",
+    "def f(n: int) -> str:\n    x = 1.5\n    x = n > 2\n    return str(x)\n#f(6)",
+    "def f(n: int) -> str:\n    x, y = 1, 2\n    x, y = n > 2, n\n    return str(x) + str(y)\n#f(6)",
+    "def f(n: int) -> str:\n    x = True\n    x += 1\n    x &= n > 2\n    return str(x)\n#f(6)",
 ]
 RIGHT = [
     "i = 7\ndef f(xs: list[int]) -> int:\n    i = 0\n    for i in xs:\n        pass\n    return i\n#f([1, 2]) f([])",
     "def f(i: int, xs: list[int]) -> int:\n    for i in xs:\n        pass\n    return i\n#f(9, [1, 2]) f(9, [])",
     "i = 7\ndef f(xs: list[int]) -> int:\n    for i in xs:\n        pass\n    return sum(i for i in xs)\n#f([1, 2])",
     "i = 7\ndef f(xs: list[int]) -> int:\n    t = 0\n    for i in xs:\n        t += i\n    for i in xs:\n        t += i * 2\n    return t\n\ndef g() -> int:\n    return i\n#f([1, 2]) g()",
+    "i = 9\ndef f(xs: list[int]) -> int:\n    t = 0\n    for i in xs:\n        t += i\n    i = 0\n    while i < 3:\n        i += 1\n    return t + i\n#f([1, 2]) f([]) i",
+    "i = 9\ndef f(xs: list[int]) -> int:\n    if len(xs) > 1:\n        for i in xs:\n            pass\n    i = xs[0]\n    def g(i: int) -> int:\n        return i + 1\n    return g(i)\n#f([1, 2]) i",
     "def f(x: bool, xs: list[bool]) -> int:\n    t = 0\n    for x in xs:\n        t += 1 if x else 0\n    return t\n#f(True, [False, True])",
     "def f(n: int) -> str:\n    x = n > 1\n    x = not x\n    y = n\n    y += 1\n    return str(x) + str(y)\n#f(6) f(0)",
+    "def f(xs: list[int]) -> str:\n    found = 0\n    ok = True\n    for x in xs:\n        if x > 3:\n            found = True\n        ok &= x < 9\n    if found and ok:\n        return 'a'\n    return 'b'\n#f([1, 5]) f([1])",
     # a field and a method take the object: these names do not stand for what the text uses
     "class User:\n    def __init__(self, V: int, default: int):\n        self.V = V\n        self.default = default\n        self._heap = [V]\n\n    def above(self) -> bool:\n        return self.V > self.default and len(self._heap) > 0\n\n    def none(self) -> int:\n        return self.default if self.above() else 0\n\ndef f(n: int) -> int:\n    u = User(n, 3)\n    return u.none() + u.V\n#f(5) f(1)",
 ]
 
 
+def calm(value, use):
+    return f"{BEFORE}def f(n: int) -> str:\n    x = 3\n    if n > 0:\n        x = {value}\n    {use}\n#f(6) f(1) f(0)"
+
+
+def ran(s, program, may_refuse=False):
+    """Does the program do as in Python? `None` when it is refused, here or by Lean."""
+    source, calls = program.rsplit("\n#", 1)
+    text = source + '\n\nif __name__ == "__main__":\n' + "".join(f"    print({c})\n" for c in re.sub(r"(?<=[)]) ", "\n", calls).split("\n"))
+    result = s.translate(text)
+    if not result.ok:
+        assert may_refuse, (text, result.error)
+        return result.error
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        exec(text, {"__name__": "__main__"})
+    run = run_program(result.lean_code, timeout=300)
+    if may_refuse and not run.ok:
+        return "Lean"
+    assert run.ok and run.stdout == out.getvalue(), (text, run, out.getvalue(), result.lean_code)
+    return None
+
+
 def main():
+    loops = [f"{a}\n\ndef f(xs: list[int]) -> int:\n    for w in xs:\n        pass\n    {b}\n#f([1, 2])" for a in AROUND for b in LOOPS] + OTHER_LOOPS
+    ends = collections.Counter()
     for heap in (False, True):
         with Session(mode="run", best_effort=False, heap=heap) as s:
-            for programs, why in ((LOOPS, "after its loop"), (TYPES, "a boolean and a number"), (RIGHT, None)):
-                for program in programs:
-                    source, calls = program.rsplit("\n#", 1)
-                    calls = calls.replace(") ", ")\n").split("\n")
-                    text = source + '\n\nif __name__ == "__main__":\n' + "".join(f"    print({c})\n" for c in calls)
-                    result = s.translate(text)
-                    if why:
-                        assert not result.ok and why in result.error, (text, result)
-                        continue
-                    assert result.ok, (text, result.error)
-                    with contextlib.redirect_stdout(io.StringIO()) as out:
-                        exec(text, {"__name__": "__main__"})
-                    run = run_program(result.lean_code, timeout=300)
-                    assert run.ok and run.stdout == out.getvalue(), (heap, text, run, out.getvalue(), result.lean_code)
-    print(f"{len(LOOPS)} loop variables and {len(TYPES)} booleans refused; {len(RIGHT)} programs beside do as in Python, by value and with a heap")
+            for program in loops[heap::1 + 3 * heap]:
+                ends["refused" if ran(s, program, True) else "right"] += 1
+            result = s.translate("w = 7\nif __name__ == '__main__':\n    for w in [1, 2]:\n        pass\n    print(w)\n")
+            assert not result.ok and "after its loop" in result.error, result
+            seen = [calm(v, SEEN[0]) for v in BOOLEANS] + [calm(BOOLEANS[0], u) for u in SEEN] + TYPES
+            for program in seen:
+                assert "a boolean and a number" in str(ran(s, program, True)), program
+            for program in RIGHT + [calm("n > 1", u) for u in CALM[heap::1 + 2 * heap]]:
+                ran(s, program)
+    print(f"{len(loops)} variables read out of their loop or branch: {dict(ends)}, none wrong; {len(seen)} booleans that become numbers refused; "
+          f"{len(RIGHT) + len(CALM)} programs beside do as in Python")
 
 
 if __name__ == "__main__":
