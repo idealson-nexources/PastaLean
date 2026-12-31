@@ -297,8 +297,13 @@ The generator makes a term, and Lean's printer writes it. A line of that text ca
 `v - n`. `guardMinus` writes the parentheses. **Tested**, not proved: with `PASTALEAN_READ_AGAIN` in the environment each text is read by Lean again and compared
 with the term (`PastaLean/ReadAgain.lean`), but for parentheses, and for the scopes that keep a name of the generator apart from one of the program: two names that are written the
 same where one could be read for the other are refused by the check, as far as `binders` and `scopes` know what a term binds. Of a text that can be read in several ways, one that agrees is enough, and `Libraries` is not opened as in the file: a reading that differs by a notation could be missed.
-A variable of the program with the name of a constant that the generator writes, `true` or `List`, would be read for it: `f(False, [1, 5])` was 100 and not 0 for a parameter `true` and a `for … else`. `guardNames` writes
-such a constant from the root (`_root_.Bool.true`); `tests/test_captured_names.py` tries 20 names in five programs, which do as Python or are refused by Lean.
+
+A variable of the program with a name that the generator writes itself, `true`, `none`, `List` or `caught`, would be read for it: `f(False, [1, 5])` was 100 and not 0 for a parameter `true` and a `for … else`. The front
+end gives such a variable, parameter or function another name (`src/transpile/taken_names.py`), and refuses a class or a member of one that has it: `repr` shows that name. The list of these names was read from
+`PastaLean/PyGens`, by hand; for a constant that the list has not, `guardNames` writes it from the root (`_root_.Bool.true`) where the same command binds its name. **Tested**, not proved:
+`tests/test_captured_names.py` puts such names, words of Lean and names of the library at each place of 21 programs, which do as in Python or are refused. `ReadAgain` does not see a name that is taken in another
+command, nor one that the generator writes with no mark. A strict candidate does not rest on this either: Lean compares the text, as it reads it, with the source.
+
 `tests/test_read_again.py` does it for the examples of less than 12000 characters and for programs at random, whose lines begin with many kinds of expression, not all; what is refused is not read.
 Without `guardMinus`, 8 of 400 random translations were read otherwise, all for a minus; with it, none. A strict candidate does not rest on this:
 what is proved is about the text as Lean reads it.

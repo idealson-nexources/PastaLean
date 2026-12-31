@@ -24,6 +24,7 @@ from .float_decides import float_decides
 from .self_holding import self_holding
 from .try_state import lost_changes, move_else
 from .tuple_shapes import lone_tuple, merged
+from .taken_names import rename
 from .stateful_iter import rewrite_stateful_iterators, resolve_call_only_aliases
 from ..backend import LeanBackendClient
 from ..paths import LIBRARIES_DIR, REPO_ROOT
@@ -2208,6 +2209,10 @@ def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=
     logger.debug("Source passed to Python AST parser:\n%s", source_code)
     if ast_tree is None:
         ast_tree = ast.parse(source_code)
+    if not infer_only and (why := rename(ast_tree)):
+        if not _BEST_EFFORT:
+            raise WouldDiffer(why)
+        logger.warning(why)
     _sanitize_hole_identifiers(ast_tree)
     _erase_type_variables(ast_tree)
     _inline_type_aliases(ast_tree)
