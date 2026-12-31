@@ -94,7 +94,10 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   numbers or a comparison, when the inference says of one of its values that it is a boolean (`two_types` in `src/transpile/one_name.py`). It refuses every `x: bool` that is given a number.
   - Not seen, and wrong when shown: `str(n if n > 9 else n > 1)`, a list of both, a default `x: int = True`, a boolean given to a parameter `int`, a field, a function with no return type that gives both,
     `(n > 1) ^ (n > 9)`, `next(iter([n > 1]))`, a `nonlocal`; and what else the inference has no type for.
-  - Refused, and right: `[1, 2, 3][x:]`, `min(x, 5) + 1`, `g(x)` for a parameter `int`, `r |= n > 1` then `r |= (n > 3) << 1`, and `x = n` for an `x: bool` outside loops and branches.
+  - Refused, and right: `g(x)` where `g` gives its parameter `int` back and the result is only counted with, the key of a dict that is only read, an index of a list whose type the inference
+    has not, and `x = n` for an `x: bool` in a function that has more than assignments and branches that return.
+- **An import in a branch, under a name that is already imported in the same scope, or that the module imports, or that the function defines**: `from math import gcd as w`, then
+  `if c: from math import lcm as w`: Lean keeps the first (2 for 12 with `w(4, 6)`). `read_after` refuses it for the other names (`src/transpile/one_name.py`).
 - **A loop variable read after its loop** is refused in the default translation (`read_after`, there), unless the variable was assigned before the loop: Lean has forgotten it, and reads the name that is around, or
   a default. It has to be one variable, and an error where Python has not bound it.
 - **A function that keeps the variable of a loop**: `for w in xs: fs.append(lambda k: w + k)` keeps in Lean the value of each turn, and in Python the variable: `fs[0](0)` is 1 and not 2. The same in a comprehension.

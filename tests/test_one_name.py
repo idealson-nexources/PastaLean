@@ -50,9 +50,17 @@ def h(n: int):
     return n > 1
 
 """
-SEEN = ["return str(x)", "return f'{x}'", "print(x)\n    return ''", "return str([x])", "y = x\n    return str(y)", "return str(x and n)", "return str(x is True)"]
-CALM = ["return 'a' if x else 'b'", "while x and n > 0:\n        n -= 1\n    return str(n)", "return str(x + n * x)", "return str(x == 1 or x > n)", "return 'ab'[x % 2]", "return str(int(x))", "return str([k for k in range(n) if x])", "return str(abs(x) + 1)"]
+SEEN = ["return str(x)", "return f'{x}'", "print(x)\n    return ''", "return str([x])", "y = x\n    return str(y)", "return str(x and n)", "return str(x is True)", "return str(min(x, 5))",
+        "return str({1: n}.get(x)) + str({5: 5, x: 4})", "d = {5: 5}\n    d[x] = 4\n    return str(d)"]
+CALM = ["return 'a' if x else 'b'", "while x and n > 0:\n        n -= 1\n    return str(n)", "return str(x + n * x)", "return str(x == 1 or x > n)", "return 'ab'[x % 2]", "return str(int(x))", "return str([k for k in range(n) if x])", "return str(abs(x) + 1)",
+        "return str([4, 5, 6, 7][x])", "s = [n, n + 1, 3, 4]\n    s[x] = 9\n    return str(s[x])", "return str([1, 2, 3][x:])", "return str(min(x, 5) + 1)", "return str(sum([x, 2]))"]
 TYPES = [
+    "def g(k: int) -> str:\n    return str(k)\n\ndef f(n: int) -> str:\n    x = 0\n    x = n > 1\n    return g(x)\n#f(5)",
+    "def g(k: int) -> int:\n    return k\n\ndef f(n: int) -> int:\n    x = 0\n    x = n > 1\n    return g(x)\n#f(5)",
+    "def f(x: bool, xs: list[int]) -> str:\n    xs.append(1)\n    x = 3\n    return str(x)\n#f(True, [5])",
+    "def f(x: bool, n: int) -> str:\n    if n > 1:\n        x = n\n    return str(x)\n#f(True, 5) f(True, 0)",
+    # The same name is a list in one function, and a dict in the module.
+    "d = {5: 5}\n\ndef g(d: list[int]) -> int:\n    return d[0]\n\ndef f(n: int) -> str:\n    x = 0\n    x = n > 1\n    d[x] = 4\n    return str(d)\n#f(5)",
     "def f(n: int) -> str:\n    x = 3\n    x = n > 1\n    d: dict[int, int] = {}\n    d[x] = 2\n    return str(d)\n#f(6)",
     "def f(x: bool, xs: list[int]) -> int:\n    t = 0\n    for x in xs:\n        t += x\n    return t\n#f(True, [4, 5])",
     "def f(x: bool, xs: list[int]) -> int:\n    for x in xs:\n        pass\n    return x\n#f(True, [4, 5])",
@@ -63,6 +71,11 @@ TYPES = [
     "def f(n: int) -> str:\n    x = True\n    x += 1\n    x &= n > 2\n    return str(x)\n#f(6)",
 ]
 RIGHT = [
+    "def g(k: int) -> int:\n    return k + 1\n\ndef f(n: int) -> int:\n    x = 0\n    x = n > 1\n    return g(x)\n#f(5)",
+    "def f(xs: list[int], s: str, n: int) -> str:\n    x = 0\n    x = n > 1\n    return s[x] + str(xs[x])\n#f([4, 5], 'ab', 3)",
+    "def f(x: bool, n: int) -> str:\n    if x:\n        return 'a'\n    x = n\n    return str(x)\n#f(False, 5) f(True, 1)",
+    "def f(n: int) -> int:\n    r = 0\n    r |= n > 1\n    r |= (n > 3) << 1\n    return r\n#f(5)",
+    "def f(n: int) -> int:\n    return n\n\nif __name__ == \"__main__\":\n    xs = [f(4), 5]\n    flag = 0\n    flag = xs[0] > 1\n    print(xs[flag])\n#",
     "def f(xs: list[int]) -> str:\n    s = 0\n    for e in xs:\n        s += e\n    try:\n        s = 10 // (s - 3)\n    except ZeroDivisionError as e:\n        return str(e)\n    return str(s)\n#f([1, 2]) f([5])",
     "def f(xs: list[int]) -> int:\n    t = 0\n    for w in xs:\n        t += w\n    match t:\n        case 3:\n            return 1\n        case w:\n            return w\n#f([1, 2]) f([5])",
     "def f(xs: list[int]) -> str:\n    found = 0\n    for x in xs:\n        found = found or x > 3\n    return 'a' if found else 'b'\n#f([1, 5]) f([1])",
@@ -88,7 +101,7 @@ def calm(value, use):
 def ran(s, program, may_refuse=False):
     """Does the program do as in Python? `None` when it is refused, here or by Lean."""
     source, calls = program.rsplit("\n#", 1)
-    text = source + '\n\nif __name__ == "__main__":\n' + "".join(f"    print({c})\n" for c in re.sub(r"(?<=[)]) ", "\n", calls).split("\n"))
+    text = source if not calls else source + '\n\nif __name__ == "__main__":\n' + "".join(f"    print({c})\n" for c in re.sub(r"(?<=[)]) ", "\n", calls).split("\n"))
     result = s.translate(text)
     if not result.ok:
         assert may_refuse, (text, result.error)
@@ -118,7 +131,8 @@ def main():
             for program in seen:
                 assert "a boolean and a number" in str(ran(s, program, True)), program
             for program in RIGHT + [calm("n > 1", u) for u in CALM[heap::1 + 2 * heap]]:
-                ran(s, program)
+                # On the heap, the emitted text of a main block with a list has no instance for its cells: Lean refuses it.
+                assert ran(s, program, heap and "__main__" in program) in (None, "Lean"), program
     print(f"{len(loops)} variables read out of their loop or branch: {dict(ends)}, none wrong; {len(seen)} booleans that become numbers refused; "
           f"{len(RIGHT) + len(CALM)} programs beside do as in Python")
 

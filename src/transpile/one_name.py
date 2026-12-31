@@ -223,28 +223,82 @@ def _nodes(v, into=False):
                 yield from _nodes(x, into)
 
 
-def _shown(v, name, test=False):
-    """Is `name` read where `True` is not 1: elsewhere than in a test, an operation on numbers or a comparison? As an index, it may be a key."""
-    if isinstance(v, list):
-        return any(_shown(x, name) for x in v)
-    if isinstance(v, dict) and v.get("node_type") == "FunctionDef" and any(name in (_named(n.get("target")), n.get("arg")) for n in _nodes(v.get("args"))) | any(
-            _named(n.get("target")) == name for n in _nodes(v.get("body"))):
-        return False
-    if not isinstance(v, dict):
-        return False
-    kind, op = v.get("node_type"), v.get("op")
-    if kind == "Name":
-        return v.get("id") == name and not test
-    for k, x in v.items():
-        if k.startswith("_") or k == "target" and _named(x):
-            continue
-        calm = (kind in ("If", "While", "IfExp", "Assert") and k == "test" or kind == "UnaryOp" or kind == "BoolOp" and test or kind == "BinOp" and op not in _BITS
-                or kind == "Compare" and op not in ("is", "is_not", "isnot") or kind == "AugAssign" and k == "value" and op not in _BITS or k == "ifs"
-                or kind == "Assign" and k == "value" and _named(v.get("target")) == name and isinstance(x, dict) and x.get("node_type") == "BoolOp"
-                or kind == "Call" and k == "args" and _named(v.get("func")) in ("int", "bool", "float", "range", "abs"))
-        if any(_shown(y, name, calm) for y in (x if isinstance(x, list) else [x])):
+class _Seen:
+    """Is a variable read where `True` is not 1: elsewhere than in a test, an operation on numbers, a comparison, the index of a list? `functions`: those of the
+    module, which may be given it; `kinds`: the types that each name has."""
+
+    def __init__(self, module):
+        self.functions = {n["name"]: n for n in module.get("body", ()) if n.get("node_type") == "FunctionDef"}
+        self.kinds, self.open = {}, set()
+        # A name whose type is not known somewhere is not known: the module's own have theirs in `__asked_module`, or nowhere.
+        body = module.get("body", ())
+        asked = "__asked_module" in self.functions
+        for n in _nodes([n for n in body if not asked or n.get("node_type") in ("FunctionDef", "ClassDef")], True):
+            if n.get("node_type") == "arg":
+                self.kinds.setdefault(n.get("arg"), set()).add(_kind(n.get("annotation")))
+            stores = n.get("node_type") not in ("AugAssign", "Delete") and [n.get("target")]
+            for t in stores or ():
+                if isinstance(t, dict) and t.get("node_type") in ("Tuple", "List", "Starred"):
+                    stores += t.get("elts") or [t.get("value")]
+                elif _named(t):
+                    self.kinds.setdefault(_named(t), set()).add(_kind(t.get("_ty")))
+
+    def by_place(self, v):
+        """Is what is indexed a list, a tuple or a text, where the index is a place and not a key?"""
+        if v.get("node_type") in ("List", "Tuple", "ListComp", "JoinedStr") or v.get("node_type") == "Constant" and isinstance(v.get("value"), str):
             return True
-    return False
+        return self.kinds.get(_named(v), {None}) <= {"list", "tuple", "str"}
+
+    def given(self, call, name):
+        """Does a function of the module show the argument that is this variable?"""
+        f, args = self.functions.get(_named(call.get("func"))), call.get("args") or []
+        params = [a.get("arg") for a in ((f or {}).get("args") or {}).get("args") or []]
+        if not f or call.get("keywords") or len(args) > len(params) or (f["name"], name) in self.open:
+            return True
+        self.open.add((f["name"], name))
+        shown = any(self(f["body"], p) if _named(a) == name else self(a, name) for a, p in zip(args, params))
+        self.open.discard((f["name"], name))
+        return shown
+
+    def __call__(self, v, name, test=False):
+        if isinstance(v, list):
+            return any(self(x, name) for x in v)
+        if not isinstance(v, dict):
+            return False
+        kind, op = v.get("node_type"), v.get("op")
+        if kind == "FunctionDef" and any(name in (_named(n.get("target")), n.get("arg")) for n in _nodes(v.get("args"))) | any(
+                _named(n.get("target")) == name for n in _nodes(v.get("body"))):
+            return False
+        if kind == "Name":
+            return v.get("id") == name and not test
+        if kind == "Call" and _named(v.get("func")) in self.functions:
+            return self.given(v, name)
+        # `min(a, b)` is `min([a, b])` in the tree; what it gives may be `a` itself.
+        if kind == "Call" and _named(v.get("func")) in ("sum", "min", "max") and (test or _named(v["func"]) == "sum") and len(v.get("args") or []) == 1 and v["args"][0].get("node_type") in ("List", "Tuple"):
+            return any(self(x, name, True) for x in v["args"][0].get("elts", ()))
+        for k, x in v.items():
+            if k.startswith("_") or k == "target" and _named(x):
+                continue
+            calm = (kind in ("If", "While", "IfExp", "Assert") and k == "test" or kind == "UnaryOp" or kind == "BoolOp" and test or kind == "BinOp" and op not in _BITS
+                    or kind == "Compare" and op not in ("is", "is_not", "isnot") or kind == "AugAssign" and k == "value" and op not in _BITS
+                    or k == "ifs" or kind == "Slice" or kind == "Subscript" and k == "slice" and self.by_place(v.get("value") or {})
+                    or kind == "Assign" and k == "value" and _named(v.get("target")) == name and isinstance(x, dict) and x.get("node_type") == "BoolOp"
+                    or kind == "Call" and k == "args" and (_named(v.get("func")) in ("int", "bool", "float", "range", "abs")))
+            if any(self(y, name, calm) for y in (x if isinstance(x, list) else [x])):
+                return True
+        return False
+
+
+def _kind(t):
+    """The name of a type without its arguments."""
+    return str(_named(t.get("value") if t.get("node_type") == "Subscript" else t)).lower() if isinstance(t, dict) else None
+
+
+def _straight(f):
+    """Is each statement a name that is given a value, a `return`, or a branch that only returns? Then a variable that is bound again is another one in Lean."""
+    def ends(body):
+        return all(n.get("node_type") in ("Return", "Raise", "Pass") or n.get("node_type") == "If" and ends(n["body"]) and ends(n["orelse"]) for n in body)
+    return all(n.get("node_type") == "Assign" and _named(n.get("target")) or ends([n]) for n in f.get("body", ()))
 
 
 def _named(v):
@@ -271,6 +325,7 @@ def two_types(module, infer):
         whole = {"node_type": "FunctionDef", "name": "__asked_module", "body": copy.deepcopy(apart), "decorator_list": [], "returns": None, "type_params": [],
                  "args": {"node_type": "arguments", "args": [], "defaults": [], "kw_defaults": [], "kwarg": None, "kwonlyargs": [], "posonlyargs": [], "vararg": None}}
         module = infer({**module, "body": [*module["body"], whole]})
+    seen = _Seen(module)
     asked = []  # line, name, the statement, a value or what a loop goes through
 
     def look(scope, all_of_it):
@@ -290,9 +345,9 @@ def two_types(module, infer):
                 # A variable without a type may have a `float`; it matters when one of its values is a constant that is a number.
                 if not name or not (_type(t.get("_ty")) in _NUMBER or not t.get("_ty") and name in numbers):
                     continue
-                if params.get(name) == "bool":
+                if params.get(name) == "bool" and not _straight(scope):
                     return t.get("_line"), name
-                if (t is target or id(t) in pairs) and (kind != "AugAssign" or n.get("op") in _BITS) and _shown(all_of_it, name):
+                if (t is target or id(t) in pairs) and kind != "AugAssign" and seen(all_of_it, name):
                     loop = kind == "For"
                     for v in [n["iter"]] if loop else _parts(pairs.get(id(t), n.get("value"))):
                         if v and not (v.get("node_type") == "Constant" and not isinstance(v.get("value"), bool)):
