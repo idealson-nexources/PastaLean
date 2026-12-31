@@ -841,6 +841,21 @@ def getCode (json: Json) (kind: SyntaxNodeKind) : PygenM <| TSyntax kind := do
       return code
   | none => throwError s!"pygen: no function found for key '{key}' and syntax category '{kind}'"
 
+/-- `let x := v` and, on the next line, `-n`: Lean would read `v - n`. What comes after a `let` and begins with `-` gets parentheses. -/
+def guardMinus (code : Syntax) : CoreM Syntax :=
+  code.rewriteBottomUpM fun s => do
+    if s.isOfKind ``Lean.Parser.Term.let && s.getNumArgs > 0 then
+      let body := s[s.getNumArgs - 1]
+      if (firstAtom body).any (·.trimAscii.toString.startsWith "-") then
+        return s.setArg (s.getNumArgs - 1) (← `(term| ($(⟨body⟩)))).raw
+    return s
+where
+  firstAtom : Syntax → Option String
+    | .atom _ a => some a
+    | .node _ _ args => args.attach.findSome? fun ⟨a, _⟩ => firstAtom a
+    | .ident .. => some ""
+    | .missing => none
+
 def getCodeCore (json: Json) (kind: SyntaxNodeKind) (checkCode : Bool := true) : CoreM <| Except String Format := do
   try
     let code := if checkCode then getCode json kind else withoutCheck <| getCode json kind
@@ -853,11 +868,11 @@ def getCodeCore (json: Json) (kind: SyntaxNodeKind) (checkCode : Bool := true) :
     if kind == `command && codeCore.raw.isOfKind nullKind then
       let mut fmts : Array Format := #[]
       for arg in codeCore.raw.getArgs do
-        let child : TSyntax `command := ⟨arg⟩
+        let child : TSyntax `command := ⟨← guardMinus arg⟩
         let childFmt ← PrettyPrinter.ppCategory `command child
         fmts := fmts.push childFmt
       return .ok (Format.joinSep fmts.toList "\n\n")
-    let fmt ← PrettyPrinter.ppCategory kind codeCore
+    let fmt ← PrettyPrinter.ppCategory kind (← guardMinus codeCore)
     return .ok fmt
   catch e =>
     return .error s!"Error generating code: {← e.toMessageData.toString}"
