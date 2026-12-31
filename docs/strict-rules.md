@@ -236,22 +236,33 @@ large.
 Not read: recursion, `while`, slices, `:=`, a list put in another one, lists other than of integers (so no
 `list[bool]`).
 
-## Imports
+## Above the functions
 
-A file may have imports above its functions if they change nothing of what the functions do (`src/imports.py`). They are left
-out, and what stays is read as before; each character keeps its place. The conditions:
+A file may have, above its functions, what changes nothing of what these do (`src/imports.py`): imports, names given to
+types, and one text first. They are left out, and what stays is read as before; each character keeps its place. In
+general: they are the first statements, with nothing else on their lines; no name that they bind is a built-in one (`import
+math as len`), begins with `__`, or is bound twice; and nothing in the file has one of these names, but a type in an annotation.
 
-- they are the first statements, with nothing else on their lines;
-- the module is in a closed list of modules of Python (`math`, `typing`, `re`, `collections`, …), and so is each name that is
-  taken from it: another one could raise. `os`, `helper`, `collections.abc`, `from .m import x` and `import *` are refused;
-- no name that they bind is a built-in one (`import math as len`), begins with `__`, or is bound twice;
-- nothing in the file has one of these names: no parameter, local, function, call or type. One exception: `List[int]`, with
-  `List` of `typing`, in an annotation is read as `list[int]`. `Optional[int]` stays refused.
+**An import**: the module is in a closed list of modules of Python (`math`, `typing`, `re`, `collections`, …), and so is each name that is
+taken from it: another one could raise. `os`, `helper`, `collections.abc`, `from .m import x` and `import *` are refused.
+
+**A name given to a type**: `Row = list[int]`, `type Row = list[int]`, `Row: TypeAlias = list[int]`. The type is made of `int`,
+`bool`, `list[…]`, `List[…]` of `typing` and names given before. In an annotation the name is read as this type. Refused:
+`list[str]` or another type, a parameter (`type Row[T] = …`), a type made of itself, two names at once, a name used in a body.
+
+**A text** that says what the file is, as its first statement; and the one of a function, as the first statement of it.
+
+**Names of `typing`**: only `List` is read, as `list`, and `TypeAlias` as above. The others are refused where a type has one, and
+`detail` says why: `Optional` and `Union` (the value may be `None`, or of another type), `Any`, `TypeVar` (it does not say which), `Sequence`, `Iterable` (values of other
+classes have this type too: a tuple has no `append`), `Dict`, `Set`, `Tuple`, `Deque`, `Callable` (no rule reads such a value).
+
+**A decorator** is refused, each of them. `functools.cache` changes what the function answers and raises for a list;
+`staticmethod` gives another object; `typing.final` gives the function back, with an attribute more, but no theorem here says so.
 
 The refusal is `single-function-required`, and `detail` says why. **Supposed**, and in `supposed` of the answer: that the name gives the module
 of Python, not a file beside. `strict_candidate(…, beside=["math", …])` takes the names of the files beside: then
 this is checked, and nothing is supposed. That the import of these modules shows no effect is known of CPython 3.12 and not proved; the
-theorems speak of the functions, not of the import. `split` leaves the import to the interpreter, and reads `List[int]` the same way.
+theorems speak of the functions, not of what stands above them. `split` leaves these statements to the interpreter, and reads the types the same way.
 
 ## What is proved
 

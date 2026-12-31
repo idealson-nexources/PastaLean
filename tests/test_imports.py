@@ -1,4 +1,4 @@
-"""Imports above the functions (`src/imports.py`, `docs/strict-rules.md`): what is left out, what is refused, and what CPython says.
+"""What stands above the functions (`src/imports.py`, `docs/strict-rules.md`): what is left out, what is refused, and what CPython says.
 
 `transfers/tide_marks.py` and `transfers/cold_shelf.py` were chosen before the rule, `transfers/rain_log.py` after it (`docs/transfers.md`). `CPYTHON` is the interpreter that they are compared with."""
 import ast
@@ -24,6 +24,22 @@ LEFT_OUT = [
     ("import typing as t\n", F.replace("list[", "t.List["), F),
     ("from collections import deque\n", "def f(xs: list[int], n: int) -> int:\n    dequeue = n\n    xs.append(dequeue)\n    return xs[0]\n", None),
     ("from typing import List\n", "def g(xs: List[int]) -> int:\n    return len(xs)\n\ndef f(xs: List[int], n: int) -> int:\n    xs.append(n)\n    return g(xs)\n", None),
+]
+G = "def g(xs: list[int]) -> int:\n    return len(xs)\n\ndef f(xs: list[int], n: int) -> int:\n    xs.append(n)\n    return g(xs)\n"
+# The same with a name for a type, or a text that stands alone.
+LEFT_OUT += [
+    ("Row = list[int]\n", F.replace("list[int]", "Row"), F),
+    ("type Row = list[int]\ntype Count = int\n", F.replace("list[int]", "Row").replace(": int", ": Count").replace("-> int", "-> Count"), F),
+    ("Count = int\nRow = list[Count]\nGrid = list[Row]\n", "def f(r: Grid, n: Count) -> Count:\n    r[0].append(n)\n    return len(r[1])\n",
+     "def f(r: list[list[int]], n: int) -> int:\n    r[0].append(n)\n    return len(r[1])\n"),
+    ("from typing import List as L, TypeAlias\nRow: TypeAlias = L[int]\n", F.replace("list[int]", "Row"), F),
+    ("import typing as t\nRow: t.TypeAlias = t.List[int]\nimport math\n", F.replace("list[int]", "Row"), F),
+    ("Row = list[int]\nUnused = bool\n", G.replace("list[int]", "Row"), G),
+    ("Count = int\n", F.replace("    return", "    m: Count = n\n    return"), F.replace("    return", "    m: int = n\n    return")),
+    ('"""What the file is.\n\nMore."""\n', F, F),
+    ("'é' ' two parts'\nfrom __future__ import annotations\n", F, F),
+    ("", F.replace("    xs", '    """What `f` does."""\n    xs', 1), F),
+    ('"file"\nRow = list[int]\n', G.replace("    ", '    "function"\n    ', 1).replace("list[int]", "Row"), G.replace("    ", "\n    ", 1)),
 ]
 # What is refused: the label, the text, and a part of the detail.
 KEPT = [
@@ -51,6 +67,34 @@ KEPT = [
     ("two on one line", "import math; import re\n" + F, "on the line of an import"),
     ("behind the function", F + "import math\n", ""),
     ("a statement between them", "import math\nx = 1\nimport re\n" + F, ""),
+    ("a name for a type, in the body", "Row = list[int]\n" + F.replace("list[int]", "Row").replace("return xs[0]", "return len(Row(xs))"), "`Row` is the name of a type, and used"),
+    ("a parameter with its name", "n = int\n" + F, "`n` is the name of a type, and used"),
+    ("the function with its name", "f = int\n" + F, "`f` is the name of a type, and used"),
+    ("a name that has another meaning", "len = int\n" + LEN, "`len` has another meaning"),
+    ("a name of Python for a type", "int = bool\n" + F, "`int` has another meaning"),
+    ("a name given twice", "Row = int\nRow = list[int]\n" + F.replace("list[int]", "Row"), "`Row` has another meaning"),
+    ("a type that a module says too", "import math as Row\nRow = list[int]\n" + F.replace("list[int]", "Row"), "`Row` has another meaning"),
+    ("the flag behind a name", "Row = list[int]\nfrom __future__ import annotations\n" + F, "after another import"),
+    ("a name for no type of the rules", "Row = list[str]\n" + F.replace("list[int]", "Row"), ""),
+    ("a name before the one it is made of", "Row = list[Count]\nCount = int\n" + F.replace("list[int]", "Row"), ""),
+    ("a type made of itself", "type Row = list[Row]\n" + F.replace("list[int]", "Row"), ""),
+    ("a type with a parameter", "type Row[T] = list[T]\n" + F.replace("list[int]", "Row[int]"), ""),
+    ("two names at once", "Row = Line = list[int]\n" + F.replace("list[int]", "Row"), ""),
+    ("a list, not its type", "Row = [int]\n" + F.replace("list[int]", "Row"), ""),
+    ("a call", "Row = type([])\n" + F.replace("list[int]", "Row"), ""),
+    ("a name behind the function", F + "Row = list[int]\n", ""),
+    ("a text that is computed", 'f"{print(1)}"\n' + F, ""),
+    ("a second text", '"one"\n"two"\n' + F, ""),
+    ("a text of bytes", 'b"one"\n' + F, ""),
+    ("a text behind it, on the same line", '"one"; print(1)\n' + F, "on the line of an import"),
+    ("a text that is no first statement", F.replace("    return", '    "text"\n    return'), ""),
+    ("a text of a function that is computed", F.replace("    xs", '    f"{n}"\n    xs', 1), ""),
+    *((f"`{n}`, that no rule reads", f"from typing import {n}\nimport typing\n" + F.replace("n: int", f"n: {n}{of}"), why) for n, of, why in (
+        ("Optional", "[int]", "of another type, or `None`"), ("Union", "[int, bool]", "of another type, or `None`"), ("Any", "", "does not say which"),
+        ("Sequence", "[int]", "of other classes"), ("Iterable", "[int]", "of other classes"), ("Dict", "[int, int]", "no rule reads"), ("Tuple", "[int, int]", "no rule reads"))),
+    ("the same by the module", "import typing as t\n" + F.replace("n: int", "n: t.Optional[int]"), "`t.Optional` is imported, and used in a type"),
+    *((f"a decorator: {d}", f"import functools, typing\n{d}\n" + F, "`") for d in ("@functools.cache", "@functools.lru_cache(None)", "@typing.final", "@typing.no_type_check")),
+    *((f"a decorator: {d}", f"{d}\n" + F, "") for d in ("@staticmethod", "@property", "@(lambda f: f)")),
     ("in the function", F.replace("    xs", "    import math\n    xs", 1), ""),
     ("no function", "import math\n", ""),
 ]
@@ -73,11 +117,13 @@ def test_left_out(s):
     for above, fn, bare in LEFT_OUT:
         info, result = s.strict_candidate((above + fn).encode())
         assert result is not None, (above, info)
-        assert all("no file beside" in x for x in info.get("supposed", [])) and bool(info.get("supposed")) == (above != "from __future__ import annotations\n")
+        modules = [a.name if isinstance(n, ast.Import) else n.module for n in ast.parse(above).body if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names]
+        assert all("no file beside" in x for x in info.get("supposed", [])) and bool(info.get("supposed")) == bool({*modules} - {"__future__"})
         if bare:
-            other, wanted = s.strict_candidate(bare.encode())
+            other, wanted = s.strict_candidate(("\n" * above.count("\n") + bare).encode())
             assert result.lean_code == wanted.lean_code and info["certificate"] == other["certificate"] and "supposed" not in other, above
-            assert info["source"] != other["source"] and info["span"][0] == other["span"][0] + above.count("\n")
+            assert info["source"] != other["source"] and info["span"][0] == other["span"][0]
+            assert in_python(above + fn) == "", above
         told, _ = s.strict_candidate((above + fn).encode(), beside=["helper"])
         assert told["status"] == "candidate" and "supposed" not in told
         assert "import" not in {x["code"] for x in diagnose(above + fn)["module"]}, above
@@ -93,6 +139,11 @@ def test_kept(s):
         assert result is None and "a file beside" in info["detail"]
     assert "import" in {x["code"] for x in diagnose("import math as len\n" + F)["module"]}
     # What these refusals avoid.
+    assert "NameError" in in_python("Row = list[Count]\nCount = int\n")
+    assert in_python('f"{print(1)}"\n') == "1\n"
+    # A decorator changes the function that is called: `cache` gives the answer for `(1, 2)` when it is asked for `(True, 2)`, and raises for a list.
+    assert "(1, 1) (1, True)" in in_python("import functools\ng = lambda n, m: n\nf = functools.cache(g)\nprint((f(1, 2), f(True, 2)), (g(1, 2), g(True, 2)))")
+    assert "unhashable" in in_python("import functools\n@functools.cache\n" + F + "f([1], 2)")
     assert "SyntaxError" in in_python("import math\nfrom __future__ import annotations\n")
     assert "TypeError" in in_python("import math as len\n" + LEN + "f([1], 2)")
     assert "ImportError" in in_python("from math import sqroot\n" + F)
@@ -100,7 +151,7 @@ def test_kept(s):
 
 def test_transfers(s):
     programs = []
-    for name in ("tide_marks", "rain_log"):
+    for name in ("tide_marks", "rain_log", "tide_table", "stamp_book", "tally_sheet", "night_shift"):
         source, calls = transfer(name)
         info, result = s.strict_candidate(source.encode())
         assert result is not None, (name, info)
@@ -133,4 +184,4 @@ if __name__ == "__main__":
         test_kept(session)
         test_transfers(session)
         test_split(session)
-    print(f"ok {len(LEFT_OUT)} left out, {len(KEPT) + 1} refused, 2 transfers")
+    print(f"ok {len(LEFT_OUT)} left out, {len(KEPT) + 1} refused, 7 transfers")
