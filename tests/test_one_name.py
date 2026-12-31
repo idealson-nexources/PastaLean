@@ -15,6 +15,12 @@ LOOPS = [
     "def g(k: int, w: int = w) -> int:\n        return w\n    return g(0)", "def g() -> int:\n        return w\n    return g()", "while w > 1:\n        w -= 1\n    return w",
 ]
 OTHER_LOOPS = [
+    "w = 7\ndef f(xs: list[int]) -> int:\n    t = sum([w for w in xs])\n    for w in xs:\n        pass\n    return w\n#f([1, 2])",
+    "w = 7\ndef f(xs: list[int]) -> int:\n    for w in xs:\n        pass\n    t = w\n    w = 0\n    for w in xs:\n        pass\n    return t\n#f([1, 2])",
+    "w = 7\ndef f(xs: list[int]) -> int:\n    for w in xs:\n        pass\n    match len(xs):\n        case 2 if w > 5:\n            return 1\n        case _:\n            return 0\n#f([1, 2])",
+    "w = 7\ndef f(xs: list[int]) -> int:\n    g = lambda k: w + k\n    for w in xs:\n        pass\n    return g(0)\n#f([1, 2])",
+    "def f(xs: list[int]) -> int:\n    def w() -> int:\n        return 7\n    if len(xs) > 1:\n        def w() -> int:\n            return 3\n    return w()\n#f([1, 2])",
+    "def w(a: int, b: int) -> int:\n    return 7\n\ndef f(xs: list[int]) -> int:\n    if len(xs) > 1:\n        from math import gcd as w\n    return w(4, 6)\n#f([1, 2])",
     "i = 7\ndef f(n: int) -> int:\n    for x in range(n):\n        for i in range(x + 1):\n            pass\n        n += i\n    return n\n#f(3)",
     "def f(w: int, xs: list[int]) -> int:\n    def g() -> int:\n        for w in xs:\n            pass\n        return w\n    return g() + w\n#f(3, [1, 2])",
     "class A:\n    @staticmethod\n    def w() -> int:\n        return 7\n\n    @staticmethod\n    def g(xs: list[int]) -> int:\n        for w in xs:\n            pass\n        return w\n#A.g([1, 2])",
@@ -45,8 +51,9 @@ def h(n: int):
 
 """
 SEEN = ["return str(x)", "return f'{x}'", "print(x)\n    return ''", "return str([x])", "y = x\n    return str(y)", "return str(x and n)", "return str(x is True)"]
-CALM = ["return 'a' if x else 'b'", "while x and n > 0:\n        n -= 1\n    return str(n)", "return str(x + n * x)", "return str(x == 1 or x > n)", "return 'ab'[x % 2]", "return str(int(x))"]
+CALM = ["return 'a' if x else 'b'", "while x and n > 0:\n        n -= 1\n    return str(n)", "return str(x + n * x)", "return str(x == 1 or x > n)", "return 'ab'[x % 2]", "return str(int(x))", "return str([k for k in range(n) if x])", "return str(abs(x) + 1)"]
 TYPES = [
+    "def f(n: int) -> str:\n    x = 3\n    x = n > 1\n    d: dict[int, int] = {}\n    d[x] = 2\n    return str(d)\n#f(6)",
     "def f(x: bool, xs: list[int]) -> int:\n    t = 0\n    for x in xs:\n        t += x\n    return t\n#f(True, [4, 5])",
     "def f(x: bool, xs: list[int]) -> int:\n    for x in xs:\n        pass\n    return x\n#f(True, [4, 5])",
     "def f(xs: list[int]) -> str:\n    x = False\n    for y in xs:\n        x = y\n    return str(x)\n#f([])",
@@ -56,6 +63,10 @@ TYPES = [
     "def f(n: int) -> str:\n    x = True\n    x += 1\n    x &= n > 2\n    return str(x)\n#f(6)",
 ]
 RIGHT = [
+    "def f(xs: list[int]) -> str:\n    s = 0\n    for e in xs:\n        s += e\n    try:\n        s = 10 // (s - 3)\n    except ZeroDivisionError as e:\n        return str(e)\n    return str(s)\n#f([1, 2]) f([5])",
+    "def f(xs: list[int]) -> int:\n    t = 0\n    for w in xs:\n        t += w\n    match t:\n        case 3:\n            return 1\n        case w:\n            return w\n#f([1, 2]) f([5])",
+    "def f(xs: list[int]) -> str:\n    found = 0\n    for x in xs:\n        found = found or x > 3\n    return 'a' if found else 'b'\n#f([1, 5]) f([1])",
+    "def f(n: int) -> int:\n    return n + 1\n\nx = 2\ny = x > 1\nz = 0\nfor i in range(4):\n    z += i\n#f(2)",
     "i = 7\ndef f(xs: list[int]) -> int:\n    i = 0\n    for i in xs:\n        pass\n    return i\n#f([1, 2]) f([])",
     "def f(i: int, xs: list[int]) -> int:\n    for i in xs:\n        pass\n    return i\n#f(9, [1, 2]) f(9, [])",
     "i = 7\ndef f(xs: list[int]) -> int:\n    for i in xs:\n        pass\n    return sum(i for i in xs)\n#f([1, 2])",
@@ -100,6 +111,9 @@ def main():
                 ends["refused" if ran(s, program, True) else "right"] += 1
             result = s.translate("w = 7\nif __name__ == '__main__':\n    for w in [1, 2]:\n        pass\n    print(w)\n")
             assert not result.ok and "after its loop" in result.error, result
+            for text in ("    ok = 0\n    for i in range(3):\n        ok = i > 1\n    print(ok)\n", "    x = 3\n    x = 4 > 1\n    print(f'{x}')\n"):
+                result = s.translate(f"if __name__ == '__main__':\n{text}")
+                assert not result.ok and "a boolean and a number" in result.error, (text, result)
             seen = [calm(v, SEEN[0]) for v in BOOLEANS] + [calm(BOOLEANS[0], u) for u in SEEN] + TYPES
             for program in seen:
                 assert "a boolean and a number" in str(ran(s, program, True)), program

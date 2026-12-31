@@ -88,6 +88,8 @@ _LAST_UNSUPPORTED = []
 _LAST_FLOAT_DECIDES = []
 # The variables and functions to which it gave another name (`taken_names.py`).
 _LAST_RENAMED = {}
+# A variable that it would read elsewhere (`one_name.py`); `translate_to_lean` refuses it, and who asks for the IR alone has it.
+_LAST_READ_AFTER = None
 
 # Submodules of a supported library that act as nested namespaces (e.g. `scipy.special`). Their
 # members all flatten into the top-level library's registry, so importing the submodule (e.g.
@@ -2235,8 +2237,8 @@ def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=
             if not _BEST_EFFORT:
                 raise WouldDiffer(text)
             logger.warning(text)
-    if not _BEST_EFFORT and not infer_only and (found := read_after(ast_tree)):
-        raise WouldDiffer(f"line {found[0]}: `{found[1]}` is {found[2]}; Lean would read something else in silence")
+    global _LAST_READ_AFTER
+    _LAST_READ_AFTER = None if infer_only else read_after(ast_tree)
     if not _BEST_EFFORT and not infer_only and (line := lone_tuple(ast_tree)):
         raise WouldDiffer(f"line {line}: a tuple of one, or an empty one that is shown, is no tuple in Lean")
     strip_contract_decorators(ast_tree)
@@ -3183,6 +3185,9 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
         json_ir = translate_to_json(source_code, filepath, best_effort=best_effort, tree=tree)
     except WouldDiffer as exc:
         return {"result": False, "error": str(exc)}
+    # With `trace`, the text is to be certified (`strict.py`): Lean compares it with the source, and says what is wrong.
+    if (found := _LAST_READ_AFTER) and not best_effort and trace is None:
+        return {"result": False, "error": f"line {found[0]}: `{found[1]}` is {found[2]}; Lean would read something else in silence"}
     ast_json = json.loads(json_ir)
     if trace is not None:
         trace["frontend"] = json.loads(json_ir)

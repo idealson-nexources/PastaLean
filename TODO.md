@@ -90,11 +90,14 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **Recursion in the strict rules**: a proof that it ends is not enough. CPython raises `RecursionError` after some 1000 nested calls, and the emitted text does not:
   `f(5000)` for `1 + f(n - 1)`, `f(2 ** 1200)` for `1 + f(n // 2)` (`tests/test_recursion_depth.py`). A rule has to give a bound on the depth, proved, that who uses the
   theorem compares with the room that is left; or say that the room is supposed.
-- **A variable that is a boolean and a number**, `x = 3` then `x = n > 1`, is `1` and not `True` in Lean. The default translation refuses it where the value may be seen: read elsewhere than in a test, an
-  operation on numbers, a comparison, an index (`two_types` in `src/transpile/one_name.py`, which asks the inference what each value is). It refuses every `x: bool` that is given a number. Not seen, and wrong:
-  an expression that is one or the other (`str(n if n > 9 else n > 1)`), a list of both, a default `x: int = True`, a boolean given to a parameter `int`, a field, a function with no return type that gives both.
-- **A loop variable read after its loop** is refused in the default translation (`read_after`, there), unless the variable was bound before the loop: Lean has forgotten it, and reads the name that is around, or a
-  default. It has to be one variable, and an error where Python has not bound it.
+- **A variable that is a boolean and a number**, `x = 3` then `x = n > 1`, is `1` and not `True` in Lean. The default translation refuses it where the variable is read elsewhere than in a test, an operation on
+  numbers or a comparison, when the inference says of one of its values that it is a boolean (`two_types` in `src/transpile/one_name.py`). It refuses every `x: bool` that is given a number.
+  - Not seen, and wrong when shown: `str(n if n > 9 else n > 1)`, a list of both, a default `x: int = True`, a boolean given to a parameter `int`, a field, a function with no return type that gives both,
+    `(n > 1) ^ (n > 9)`, `next(iter([n > 1]))`, a `nonlocal`; and what else the inference has no type for.
+  - Refused, and right: `[1, 2, 3][x:]`, `min(x, 5) + 1`, `g(x)` for a parameter `int`, `r |= n > 1` then `r |= (n > 3) << 1`, and `x = n` for an `x: bool` outside loops and branches.
+- **A loop variable read after its loop** is refused in the default translation (`read_after`, there), unless the variable was assigned before the loop: Lean has forgotten it, and reads the name that is around, or
+  a default. It has to be one variable, and an error where Python has not bound it.
+- **A function that keeps the variable of a loop**: `for w in xs: fs.append(lambda k: w + k)` keeps in Lean the value of each turn, and in Python the variable: `fs[0](0)` is 1 and not 2. The same in a comprehension.
 - **More ends of `while`**: a length that goes down with `pop`, a binary search, a step that is a name known to be positive.
 
 - **Three `tests/test_refute.py` cases are known to fail**, in `tests/refute_known.txt`, which the test compares with what the report says:

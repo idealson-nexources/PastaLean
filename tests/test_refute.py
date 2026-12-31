@@ -93,7 +93,7 @@ def main() -> int:
                         print(f"known {file}:{fn} expected {want}: {said}")
                         continue
                     print(f"FAIL {file}:{fn} is in refute_known.txt for `{said}`, and does not end so")
-                    ok = False
+                    ok, listed = False, listed - 1
                 failures += not ok
                 print(f"{'ok  ' if ok else 'FAIL'} {file}:{fn} expected {want}, got {got.get(fn)}"
                       + (f" ({report.error})" if report.error else ""))
