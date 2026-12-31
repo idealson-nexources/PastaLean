@@ -279,6 +279,16 @@ def answers(s):
     # Each function calls the one before it twice: the effects are looked for once.
     many = b"def h0(xs, n):\n    xs.append(n)\n    return n\n" + b"".join(b"\n\ndef h%d(xs, n):\n    h%d(xs, n)\n    return h%d(xs, n)\n" % (i, i - 1, i - 1) for i in range(1, 60))
     assert effects({f.name: f for f in ast.parse(many).body}, "h59")["appends"] == {0}
+    # A name that is made stands in no file: here in another one than where it is made, as each thing that a name can be.
+    for more in (b"def m_g(n: int) -> int:\n    return n\n", b"def h(m_g: int) -> int:\n    return m_g\n", b"def h(n: int) -> int:\n    m_g = n\n    return m_g\n",
+                 b"def h(n: int) -> int:\n    return sum([m_g for m_g in [n]])\n", b"def h(n: int) -> int:\n    return m_g(n)\n", b"def h(n: int) -> int:\n    return n.m_g\n"):
+        for beside in (dict(m=b"def g(n: int) -> int:\n    return n\n", k=more), dict(m=b"def g(n: int) -> int:\n    return n\n\n\n" + more, k=GIVES)):
+            info, result = s.strict_candidate(b"import m, k\n\n\ndef f(n: int) -> int:\n    return m.g(n)\n", modules=beside, module="gate")
+            assert result is None and info["reason"] == "name-bound-twice", (beside, info)
+    # The certificates of another tool may have words that are not known here: only `verified` is.
+    for word in ("accepted", "accepted catches", "verified catches", "Verified", "", None):
+        info, result = s.strict_candidate(GATE, modules={"store": STORE}, summaries=change(status=word), module="gate")
+        assert result is None and info["reason"] == "summary-supposed", (word, info)
     # Two calls that would have one name: `a_b.c` and `a.b_c`.
     info, result = s.strict_candidate(b"import a, a_b\n\n\ndef f(n: int) -> int:\n    return a_b.c(n) + a.b_c(n)\n",
                                       modules={"a": b"def b_c(n: int) -> int:\n    return n\n", "a_b": b"def c(n: int) -> int:\n    return -n\n"}, module="gate")
@@ -387,7 +397,76 @@ def at_random(seed, files):
     return done, why
 
 
+#: What a function does with `{w}`, a name, and `{c}`, a call.
+SHAPES = ["return {c}", "{w} = 5\n    return {c} + {w}", "return {c} + sum([{w} for {w} in [n, 2]])", "return {c} + (lambda {w}: {w} * 2)(n)",
+          "for {w} in [n]:\n        n += {w}\n    return {c}", "return {c} + (({w} := n) + {w})", "return {w}(n) + {c}", "{w} = {c}\n    return {w}",
+          "try:\n        return {c} // 0\n    except ZeroDivisionError as {w}:\n        return n", "match n:\n        case {w}:\n            return {c} + {w}",
+          "global {w}\n    {w} = n\n    return {c}", "return {c} + {c}", "import {w}\n    return {c}", "del n\n    n = 3\n    return {c}"]
+
+
+def made_names(seed, many):
+    """Three files in which each name is another one, but for one, anywhere, that is the name made for a call `m.f`: they are refused, or do what a
+    real import does, also when it raises."""
+    import random
+    import re
+    from collections import Counter
+    rand, ends = random.Random(seed), Counter()
+    for _ in range(many):
+        size, texts, homes, dotted, also = 0, {}, {}, [], []
+
+        def word():
+            nonlocal size
+            size += 1
+            return f"<{size}>"
+
+        for name in (word(), word(), "here_"):
+            lines, calls = [], []
+            for m in homes:
+                for _ in range(rand.choice([0, 1, 2]) if homes[m] else 0):
+                    f, a = rand.choice(homes[m]), word()
+                    line, call = rand.choice([(f"import {m}", f"{m}.{f}"), (f"import {m}", f"{m}.{f}"), (f"import {m} as {a}", f"{a}.{f}"),
+                                              (f"from {m} import {f}", f), (f"from {m} import {f} as {a}", a)])
+                    also += [a] * (a in line)
+                    dotted += [call.replace(".", "_")] * ("." in call)
+                    lines.append(line)
+                    # What is imported and not used has to be there all the same.
+                    calls += [f"{call}(n)"] * (rand.random() < 0.6)
+            homes[name] = [word() for _ in range(rand.choice([1, 2]))] + ["f"] * (name == "here_")
+            bodies = []
+            for f in homes[name]:
+                arg, shape = word(), rand.choice([SHAPES[0], rand.choice(SHAPES)])
+                body = shape.format(w=word(), c=" + ".join(rand.sample(calls, min(2, len(calls)))) or "n")
+                bodies.append(f"def {f}({arg}: int) -> int:\n    n = {arg}\n    " + body + f" + {rand.randrange(1, 9)}" * body.startswith("return"))
+            texts[name] = "\n".join(dict.fromkeys(lines)) + "\n\n\n" + "\n\n\n".join(bodies) + "\n"
+        # An import that is lost shows when the module does something, or has not the function.
+        if rand.random() < 0.3 and name == "here_":
+            m = rand.choice([*homes][:2])
+            texts[m] += rand.choice(["\n1 // 0\n", f"\n{homes[m][0]} = len\n"])
+        place, like = rand.choice(also) if also and rand.random() < 0.4 else f"<{rand.randint(1, size)}>", rand.choice(dotted or ["m_g"])
+        if place in like:
+            continue
+
+        def filled(text):
+            return re.sub("<([0-9]+)>", r"w\1", text.replace(place, like))
+
+        texts = {filled(m): filled(t).encode() for m, t in texts.items()}
+        source = texts.pop("here_")
+        try:
+            whole = compose(source, texts, None, "here_")[0]
+        except Refused as no:
+            ends[no.reason] += 1
+            continue
+        ends["the same"] += 1
+        try:
+            same_as_apart(whole, run_apart(source, texts, []), [("f", "", str(n)) for n in (0, 3)])
+        except Exception as why:
+            raise AssertionError(source.decode() + "".join(f"\n# {m}\n{t.decode()}" for m, t in texts.items()) + "\n# made\n" + whole) from why
+    return ends
+
+
 def main():
+    ends = made_names(int((sys.argv + [11])[1]), 1500)
+    assert ends["the same"] > 100 and ends["name-bound-twice"] > 100 and ends["module-does-more"] > 100, ends
     done, why = at_random(int((sys.argv + [11])[1]), 400)
     assert done > 150 and set(why) <= {"name-bound-twice"}, (done, why)
     ints, one = "live-int-list", "exact-int"
@@ -463,7 +542,7 @@ def main():
                                                         ("unload", "a=[2, 5]", "a, a, 5")])
         assert "    note(book, crate)" in info["composed"]["text"] and info["composed"]["text"].count("def note(") == 1, info
         count = compared(programs)
-    print(f"files that import passed: {done} made at random and put together, {len(programs)} taken, {count} calls as in Python, {len(REFUSED) + len(BINDINGS) + len(DEEP) + len(ATTACKS) + 9} refused")
+    print(f"files that import passed: {ends['the same']} with names of the form that is made here, {done} made at random and put together, {len(programs)} taken, {count} calls as in Python, {len(REFUSED) + len(BINDINGS) + len(DEEP) + len(ATTACKS) + 9} refused")
 
 
 if __name__ == "__main__":

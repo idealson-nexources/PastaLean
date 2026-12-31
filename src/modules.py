@@ -84,6 +84,14 @@ def names(fn):
     return {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}.union(*(bound_in(n) for n in ast.walk(fn) if n is not fn))
 
 
+def written_in(tree):
+    """Every name that stands in a file, whatever it is there: a variable, a function, an argument, an import, a module, an attribute."""
+    found = set()
+    for n in ast.walk(tree):
+        found |= {v for _, x in ast.iter_fields(n) for v in (x if isinstance(x, list) else [x]) if isinstance(v, str)} if not isinstance(n, ast.Constant) else set()
+    return found
+
+
 def imports_of(tree, module=None):
     """`{name here: (module, name there)}` for the imports at the top, `{name here: module}`, and these statements."""
     bound, whole, statements = {}, {}, []
@@ -341,7 +349,7 @@ class File:
         # Each node stands in `written` where it stands in `text`.
         text, tree = parsed(source, module or "the file")
         bound, files, self.statements = imports_of(tree, None if first else module)
-        self.written = text
+        self.written, self.words = text, written_in(tree)
         self.text, tree, self.dotted = with_names(text, tree, bound, files)
         self.taken = list(dict.fromkeys([m for m, _ in bound.values()] + list(files.values())))
         bound.update({here: (files[n.split(".")[0]], n.split(".")[1]) for n, here in self.dotted.items()})
@@ -381,6 +389,12 @@ def compose(source, modules, summaries, module):
     """The text of one file, the facts that the summaries give to its calls, and what was put together."""
     first = File(source, module, True)
     own, given = first.functions, loaded(first, source, modules)
+    # A name that is made here stands in none of the files, and means one function.
+    mine = {}
+    for f in (first, *given.values()):
+        for n in f.dotted.values():
+            if mine.setdefault(n, f.refs[n]) != f.refs[n] or any(n in g.words for g in (first, *given.values())):
+                raise Refused("name-bound-twice", f"{n}: made for {'.'.join(mine[n])}, and a name of these files already")
     used = {n: b for n, b in first.bound.items() if any(n in names(fn) for fn in own.values())}
     if len(set(used.values())) != len(used):
         raise Refused("name-bound-twice", "one function under two names")

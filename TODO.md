@@ -90,6 +90,8 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **Recursion in the strict rules**: a proof that it ends is not enough. CPython raises `RecursionError` after some 1000 nested calls, and the emitted text does not:
   `f(5000)` for `1 + f(n - 1)`, `f(2 ** 1200)` for `1 + f(n // 2)` (`tests/test_recursion_depth.py`). A rule has to give a bound on the depth, proved, that who uses the
   theorem compares with the room that is left; or say that the room is supposed.
+- **A `bool` that becomes an `int`**: outside the strict rules, which refuse it, `def f(x: bool, xs: list[int])` with `for x in xs: if x > 2` compares a truth value with 2: the
+  loop gives each integer to a variable of type `Bool`, and Lean converts it in silence. It has to be a type of its own, or refused.
 - **More ends of `while`**: a length that goes down with `pop`, a binary search, a step that is a name known to be positive.
 
 - **Five `tests/test_refute.py` cases fail with `PASTALEAN_BACKEND=interpreted`** (the same five before the rule

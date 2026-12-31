@@ -870,12 +870,12 @@ def getCodeCore (json: Json) (kind: SyntaxNodeKind) (checkCode : Bool := true) :
     if kind == `command && codeCore.raw.isOfKind nullKind then
       let mut fmts : Array Format := #[]
       for arg in codeCore.raw.getArgs do
-        let child : TSyntax `command := ⟨← guardMinus arg⟩
+        let child : TSyntax `command := ⟨← guardNames (← guardMinus arg)⟩
         let childFmt ← PrettyPrinter.ppCategory `command child
         if again then readAgain `command child childFmt
         fmts := fmts.push childFmt
       return .ok (Format.joinSep fmts.toList "\n\n")
-    let codeCore ← guardMinus codeCore
+    let codeCore ← guardNames (← guardMinus codeCore)
     let fmt ← PrettyPrinter.ppCategory kind codeCore
     if again then readAgain kind codeCore fmt
     return .ok fmt

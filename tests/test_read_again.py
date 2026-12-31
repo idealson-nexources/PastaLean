@@ -35,8 +35,15 @@ run_cmd Elab.Command.liftCoreM do
   let x := mkIdent `x
   -- Two names that are written `x`; a `do` that is a value, and a statement.
   IO.println (← tried (← `(fun ($x : Nat) => let x := 5; $x)))
+  let d := mkIdent `default
+  IO.println (← tried (← `(fun ($d : Nat) => (default : Nat))))
+  IO.println (← tried (← `(fun ($x : Option Nat) => if let some x := (none : Option Nat) then $x else $x)))
   let inner : TSyntax `doElem := ⟨mkNode ``Lean.Parser.Term.doExpr #[← `(do return 1)]⟩
   IO.println (← tried (← `((do $inner:doElem; return 2 : Id Nat))))
+  let one ← `(do return 1)
+  let nested : TSyntax `doElem := ⟨mkNode ``Lean.Parser.Term.doNested #[mkAtom "do", one.raw[1]]⟩
+  let more : TSyntax `doElem := ⟨mkNode ``Lean.Parser.Term.doExpr #[← `(do $nested:doElem)]⟩
+  IO.println (← tried (← `((do $more:doElem; return 2 : Id Nat))))
   for body in [← `(- n), ← `((- n)), ← `((n, v))] do
     IO.println (← tried (← `(fun (n v : Int) =>
       let x := v
@@ -66,7 +73,7 @@ def main():
     seed, many = map(int, [*sys.argv[1:], *[5, 150][len(sys.argv) - 1:]])
     ran = subprocess.run(["lake", "env", "lean", "--stdin"], input=SEEN, capture_output=True, text=True, cwd=ROOT)
     said = ran.stdout.strip().split("\n")
-    assert len(said) == 6 and all(s.startswith("read again:") for s in said[:3]) and said[3:] == ["same"] * 3, ran
+    assert len(said) == 9 and all(s.startswith("read again:") for s in said[:6]) and said[6:] == ["same"] * 3, ran
     rand, bodies = random.Random(seed), Bodies(random.Random(seed))
     texts = [(str(f.relative_to(ROOT)), f.read_text()) for d in ("example_scripts", "tests/transfers", "tests/modules") for f in sorted((ROOT / d).rglob("*.py"))]
     texts = [(name, text) for name, text in texts if len(text) < 12000]

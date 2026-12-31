@@ -10,8 +10,8 @@ text: `info["composed"]["text"]`. The lines of `source` stay where they were. Th
 any file of functions ([facts.md](facts.md)), and `info["source"]` is the digest of `source` alone.
 
 **Proved**, by the kernel, of the emitted text: each function means what the composed text says. **Checked** here, by the proposer:
-that the composed text is made of these files, and that no name of it finds another function than in its own file (but by `eval` or in a class,
-which no rule reads). **Tested**: the
+that the composed text is made of these files, and that no name of it finds another function than in its own file (but by `eval`, `exec`, `globals()` or in a class,
+which no rule reads). A name that is made here (`m_f`, for `m.f`) stands in none of the files, whatever it would be there. **Tested**: the
 composed text and a real import do the same in CPython. **Supposed**, and listed in `info["supposed"]`: Python imports these
 very texts, and nothing else writes in the modules.
 

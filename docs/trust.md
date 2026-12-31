@@ -295,8 +295,10 @@ twins agree" needs one of two things.
 
 The generator makes a term, and Lean's printer writes it. A line of that text can be read as what follows the line before: `let x := v`, then `-n`, was
 `v - n`. `guardMinus` writes the parentheses. **Tested**, not proved: with `PASTALEAN_READ_AGAIN` in the environment each text is read by Lean again and compared
-with the term (`PastaLean/ReadAgain.lean`), but for parentheses, and for the scopes that keep a name of the generator apart from one of the program: two names of one term that are written the
-same are refused by the check. Of a text that can be read in several ways, one that agrees is enough, and `Libraries` is not opened as in the file: a reading that differs by a notation could be missed.
+with the term (`PastaLean/ReadAgain.lean`), but for parentheses, and for the scopes that keep a name of the generator apart from one of the program: two names that are written the
+same where one could be read for the other are refused by the check, as far as `binders` and `scopes` know what a term binds. Of a text that can be read in several ways, one that agrees is enough, and `Libraries` is not opened as in the file: a reading that differs by a notation could be missed.
+A variable of the program with the name of a constant that the generator writes, `true` or `List`, would be read for it: `f(False, [1, 5])` was 100 and not 0 for a parameter `true` and a `for … else`. `guardNames` writes
+such a constant from the root (`_root_.Bool.true`); `tests/test_captured_names.py` tries 20 names in five programs, which do as Python or are refused by Lean.
 `tests/test_read_again.py` does it for the examples of less than 12000 characters and for programs at random, whose lines begin with many kinds of expression, not all; what is refused is not read.
 Without `guardMinus`, 8 of 400 random translations were read otherwise, all for a minus; with it, none. A strict candidate does not rest on this:
 what is proved is about the text as Lean reads it.
