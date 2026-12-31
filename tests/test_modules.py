@@ -104,7 +104,8 @@ BINDINGS = [
     (GATE + b"\ndef push(xs: list[int], v: int) -> int:\n    return v\n", BARE, "name-bound-twice"),
     (b"from store import other as push\n" + GATE, BARE, "name-bound-twice"),
     (GATE.replace(b"import push", b"import *"), BARE, "binding-not-read"),
-    (GATE.replace(b"from store import push", b"import store"), BARE, "binding-not-read"),
+    # The module is bound, and not the name `push`.
+    (GATE.replace(b"from store import push", b"import store"), BARE, "unsupported-effects-or-types"),
     (GATE.replace(b"from store", b"from .store"), BARE, "binding-not-read"),
     (GATE.replace(b"import push", b"import pull as push"), BARE, "binding-not-read"),
     (GATE.replace(b"from store", b"from shop"), BARE, "module-missing"),
@@ -133,6 +134,34 @@ BINDINGS = [
     (GATE, b"# coding: latin-1\n" + BARE, "invalid-source"),
 ]
 
+
+#: By its module: the same calls, written `store.push(…)`.
+DOTTED = GATE.replace(b"from store import push", b"import store").replace(b" push(", b" store.push(")
+BINDINGS += [(new, BARE, reason) for reason, texts in {
+    "binding-not-read": [
+        DOTTED + b"\nstore.push = f\n", DOTTED.replace(b"    store.push(xs, n)\n", b"    store.push = f\n"),
+        DOTTED.replace(b"    store.push(xs, n)\n", b"    p = store.push\n"), DOTTED.replace(b"    store.push(xs, n)\n", b"    s = store\n"),
+        DOTTED.replace(b"    store.push(xs, n)\n", b"    store = xs\n"), DOTTED.replace(b"    store.push(xs, n)\n", b"    del store.push\n"),
+        DOTTED.replace(b"xs: list[int], n", b"xs: list[int], store"), DOTTED.replace(b"f(xs", b"store(xs"),
+        DOTTED.replace(b"    store.push(xs, n)\n", b"    try:\n        pass\n    except ValueError as store:\n        pass\n"),
+        DOTTED.replace(b"    store.push(xs, n)\n", b"    match n:\n        case store:\n            pass\n"),
+        DOTTED.replace(b"    store.push(xs, n)\n", b"    f(store, n)\n"), DOTTED.replace(b"    store.push(xs, n)\n", b"    global store\n"),
+        DOTTED.replace(b"    store.push(xs, n)\n", b"    store.push.g(xs, n)\n"), DOTTED.replace(b"    store.push(xs, n)\n", b"    store . push(xs, n)\n"),
+        DOTTED.replace(b"    store.push(xs, n)\n", b"    store.pull(xs, n)\n"), DOTTED.replace(b"    store.push(xs, n)\n", b"    store.__dict__(xs, n)\n"),
+        DOTTED.replace(b"import store", b"import store.push")],
+    # The module has another name here.
+    "unsupported-effects-or-types": [DOTTED.replace(b"import store", b"import store as s")],
+    "name-bound-twice": [
+        DOTTED.replace(b"import store", b"import store as list"), DOTTED.replace(b"import store", b"import store, store"),
+        DOTTED.replace(b"import store", b"import store\nfrom store import other as store"),
+        # The name that is written for `store.push` is there already, or stands for two things.
+        DOTTED.replace(b"n: int", b"store_push: int").replace(b", n)", b", 1)").replace(b"n + 1", b"1"),
+        DOTTED + b"\ndef store_push(xs: list[int], v: int) -> int:\n    return 7\n",
+        DOTTED.replace(b"import store", b"import store\nfrom store import push").replace(b"return store.push", b"return push")],
+    "module-does-more": [DOTTED.replace(b"import store\n", b"").replace(b"    store.push(xs, n)\n", b"    import store\n    store.push(xs, n)\n")],
+}.items() for new in texts]
+BINDINGS += [(DOTTED, BARE.replace(b"xs[0] - v", b"xs[0] - store_push(xs)") + b"\ndef store_push(xs: list[int]) -> int:\n    return 7\n", "name-bound-twice"),
+             (DOTTED, BARE + b"\nprint(1)\n", "module-does-more")]
 
 TAKES = b"from store import push\n\n\ndef f(n: int) -> int:\n    return push(n) + 1\n"
 GIVES = b"def push(v: int) -> int:\n    return v * 2\n"
@@ -177,9 +206,23 @@ def answers(s):
     for source, other, reason in BINDINGS:
         info, result = s.strict_candidate(source, modules={"store": other}, module="gate")
         assert result is None and info["reason"] == reason, (source, other, info["reason"], info.get("detail"))
+    said = dict(SAID, consumer=dict(source=sha(DOTTED), name="store.push"))
+    assert s.strict_candidate(DOTTED, modules={"store": STORE}, summaries=listed(said), module="gate")[1] is not None
+    for name in ("push", "store_push", "store.other", "store"):
+        info, result = s.strict_candidate(DOTTED, modules={"store": STORE}, summaries=listed(dict(said, consumer=dict(said["consumer"], name=name))), module="gate")
+        assert result is None and info["reason"] == "summary-refused", (name, info)
+    # Two calls that would have one name: `a_b.c` and `a.b_c`.
+    info, result = s.strict_candidate(b"import a, a_b\n\n\ndef f(n: int) -> int:\n    return a_b.c(n) + a.b_c(n)\n",
+                                      modules={"a": b"def b_c(n: int) -> int:\n    return n\n", "a_b": b"def c(n: int) -> int:\n    return -n\n"}, module="gate")
+    assert result is None and info["reason"] == "name-bound-twice", info
+    # An import that nothing uses runs the module: it has to do nothing.
+    for text, taken in (BARE, True), (BARE + b"\nprint(1)\n", False):
+        info, result = s.strict_candidate(b"import store\n\n\ndef f(n: int) -> int:\n    return n + 1\n", modules={"store": text}, module="gate")
+        assert (result is not None) == taken and (taken or info["reason"] == "module-does-more"), info
     for name in ("time", "gate", "__hello__", "__main__"):
-        info, result = s.strict_candidate(GATE.replace(b"store", name.encode()), modules={name: BARE}, module="gate")
-        assert result is None and info["reason"] == "binding-not-read", info
+        for text in (GATE, DOTTED):
+            info, result = s.strict_candidate(text.replace(b"store", name.encode()), modules={name: BARE}, module="gate")
+            assert result is None and info["reason"] == ("name-bound-twice" if text is DOTTED and name[0] == "_" else "binding-not-read"), info
     # Python reads the text of the exception as the first line says.
     text = "# coding: {}\ndef f(xs: list[int]) -> int:\n    if len(xs) > 9:\n        raise ValueError(\"é\")\n    return xs[0]\n"
     for coding, taken in ("utf-8", True), ("latin-1", False):
@@ -281,6 +324,15 @@ def main():
         for text in (shelf.replace(b"% 7", b"% 8"), shelf + b"\n"):
             info, result = s.strict_candidate(cook, modules={"shelf": text}, summaries=copy.deepcopy(kitchen), module="cook")
             assert result is None and info["reason"] == "summary-stale", info
+        clinic = {n: (HERE / "clinic" / f"{n}.py").read_bytes() for n in ("desk", "queue_book", "doses")}
+        info = takes(clinic.pop("desk"), clinic, None,
+                     [("arrive", "a=[1]", "a, 7, 3"), ("arrive", "a=[1, 2, 3]", "a, 7, 3"), ("treat", "a=[4, 5];b=[]", "a, b, 90"), ("treat", "a=[];b=[1]", "a, b, 90"),
+                      ("treat", "a=[6, 3]", "a, a, 11")], [("queue_book_leave waiting", "queue_book_enter waiting 1")])
+        assert "    return queue_book_enter(waiting, person)" in info["composed"]["text"].replace("        ", "    "), info
+        nursery = {n: (HERE / "nursery" / f"{n}.py").read_bytes() for n in ("rows", "water")}
+        rows = nursery.pop("rows")
+        takes(rows, nursery, listed(summary(rows, nursery["water"], "water", "pour", [ints, one, one], one, "water.pour", writes=[0])),
+              [("rounds", f"a={a}", f"a, {n}") for a, n in (([0, 3, 1], 5), ([], 2), ([9], 1), ([-4, 0], 3))])
         count = compared(programs)
     print(f"files that import passed: {len(programs)} taken, {count} calls as in Python, {len(REFUSED) + len(BINDINGS) + len(ATTACKS) + 9} refused")
 

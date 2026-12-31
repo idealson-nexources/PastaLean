@@ -4,7 +4,7 @@
 info, result = session.strict_candidate(source, modules={"rates": rates_bytes}, summaries=None, module="road")
 ```
 
-`modules` has the bytes of each file that `source` names in `from m import f`; `module` is the name of `source`, for the messages.
+`modules` has the bytes of each file that `source` names in `from m import f` or `import m`; `module` is the name of `source`, for the messages.
 The functions that are taken, and those of their module that they speak of, are written after the functions of `source`, in one
 text: `info["composed"]["text"]`. The lines of `source` stay where they were. That text is then read, translated and proved like
 any file of functions ([facts.md](facts.md)), and `info["source"]` is the digest of `source` alone.
@@ -16,10 +16,13 @@ very texts, and nothing else writes in the modules.
 
 ## What is read
 
-- At the top of `source`: `from m import f`, `from m import f as g`, then functions. One step: a module that imports is refused.
+- At the top of `source`: `from m import f`, `from m import f as g`, `import m`, `import m as n`, then functions. One step: a module that imports is refused.
+- `m.f(x)`, where `m` is such a module: `m_f(x)` is written in its place, which has the same length, so that nothing moves. That is what
+  Python does: it finds `m`, then `f`, then evaluates the arguments, and nobody binds either again. `m` in any other place is refused
+  (`m.f` without a call, `m.f = g`, `s = m`, a parameter or an `except … as m`), and so is a file where the name `m_f` is there already.
 - A module is a list of functions, with no decorator, no default and no other annotation than the types of the rules, so that
   loading it runs nothing. A function that is not taken may be anything else inside, but for `global` and `import`.
-- Refused: `import m` and `m.f(x)`, `*`, an import in a function, a name bound twice, any other statement at the top (so
+- Refused: `import a.b`, `*`, one function under two names (`f(x)` and `m.f(x)`), an import in a function, a name bound twice, any other statement at the top (so
   `m.f = g` and `f = g`), a name that would find the function of another file (`len` defined in one of them),
   a name with two underscores before it, `int`, `list` or `bool` bound by one of the files, and the names of the modules of Python.
 - Recursion is refused. Two files that import each other are too, with `recursion` and the way round (`gate -> store -> gate`).
@@ -38,7 +41,7 @@ A module whose functions have all their types needs no summary. Where a paramete
    "assumed": [], "status": "verified", "certificate": {"any": "reference to the proof"}}]}
 ```
 
-`code` is the digest of `ast.get_source_segment(text, d)` in UTF-8, where `d` is the function: no decorator is in it. `writes`,
+`consumer.name` is the name as the file that calls writes it: `taken`, or `rates.taken` with `import rates`. `code` is the digest of `ast.get_source_segment(text, d)` in UTF-8, where `d` is the function: no decorator is in it. `writes`,
 `appends` and `cuts` are the numbers of the arguments of which items may be replaced, appended, taken away. `entry` says where the
 types come from: `{"from": "declared"}`, `{"from": "uses"}`, or `callers` as above. `result` is a conclusion, or `none`.
 
@@ -59,4 +62,4 @@ exceptions a call raises. The effects are read from above: a list that a call gi
 
 PastaLean does not open the certificate; `info["summaries"]` repeats the reference.
 
-Tests: `tests/test_modules.py`; `tests/modules/ferry` and `tests/modules/larder` were chosen before the rule.
+Tests: `tests/test_modules.py`; `tests/modules/ferry` and `tests/modules/larder` were chosen before the rule, `clinic` and `nursery` before that of `m.f(x)`.

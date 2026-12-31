@@ -1,4 +1,4 @@
-"""A file that takes functions of other files by `from m import f`: the texts are put together as the functions of one
+"""A file that takes functions of other files, by `from m import f` or by `import m` and `m.f(x)`: the texts are put together as the functions of one
 file, which `strict.py` then reads, translates and proves as any other (`docs/modules.md`).
 
 A summary gives the types that the other file does not write, and nothing else: the body is read again with these types,
@@ -72,22 +72,64 @@ def names(fn):
 
 
 def imports_of(tree):
-    """`{name here: (module, name there)}` for the imports at the top, and these statements."""
-    bound, statements = {}, []
+    """`{name here: (module, name there)}` for the imports at the top, `{name here: module}`, and these statements."""
+    bound, whole, statements = {}, {}, []
     for n in tree.body:
         if isinstance(n, ast.FunctionDef):
             continue
-        if not isinstance(n, ast.ImportFrom) or n.level or not n.module or "." in n.module or any(a.name == "*" for a in n.names):
-            raise Refused("binding-not-read", f"line {n.lineno}: only functions, and `from m import f` before them")
+        if not isinstance(n, ast.Import) and (not isinstance(n, ast.ImportFrom) or n.level or not n.module) \
+                or any(a.name == "*" for a in n.names) or any("." in m for m in ([a.name for a in n.names] if isinstance(n, ast.Import) else [n.module])):
+            raise Refused("binding-not-read", f"line {n.lineno}: only functions, and `from m import f` or `import m` before them")
         if len(statements) != tree.body.index(n):
             raise Refused("binding-not-read", f"line {n.lineno}: an import after a function")
         statements.append(n)
         for a in n.names:
             plain([a.name, a.asname or a.name], f"line {n.lineno}")
-            if (here := a.asname or a.name) in bound:
+            if (here := a.asname or a.name) in bound or here in whole:
                 raise Refused("name-bound-twice", here)
-            bound[here] = (n.module, a.name)
-    return bound, statements
+            if isinstance(n, ast.Import):
+                whole[here] = a.name
+            else:
+                bound[here] = (n.module, a.name)
+    return bound, whole, statements
+
+
+def with_names(text, tree, whole):
+    """The text with `m_f(x)` where it has `m.f(x)`, `m` a module of `whole`, and `{"m.f": "m_f"}`: each name has the length of what it
+    replaces, so that all stands where it stood. A module is used in no other way, and none of its names is bound here."""
+    found, lines = {}, [line.encode() for line in text.split("\n")]
+    called = {id(n.func.value): n.func for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+              and isinstance(n.func.value, ast.Name) and n.func.value.id in whole}
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Constant, ast.Import, ast.ImportFrom, ast.alias)):
+            continue
+        # Python keeps a name as a text, or as one of a list of texts, in each place that binds one: `def`, an argument, `except … as`, `global`.
+        texts = {v for k, x in ast.iter_fields(n) if k != "attr" for v in (x if isinstance(x, list) else [x]) if isinstance(v, str)}
+        if id(n) not in called and (used := sorted(texts & set(whole))):
+            raise Refused("binding-not-read", f"line {getattr(n, 'lineno', 0)}: `{used[0]}` is a module, and only `{used[0]}.f(x)` is read")
+    for f in called.values():
+        found[f"{f.value.id}.{f.attr}"] = f"{f.value.id}_{f.attr}"
+        line = lines[f.lineno - 1]
+        if f.lineno != f.end_lineno or line[f.col_offset:f.end_col_offset] != f"{f.value.id}.{f.attr}".encode():
+            raise Refused("binding-not-read", f"line {f.lineno}: `{f.value.id}.{f.attr}` is not written in one piece")
+        lines[f.lineno - 1] = line[:f.col_offset] + found[f"{f.value.id}.{f.attr}"].encode() + line[f.end_col_offset:]
+    plain(found.values(), "a function of a module")
+    if len(set(found.values())) != len(found):
+        raise Refused("name-bound-twice", ", ".join(sorted(found)))
+    if both := sorted(n for n in found.values() if re.search(rf"\b{n}\b", text)):
+        raise Refused("name-bound-twice", ", ".join(both))
+
+    class Named(ast.NodeTransformer):
+        def visit_Attribute(self, n):
+            if isinstance(n.value, ast.Name) and n.value.id in whole:
+                return ast.Name(found[f"{n.value.id}.{n.attr}"], n.ctx)
+            return self.generic_visit(n)
+
+    text = b"\n".join(lines).decode()
+    _, made = parsed(text.encode(), "what was put together")
+    if ast.dump(Named().visit(tree)) != ast.dump(made):
+        raise Refused("invalid-source", "the names of the modules")
+    return text, made, found
 
 
 def without(text, statements):
@@ -184,8 +226,8 @@ def effects(functions, name):
     return done
 
 
-def checked(summaries, source, bound, given, used):
-    """The summaries of the functions that are taken, `{name here: summary}`; each is about these very texts."""
+def checked(summaries, source, bound, given, used, dotted):
+    """The summaries of the functions that are taken, `{name here: summary}`; each is about these very texts. `dotted`: the names `m.f`."""
     if summaries is None:
         return {}
     if not isinstance(summaries, dict) or set(summaries) != {"schema", "summaries"} or summaries["schema"] != SCHEMA \
@@ -206,7 +248,10 @@ def checked(summaries, source, bound, given, used):
         if user["source"] != source:
             raise Refused("summary-stale", f"{what}: made for another text of the file that calls it")
         here = user["name"]
-        if not isinstance(here, str) or bound.get(here) != (s["module"], s["function"]) or here in found:
+        if here in dotted.values():
+            raise Refused("summary-refused", f"{what}: `{here}` is no name of the file that calls it")
+        here = dotted.get(here, here) if isinstance(here, str) else None
+        if here is None or bound.get(here) != (s["module"], s["function"]) or here in found:
             raise Refused("summary-refused", f"{what}: `{here}` is not bound to it, or has two summaries")
         text, functions, sha = given[s["module"]]
         if s["source"] != sha:
@@ -261,19 +306,22 @@ def circle(source, modules, module):
 def compose(source, modules, summaries, module):
     """The text of one file, the facts that the summaries give to its calls, and what was put together."""
     text, tree = parsed(source, module or "the file")
-    bound, statements = imports_of(tree)
+    bound, files, statements = imports_of(tree)
+    text, tree, dotted = with_names(text, tree, files)
+    bound.update({here: (files[n.split(".")[0]], n.split(".")[1]) for n, here in dotted.items()})
+    taken = dict.fromkeys([m for m, _ in bound.values()] + list(files.values()))
     own = functions_only(ast.Module([n for n in tree.body if isinstance(n, ast.FunctionDef)], []), module or "the file")
-    if both := sorted(set(own) & set(bound)):
+    if both := sorted(set(own) & (set(bound) | set(files))):
         raise Refused("name-bound-twice", ", ".join(both))
-    if missing := sorted({m for m, _ in bound.values()} - set(modules)):
+    if missing := sorted(set(taken) - set(modules)):
         raise Refused("module-missing", ", ".join(missing))
-    for m in sorted({m for m, _ in bound.values()}):
+    for m in sorted(taken):
         if m in sys.stdlib_module_names or m.startswith("__") or m == module:
             raise Refused("binding-not-read", f"{m}: a module of Python, or this one")
     if way := circle(source, modules, module):
         raise Refused("recursion", "files that import each other: " + " -> ".join(way))
     given = {}
-    for m in dict.fromkeys(m for m, _ in bound.values()):
+    for m in taken:
         other, there = parsed(modules[m], m)
         given[m] = (other, functions_only(there, m), digest(modules[m]))
     for here, (m, there) in bound.items():
@@ -282,7 +330,7 @@ def compose(source, modules, summaries, module):
     used = {n: b for n, b in bound.items() if any(n in names(fn) for fn in own.values())}
     if len(set(used.values())) != len(used):
         raise Refused("name-bound-twice", "one function under two names")
-    said = checked(summaries, digest(source), bound, given, used)
+    said = checked(summaries, digest(source), bound, given, used, dotted)
 
     # Each function that is taken, and those of its module that it speaks of.
     parts, where = [without(text, statements).rstrip("\n") + "\n"], dict.fromkeys(own, module)
@@ -340,7 +388,7 @@ def compose(source, modules, summaries, module):
     supposed = [f"the text of `{m}` is the one that Python imports, and nothing else writes in it" for m in given]
     supposed += [f"{s['module']}.{s['function']}: no other caller" for s in said.values() if s["entry"]["from"] == "callers"]
     about = dict(modules={m: dict(source=sha, functions=[n for n, w in where.items() if w == m]) for m, (_, _, sha) in given.items()},
-                 supposed=supposed, summaries=[dict(module=s["module"], function=s["function"], name=n, certificate=s["certificate"])
+                 supposed=supposed, summaries=[dict(module=s["module"], function=s["function"], name=s["consumer"]["name"], certificate=s["certificate"])
                                                for n, s in said.items()])
     return whole, facts, about, said
 
