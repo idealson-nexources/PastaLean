@@ -32,10 +32,16 @@ open Lean
 def tried (code : TSyntax `term) : CoreM String := do
   try PastaLean.readAgain `term code (← PrettyPrinter.ppTerm code); return "same" catch e => return (← e.toMessageData.toString).takeWhile (· != '\\n') |>.toString
 run_cmd Elab.Command.liftCoreM do
+  let x := mkIdent `x
+  -- Two names that are written `x`; a `do` that is a value, and a statement.
+  IO.println (← tried (← `(fun ($x : Nat) => let x := 5; $x)))
+  let inner : TSyntax `doElem := ⟨mkNode ``Lean.Parser.Term.doExpr #[← `(do return 1)]⟩
+  IO.println (← tried (← `((do $inner:doElem; return 2 : Id Nat))))
   for body in [← `(- n), ← `((- n)), ← `((n, v))] do
     IO.println (← tried (← `(fun (n v : Int) =>
       let x := v
       $body)))
+  IO.println (← tried (← `((do (do return 1); return 2 : Id Nat))))
 """
 
 
@@ -60,10 +66,11 @@ def main():
     seed, many = map(int, [*sys.argv[1:], *[5, 150][len(sys.argv) - 1:]])
     ran = subprocess.run(["lake", "env", "lean", "--stdin"], input=SEEN, capture_output=True, text=True, cwd=ROOT)
     said = ran.stdout.strip().split("\n")
-    assert len(said) == 3 and said[0].startswith("read again:") and said[1:] == ["same", "same"], ran
+    assert len(said) == 6 and all(s.startswith("read again:") for s in said[:3]) and said[3:] == ["same"] * 3, ran
     rand, bodies = random.Random(seed), Bodies(random.Random(seed))
     texts = [(str(f.relative_to(ROOT)), f.read_text()) for d in ("example_scripts", "tests/transfers", "tests/modules") for f in sorted((ROOT / d).rglob("*.py"))]
     texts = [(name, text) for name, text in texts if len(text) < 12000]
+    texts.append(("a name of the generator", "def f(m: list[list[int]], row: int) -> list[int]:\n    return m[:, row]\n"))
     for i in range(many):
         try:
             texts.append((f"at random {i}", bodies.file()[0] if i % 3 == 0 else program(rand)))

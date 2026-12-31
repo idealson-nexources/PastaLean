@@ -157,7 +157,10 @@ BINDINGS += [(new, BARE, reason) for reason, texts in {
         # The name that is written for `store.push` is there already, or stands for two things.
         DOTTED.replace(b"n: int", b"store_push: int").replace(b", n)", b", 1)").replace(b"n + 1", b"1"),
         DOTTED + b"\ndef store_push(xs: list[int], v: int) -> int:\n    return 7\n",
-        DOTTED.replace(b"import store", b"import store\nfrom store import push").replace(b"return store.push", b"return push")],
+        DOTTED.replace(b"import store", b"import store\nfrom store import push").replace(b"return store.push", b"return push"),
+        # An import with the name that is written for `store.push`: it would be lost, with the module that it runs.
+        DOTTED.replace(b"import store", b"import store\nfrom shop import store_push"), DOTTED.replace(b"import store", b"import store\nfrom store import other as store_push"),
+        DOTTED.replace(b"import store", b"import store, shop as store_push")],
     "module-does-more": [DOTTED.replace(b"import store\n", b"").replace(b"    store.push(xs, n)\n", b"    import store\n    store.push(xs, n)\n")],
 }.items() for new in texts]
 BINDINGS += [(DOTTED, BARE.replace(b"xs[0] - v", b"xs[0] - store_push(xs)") + b"\ndef store_push(xs: list[int]) -> int:\n    return 7\n", "name-bound-twice"),

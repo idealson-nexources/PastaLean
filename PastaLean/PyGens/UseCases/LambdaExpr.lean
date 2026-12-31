@@ -95,7 +95,7 @@ def lambdaStx : (kind : SyntaxNodeKind) → Json →
                 let betaIdent := mkIdent `β
                 let toStringIdent := mkIdent ``ToString
                 let pairTy ← `($alphaIdent × $betaIdent)
-                `(fun {α β} [$toStringIdent $alphaIdent] [$toStringIdent $betaIdent] ($argIdent : $pairTy) ↦
+                `(fun {$alphaIdent $betaIdent} [$toStringIdent $alphaIdent] [$toStringIdent $betaIdent] ($argIdent : $pairTy) ↦
                     $pairBodyStx)
               else if !jsonReferencesName body argName then
                 let unitIdent := mkIdent ``Unit

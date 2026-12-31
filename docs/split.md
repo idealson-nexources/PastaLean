@@ -146,8 +146,8 @@ before.
 
 ## What is looked at when the program runs
 
-- At the entry: nobody traces (`quiet`). Else the interpreter runs the whole function, before any effect.
-- Where each pure region begins, `region`: nobody traces; the object that is called is the `weighted` of the module,
+- At the entry: nobody traces, and there is room for one more frame (`quiet`). Else the interpreter runs the whole function, before any effect.
+- Where each pure region begins, `region`: `quiet` again; the object that is called is the `weighted` of the module,
   with its code (`kept`); the builtins that it reads are what they were (`still`); the arguments are exact integers and
   exact lists of exact integers (`given`). Else the interpreter makes that call.
 
@@ -191,6 +191,8 @@ again from the IR, computes them again and refuses any difference (`Strict/Split
 
 ## What is not proved
 
+- That `quiet` looks at the room for a frame: this file has no notion of depth, so it is a duty of the `Runtime`. A region runs its function with no frame; an
+  interpreter that does not ask gives a result where CPython raises `RecursionError`. One frame is enough: a function that calls another one is no pure region.
 - `runtime-laws`: that the `Runtime` of a real interpreter does what `Host.runtime` says, in particular that `quiet`,
   `kept`, `still` and `given` run no Python code and say the truth. That is for the interpreter to prove or to test.
 - `faithful-interpreter`: `Faithful` itself. It leaves out what the frame shows besides its locals: the program does not

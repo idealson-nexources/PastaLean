@@ -564,12 +564,14 @@ def main(argv=None):
 
     def there():
         """The source, the interface and its record, `None` for what is not there; and the modules beside."""
-        return [f.read_bytes() if f.exists() or f == a.record else None for f in (a.source, a.interface, record)], \
+        return [f.read_bytes() if f.exists() else None for f in (a.source, a.interface, record)], \
             {f.stem: f.read_bytes() for f in a.source.parent.glob("*.py") if f != a.source}
 
     texts, beside = there()
     if None in texts[:2]:
         p.error("no source, or no interface")
+    if a.record and texts[2] is None:
+        p.error(f"no record {a.record}")
     checked = checked_by(a.check, a.source, a.interface) if a.check is not None else "by hand" if a.by_hand else None
     if there() != (texts, beside):
         checked = "a file changed while it was compared"

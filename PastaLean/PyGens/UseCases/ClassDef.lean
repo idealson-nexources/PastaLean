@@ -647,7 +647,7 @@ def classMethodDefHeap (className : String) (info : ClassInfo) (m : Json) :
   let bodyElems ← functionBodyElems m
   let dunderOps := ["__add__", "__sub__", "__mul__", "__eq__", "__lt__", "__le__", "__gt__", "__ge__"]
   let extraArgs := (← heapArgInfos m).drop 1
-  let selfBinder ← `(Lean.Parser.Term.bracketedBinderF| (self : PastaLean.Ref $classTy))
+  let selfBinder ← `(Lean.Parser.Term.bracketedBinderF| ($(mkIdent `self) : PastaLean.Ref $classTy))
   let mut extraBinders : Array (TSyntax ``Lean.Parser.Term.bracketedBinderF) := #[]
   for i in [0:extraArgs.size] do
     let (id, ty?) := extraArgs[i]!

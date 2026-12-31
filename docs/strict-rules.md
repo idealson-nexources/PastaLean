@@ -185,7 +185,10 @@ branches, other loops than the one below, a list put in another list.
   called ones being replaced by their own theorems. A function that touches no list is emitted as a value `f x₀ …`; the
   theorem is then on `pure (f x₀ …)`.
 - New facts: `functions-kept` (when a function looks up another one, its name still has the function that the file
-  defines), `calls-succeed` (there is room for the frames).
+  defines), `calls-succeed` (there is room for the frames: when the body of the entry begins,
+  for as many more as the longest chain of calls below it, at most one for each other function of the file). It is **supposed**, and
+  nothing in the emitted text looks at it: a caller that is already deep gets `RecursionError` from CPython, a result from Lean. The frame
+  of the entry itself is the caller's, in every rule. `tests/test_recursion_depth.py` shows both.
 - Proved once: `table_good` and `inner_arguments`. From arguments of the declared types, whatever the aliases, each inner
   call is given arguments of the declared types, and the end is a result of the declared type, an `IndexError` or a
   `ValueError`. With a parameter `list[list[int]]` this asks that no cell is a list of integers and a list of lists at

@@ -295,6 +295,8 @@ twins agree" needs one of two things.
 
 The generator makes a term, and Lean's printer writes it. A line of that text can be read as what follows the line before: `let x := v`, then `-n`, was
 `v - n`. `guardMinus` writes the parentheses. **Tested**, not proved: with `PASTALEAN_READ_AGAIN` in the environment each text is read by Lean again and compared
-with the term, but for parentheses (`PastaLean/ReadAgain.lean`); `tests/test_read_again.py` does it for the examples and for programs at random whose lines
-begin with each kind of expression. Without `guardMinus`, 8 of 400 random translations were read otherwise, all for a minus; with it, none. A strict candidate does not rest on this:
+with the term (`PastaLean/ReadAgain.lean`), but for parentheses, and for the scopes that keep a name of the generator apart from one of the program: two names of one term that are written the
+same are refused by the check. Of a text that can be read in several ways, one that agrees is enough, and `Libraries` is not opened as in the file: a reading that differs by a notation could be missed.
+`tests/test_read_again.py` does it for the examples of less than 12000 characters and for programs at random, whose lines begin with many kinds of expression, not all; what is refused is not read.
+Without `guardMinus`, 8 of 400 random translations were read otherwise, all for a minus; with it, none. A strict candidate does not rest on this:
 what is proved is about the text as Lean reads it.

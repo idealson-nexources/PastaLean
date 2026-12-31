@@ -252,6 +252,8 @@ REFUSED = [
     ("def g(xs: list[int]) -> int:\n    return xs.pop()\n", CALL.format("g"), "g is not a pure region"),
     ("def g(xs: list[int]) -> int:\n    ys = [1]\n    return len(ys)\n", CALL.format("g"), "it makes a list"),
     ("def g(xs):\n    return len(xs)\n", CALL.format("g"), "g is not a pure region"),
+    # `quiet` asks for room for one frame: a region replaces one call, never two.
+    ("def h(xs: list[int]) -> int:\n    return len(xs)\n\ndef g(xs: list[int]) -> int:\n    return h(xs) + 1\n", CALL.format("g"), "g is not a pure region"),
     ("def g(xs: list[int]) -> int:\n    return xs[0]\n", CALL.format("g"), "an index is not proved"),
     ("def g(xs: list[int]) -> int:\n    print(1)\n    return 1\n", CALL.format("g"), "g is not a pure region"),
     ("def g(n: int) -> int:\n    while n > 0:\n        n += 1\n    return n\n", CALL.format("g"), "not proved to be the one"),

@@ -110,7 +110,9 @@ def subscriptTermFromValue (valueJson sliceJson : Json) (valueCode : TSyntax `te
                 let bSlice := b.getObjValAs? String "node_type" == .ok "Slice"
                 if aSlice && !bSlice then
                     let jCode ← getCode b `term
-                    `(List.map (fun row => row⦋$jCode⦌) $valueCode)
+                    -- The name is printed without its scope: it must be none of the program.
+                    let row := mkIdent (← freshName `__row)
+                    `(List.map (fun $row => $row⦋$jCode⦌) $valueCode)
                 else if !aSlice && bSlice then
                     `($valueCode⦋$(← getCode a `term)⦌)
                 else if !aSlice && !bSlice then

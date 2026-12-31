@@ -11,7 +11,12 @@ set_option autoImplicit false
 namespace PastaLean
 open Lean
 
-/-- What is compared of a term: no place, no parenthesis, no mark of hygiene; a name as it is written. -/
+/-- Is there a `return` of this `do`, and not of one in it? -/
+partial def returns : Syntax → Bool
+  | .node _ k args => k == ``Lean.Parser.Term.doReturn || k != ``Lean.Parser.Term.do && args.any returns
+  | _ => false
+
+/-- What is compared of a term: no place, no parenthesis, no mark of hygiene (`captured`); a name as it is written. -/
 partial def bareSyntax : Syntax → Syntax
   | .atom _ a => .atom .none <| match a.trimAscii.toString with
     | "<=" => "≤" | ">=" => "≥" | "=>" => "↦" | "->" => "→" | "<-" => "←" | "λ" => "fun" | "!=" => "!=" | a => a
@@ -19,7 +24,11 @@ partial def bareSyntax : Syntax → Syntax
   | .missing => .missing
   | .node _ k args =>
     if k == ``Lean.Parser.Term.paren then bareSyntax args[1]!
-    else if k == ``Lean.Parser.Term.doExpr || k == ``Lean.Parser.Term.app && args[1]!.getNumArgs == 0 then bareSyntax args[0]!
+    else if k == ``Lean.Parser.Term.doExpr then
+      -- A `return` in a `do` that is a value leaves that value; in one that is a statement, the function.
+      let a := bareSyntax args[0]!
+      if a.isOfKind ``Lean.Parser.Term.do && a.getArgs.any returns then .node .none k #[a] else a
+    else if k == ``Lean.Parser.Term.app && args[1]!.getNumArgs == 0 then bareSyntax args[0]!
     else if k == ``Lean.Parser.Term.hole then .ident .none "".toRawSubstring `_ []
     else if k == ``Lean.Parser.Term.doNested then .node .none ``Lean.Parser.Term.do (args.map bareSyntax)
     else if k == ``Lean.Parser.Term.proj then
@@ -54,9 +63,46 @@ partial def differs : Syntax → Syntax → Option String
     else (as.zip bs).findSome? fun (a, b) => differs a b
   | a, b => some s!"{a.getKind} / {b.getKind}"
 
+/-- The names of a term that are variables, with their scopes. -/
+partial def variables : Syntax → Array Name
+  | .ident _ _ n found => if found.isEmpty then #[n] else #[]
+  | .node _ k args => if k == ``Lean.Parser.Term.proj then variables args[0]! else args.flatMap variables
+  | _ => #[]
+
+/-- Those that the term binds. -/
+partial def binders : Syntax → Array Name
+  | .node _ k args =>
+    let here := if k == ``Lean.Parser.Term.basicFun || k == ``Lean.Parser.Term.doIdDecl || k == ``Lean.Parser.Term.doPatDecl
+        || k == ``Lean.Parser.Term.letIdDecl || k == ``Lean.Parser.Term.letIdDeclNoBinders || k == ``Lean.Parser.Term.letPatDecl then variables args[0]!
+      else if k == ``Lean.Parser.Term.matchAlt || k == ``Lean.Parser.Term.explicitBinder || k == ``Lean.Parser.Term.implicitBinder
+        || k == ``Lean.Parser.Term.doForDecl then variables args[1]!
+      else #[]
+    here ++ args.flatMap binders
+  | _ => #[]
+
+/-- Where a binder is read with what it binds. -/
+def scopes : List Name :=
+  [``Lean.Parser.Term.fun, ``Lean.Parser.Term.let, ``Lean.Parser.Term.have, ``Lean.Parser.Term.matchAlt, ``Lean.Parser.Term.doSeqIndent,
+   ``Lean.Parser.Term.doSeqBracketed, ``Lean.Parser.Term.doFor]
+
+/-- A name with a scope, which the term binds, that is written as another one in the smallest of `scopes` that has it wherever it stands: the text may read the one for the other. -/
+partial def captured (code : Syntax) : Option Name :=
+  let all := variables code
+  ((binders code).toList.eraseDups.filter (·.hasMacroScopes)).find? fun n =>
+    let same := fun m : Name => m != n && m.eraseMacroScopes == n.eraseMacroScopes
+    -- Of `main`: a `result` of the program is in the value that is given to this one, and not after it.
+    n.eraseMacroScopes != `result && (variables (within n (all.count n) code code)).any same
+where
+  within (n : Name) (size : Nat) (last now : Syntax) : Syntax :=
+    let last := if scopes.contains now.getKind then now else last
+    match now.getArgs.find? fun a => (variables a).count n == size with
+    | some a => within n size last a
+    | none => last
+
 /-- Lean reads the text again: is it the term that was written? -/
 def readAgain (kind : Name) (code : Syntax) (fmt : Format) : CoreM Unit := do
   let text := fmt.pretty.replace "✝" ""
+  if let some n := captured code then throwError "read again: two names are written {n.eraseMacroScopes}\n{text}"
   let mut env ← getEnv
   for n in [`PastaLean, `Std.Do, `Lean.Order, `BigOperators] do env := Parser.parserExtension.activateScoped env n
   match Parser.runParserCategory env kind text with

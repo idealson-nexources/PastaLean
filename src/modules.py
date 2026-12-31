@@ -6,8 +6,10 @@ by the proposer and by the backend, so a wrong summary admits nothing. That Pyth
 nobody writes in the modules, is supposed and said in the answer."""
 import ast
 import copy
+import io
 import re
 import sys
+import tokenize
 import warnings
 
 from . import calls
@@ -107,9 +109,9 @@ def imports_of(tree, module=None):
     return bound, whole, statements
 
 
-def with_names(text, tree, whole):
+def with_names(text, tree, bound, whole):
     """The text with `m_f(x)` where it has `m.f(x)`, `m` a module of `whole`, and `{"m.f": "m_f"}`: each name has the length of what it
-    replaces, so that all stands where it stood. A module is used in no other way, and none of its names is bound here."""
+    replaces, so that all stands where it stood. A module is used in no other way, and none of these names is one of the file or of its imports."""
     found, lines = {}, [line.encode() for line in text.split("\n")]
     called = {id(n.func.value): n.func for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
               and isinstance(n.func.value, ast.Name) and n.func.value.id in whole}
@@ -126,7 +128,7 @@ def with_names(text, tree, whole):
     plain(found.values(), "a function of a module")
     if len(set(found.values())) != len(found):
         raise Refused("name-bound-twice", ", ".join(sorted(found)))
-    if both := sorted(set(found.values()) & set().union(*({n.id} if isinstance(n, ast.Name) else bound_in(n) for n in ast.walk(tree)))):
+    if both := sorted(set(found.values()) & set().union(bound, whole, *({n.id} if isinstance(n, ast.Name) else bound_in(n) for n in ast.walk(tree)))):
         raise Refused("name-bound-twice", ", ".join(both))
 
     class Named(ast.NodeTransformer):
@@ -155,9 +157,14 @@ def without(text, statements):
         # `import a; import b`: nothing but imports is on these lines.
         code, mark, words = lines[i].partition(b"#")
         lines[i] = (code.replace(b";", b" ") + mark + words).rstrip()
-    if 0 in met and len(lines) > 1 and re.match(rb"[ \t\f]*#.*?coding[:=]", lines[1]):
-        raise Refused("invalid-source", "line 2: `coding` in a comment, which would say how the file is written once the import above it is gone")
-    return b"\n".join(lines).decode()
+    made = b"\n".join(lines)
+    try:
+        said = tokenize.detect_encoding(io.BytesIO(made).readline)[0]
+    except SyntaxError:
+        said = None
+    if said != "utf-8":
+        raise Refused("invalid-source", "`coding` in a comment, which would say how the file is written once the import before it is gone")
+    return made.decode()
 
 
 def renamed(fn, new):
@@ -175,7 +182,7 @@ def segment(text, fn, new):
     lines[-1] = lines[-1][:fn.end_col_offset]
     places = [(n.lineno - fn.lineno, n.col_offset, n.id) for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id in new]
     if fn.name in new:
-        places.append((0, len(lines[0]) - len(re.sub(rb"^def\s+", b"", lines[0])), fn.name))
+        places.append((0, len(lines[0]) - len(re.sub(rb"^[ \t\f]*def\s+", b"", lines[0])), fn.name))
     for line, at, name in sorted(places, reverse=True):
         # Python reads some letters as others, and a name may stand on the line after `def`.
         if lines[line][at:at + len(name.encode())] != name.encode():
@@ -335,9 +342,9 @@ class File:
         text, tree = parsed(source, module or "the file")
         bound, files, self.statements = imports_of(tree, None if first else module)
         self.written = text
-        self.text, tree, self.dotted = with_names(text, tree, files)
-        bound.update({here: (files[n.split(".")[0]], n.split(".")[1]) for n, here in self.dotted.items()})
+        self.text, tree, self.dotted = with_names(text, tree, bound, files)
         self.taken = list(dict.fromkeys([m for m, _ in bound.values()] + list(files.values())))
+        bound.update({here: (files[n.split(".")[0]], n.split(".")[1]) for n, here in self.dotted.items()})
         self.functions = functions_only(ast.Module([n for n in tree.body if isinstance(n, ast.FunctionDef)], []), module or "the file")
         if both := sorted(set(self.functions) & (set(bound) | set(files))):
             raise Refused("name-bound-twice", ", ".join(both))
