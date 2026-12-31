@@ -23,7 +23,7 @@ def sha(data):
 def summary(source, other, module, function, arguments, result, name=None, **more):
     """As a checker of the types would give it; PastaLean does not open the certificate."""
     text = other.decode()
-    fn = next(n for n in ast.parse(text).body if n.name == function)
+    fn = next(n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef) and n.name == function)
     said = dict(module=module, function=function, source=sha(other), code=sha(ast.get_source_segment(text, fn).encode()),
                 consumer=dict(source=sha(source), name=name or function), arguments=arguments, result=result, writes=[], appends=[],
                 cuts=[], returns="perhaps", entry={"from": "uses"}, assumed=[], status="verified", certificate={"any": "reference"})
@@ -113,8 +113,9 @@ BINDINGS = [
     (GATE.replace(b"n: int", b"n: int = 1"), BARE, "module-does-more"),
     (GATE, BARE + b"\npush = other\n", "module-does-more"),
     (GATE, BARE + b"\nimport gate\n", "recursion"),
-    (GATE, BARE + b"\nimport shop\n", "module-does-more"),
-    (GATE, b"from shop import push\n", "module-does-more"),
+    # A module may import, but above its functions, and what is given.
+    (GATE, BARE + b"\nimport shop\n", "binding-not-read"),
+    (GATE, b"from shop import push\n", "module-missing"),
     (GATE, BARE + b"\ndef push(xs: list[int], v: int) -> int:\n    return v\n", "name-bound-twice"),
     (GATE, BARE + b"\n@other\ndef g() -> int:\n    return 1\n", "module-does-more"),
     (GATE, BARE + b"\ndef g(x: int = other([1])) -> int:\n    return x\n", "module-does-more"),
@@ -162,6 +163,35 @@ BINDINGS += [(new, BARE, reason) for reason, texts in {
 }.items() for new in texts]
 BINDINGS += [(DOTTED, BARE.replace(b"xs[0] - v", b"xs[0] - store_push(xs)") + b"\ndef store_push(xs: list[int]) -> int:\n    return 7\n", "name-bound-twice"),
              (DOTTED, BARE + b"\nprint(1)\n", "module-does-more")]
+
+#: Three files, `gate`, `store` and `shop`: what is changed in each, and the reason. As they are, they are taken.
+THREE = dict(gate=GATE, store=b"from shop import cut\n\n\ndef push(xs: list[int], v: int) -> int:\n    xs.append(cut(v))\n    return len(xs)\n",
+             shop=b"def cut(v: int) -> int:\n    return half(v) + 1\n\n\ndef half(v: int) -> int:\n    return v // 2\n")
+DEEP = [
+    (dict(shop=THREE["shop"] + b"\nprint(1)\n"), "module-does-more"),
+    (dict(shop=THREE["shop"].replace(b"v // 2", b"v // 2 + w").replace(b"def cut", b"w = 1\n\n\ndef cut")), "module-does-more"),
+    (dict(shop=b"import far\n" + THREE["shop"]), "module-missing"),
+    (dict(shop=b"import gate\n" + THREE["shop"]), "recursion"),
+    (dict(shop=b"import store\n" + THREE["shop"]), "recursion"),
+    (dict(shop=b"import math\n" + THREE["shop"]), "module-missing"),
+    # `cut` is a name of `store`, and no function of it.
+    (dict(gate=GATE.replace(b"import push", b"import push, cut")), "binding-not-read"),
+    (dict(store=THREE["store"].replace(b"import cut", b"import cat as cut")), "binding-not-read"),
+    # The same name for two functions: in two files, and one of them the first.
+    (dict(gate=GATE + b"\n\ndef cut(v: int) -> int:\n    return v\n"), "name-bound-twice"),
+    (dict(gate=GATE + b"\n\ndef half(v: int) -> int:\n    return v\n"), "name-bound-twice"),
+    (dict(store=THREE["store"].replace(b"cut(v)", b"half(cut(v))") + b"\n\ndef half(v: int) -> int:\n    return v * 2\n"), "name-bound-twice"),
+    (dict(store=THREE["store"] + b"\n\ndef cut(v: int) -> int:\n    return v\n"), "name-bound-twice"),
+    # A name of Python in one file, which another one defines and calls.
+    (dict(shop=THREE["shop"].replace(b"half", b"len")), "name-bound-twice"),
+    (dict(gate=GATE.replace(b"n + 1", b"abs(n)"), shop=THREE["shop"].replace(b"half", b"abs")), "name-bound-twice"),
+    # A local with the name of a function of another file, as it is and as it is written there now.
+    (dict(store=THREE["store"].replace(b"import cut", b"import cut as c").replace(b"cut(v)", b"c(v)").replace(b"v: int", b"cut: int").replace(b"c(v)", b"c(cut)")), "name-bound-twice"),
+    (dict(store=THREE["store"].replace(b"from shop import cut", b"import shop").replace(b"cut(v)", b"shop.cut(cut)").replace(b"v: int", b"cut: int")), "name-bound-twice"),
+    (dict(store=THREE["store"].replace(b"from shop import cut", b"import shop").replace(b"cut(v)", b"shop.cut(v)").replace(b"v: int", b"shop: int").replace(b"(v)", b"(shop)")), "binding-not-read"),
+    (dict(store=THREE["store"].replace(b"from shop import cut", b"import shop").replace(b"cut(v)", b"cut(v)")), "unsupported-effects-or-types"),
+]
+
 
 TAKES = b"from store import push\n\n\ndef f(n: int) -> int:\n    return push(n) + 1\n"
 GIVES = b"def push(v: int) -> int:\n    return v * 2\n"
@@ -211,6 +241,12 @@ def answers(s):
     for name in ("push", "store_push", "store.other", "store"):
         info, result = s.strict_candidate(DOTTED, modules={"store": STORE}, summaries=listed(dict(said, consumer=dict(said["consumer"], name=name))), module="gate")
         assert result is None and info["reason"] == "summary-refused", (name, info)
+    assert s.strict_candidate(GATE, modules={"store": THREE["store"], "shop": THREE["shop"]}, module="gate")[1] is not None
+    for changed, reason in DEEP:
+        assert all(changed[k] != THREE[k] for k in changed), changed
+        files = {**THREE, **changed}
+        info, result = s.strict_candidate(files.pop("gate"), modules=files, module="gate")
+        assert result is None and info["reason"] == reason, (changed, info["reason"], info.get("detail"))
     # Two calls that would have one name: `a_b.c` and `a.b_c`.
     info, result = s.strict_candidate(b"import a, a_b\n\n\ndef f(n: int) -> int:\n    return a_b.c(n) + a.b_c(n)\n",
                                       modules={"a": b"def b_c(n: int) -> int:\n    return n\n", "a_b": b"def c(n: int) -> int:\n    return -n\n"}, module="gate")
@@ -281,7 +317,48 @@ def same_as_apart(composed, there, calls):
         assert ends[0] == ends[1], (fn, setup, args, ends)
 
 
+def at_random(seed, files):
+    """Functions made at random, each in a file at random, called by its name, by another one or by its module: what is put together
+    does what the files do. How many were put together, and why the others were not."""
+    import random
+    from collections import Counter
+    from pastalean.modules import Refused, compose
+    from test_strict_blocks import Bodies
+    rand, why, done = random.Random(seed), Counter(), 0
+    maker = Bodies(random.Random(seed))
+    for _ in range(files):
+        try:
+            text, calls = maker.file()
+        except RecursionError:  # An expression that has no end.
+            continue
+        tree, texts, home = ast.parse(text), {}, {}
+        for fn in tree.body:
+            # A function calls those before it: the files are in the same order, so none import each other.
+            home[fn.name] = "here_" if fn is tree.body[-1] else f"m{rand.randint(max([0, *(int(m[1:]) for m in home.values())]), 3)}"
+            taken, body = {}, fn
+            for n in ast.walk(body):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and home.get(n.func.id, home[fn.name]) != home[fn.name]:
+                    f, m = n.func.id, home[n.func.id]
+                    taken.setdefault(f, rand.choice([(f"from {m} import {f}", f), (f"from {m} import {f} as a_{f}", f"a_{f}"), (f"import {m}", f"{m}.{f}"), (f"import {m} as k{m}", f"k{m}.{f}")]))
+                    n.func = ast.parse(taken[f][1], mode="eval").body
+            lines, bodies = texts.setdefault(home[fn.name], (set(), []))
+            lines |= {line for line, _ in taken.values()}
+            bodies.append(ast.unparse(body))
+        made = {m: ("\n".join(sorted(lines)) + "\n\n\n" + "\n\n\n".join(bodies) + "\n").encode() for m, (lines, bodies) in texts.items()}
+        source = made.pop("here_")
+        try:
+            whole = compose(source, made, None, "here_")[0]
+        except Refused as no:
+            why[no.reason] += 1
+            continue
+        done += len(made) > 0
+        same_as_apart(whole, run_apart(source, made, calls), [("entry", setup, args) for setup, args in calls])
+    return done, why
+
+
 def main():
+    done, why = at_random(int((sys.argv + [11])[1]), 400)
+    assert done > 150 and set(why) <= {"name-bound-twice"}, (done, why)
     ints, one = "live-int-list", "exact-int"
     with Session(target="command", mode="run") as s:
         answers(s)
@@ -333,8 +410,29 @@ def main():
         rows = nursery.pop("rows")
         takes(rows, nursery, listed(summary(rows, nursery["water"], "water", "pour", [ints, one, one], one, "water.pour", writes=[0])),
               [("rounds", f"a={a}", f"a, {n}") for a, n in (([0, 3, 1], 5), ([], 2), ([9], 1), ([-4, 0], 3))])
+        counter, oven, flour = ((HERE / "bakery" / f"{n}.py").read_bytes() for n in ("counter", "oven", "flour"))
+        # Refused by the rules on one file, not by what puts them together: called with one list for both, the loop never ends.
+        info, result = s.strict_candidate(counter, modules={"oven": oven, "flour": flour}, module="counter")
+        assert result is None and "loop-with-calls" in info["detail"], info
+        kneads = [("morning", "a=[];b=[2, 5]", "a, b"), ("morning", "a=[7];b=[]", "a, b"), ("morning", "a=[1, 2];b=[1, 2]", "a, b"), ("morning", "a=[1, 2]", "a, a")]
+        same_as_apart(info["composed"]["text"], run_apart(counter, {"oven": oven, "flour": flour}, []), kneads[:3])
+        counter = (HERE / "bakehouse" / "counter.py").read_bytes()
+        info = takes(counter, {"oven": oven, "flour": flour}, None, kneads,
+                     [("(3 : Int)", "(4 : Int)")])
+        assert {m: x["functions"] for m, x in info["modules"].items()} == {"oven": ["batch"], "flour": ["scoop", "weigh"]} and len(info["supposed"]) == 2, info
+        # The summary is of the function that the first file takes, and what it does in the third file is seen.
+        flat, deep = oven.replace(b"trays: list[int], loaves: int", b"trays, loaves").replace(b"weigh(loaves))", b"weigh(loaves))\n    empty(trays)").replace(b"weigh\n", b"weigh, empty\n"), \
+            flour + b"\n\ndef empty(trays: list[int]) -> None:\n    trays.pop()\n"
+        for cuts, reason in ([0], None), ([], "summary-disagrees"):
+            info, result = s.strict_candidate(counter, modules={"oven": flat, "flour": deep}, module="counter",
+                                              summaries=listed(summary(counter, flat, "oven", "batch", [ints, one], one, appends=[0], cuts=cuts)))
+            assert (result is None) == bool(reason) and info.get("reason") == reason, info
+        harbor = {n: (HERE / "harbor" / f"{n}.py").read_bytes() for n in ("pier", "crane", "ledger")}
+        info = takes(harbor.pop("pier"), harbor, None, [("unload", "a=[3, 8];b=[]", "a, b, 9"), ("unload", "a=[3, 8];b=[]", "a, b, 7"), ("unload", "a=[];b=[1]", "a, b, 7"),
+                                                        ("unload", "a=[2, 5]", "a, a, 5")])
+        assert "    note(book, crate)" in info["composed"]["text"] and info["composed"]["text"].count("def note(") == 1, info
         count = compared(programs)
-    print(f"files that import passed: {len(programs)} taken, {count} calls as in Python, {len(REFUSED) + len(BINDINGS) + len(ATTACKS) + 9} refused")
+    print(f"files that import passed: {done} made at random and put together, {len(programs)} taken, {count} calls as in Python, {len(REFUSED) + len(BINDINGS) + len(DEEP) + len(ATTACKS) + 9} refused")
 
 
 if __name__ == "__main__":

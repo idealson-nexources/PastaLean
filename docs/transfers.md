@@ -33,4 +33,5 @@
 | `while`, with a proof that it ends | `thaw`, `meeting` | both taken by `blocks`, unchanged |
 | `list[bool]` | `lamp_row`, `attendance` | chosen; the rule is not written yet. Written without this form, both are taken |
 | `import m` and `m.f(x)` | `tests/modules/clinic`, `tests/modules/nursery` | both taken, unchanged; `nursery` with a summary for `water.pour` |
-| a module that imports another one | `tests/modules/bakery`, `tests/modules/harbor` (which needs `m.f(x)` too, and reaches one module by two ways) | chosen; the rule is not written yet |
+| a module that imports another one | `tests/modules/bakery`, `tests/modules/harbor` (which needs `m.f(x)` too, and reaches one module by two ways) | `harbor` is taken, unchanged. `bakery` is put together and stays refused, rightly: with one list for `trays` and `orders`, its loop never ends |
+| the same | `tests/modules/bakehouse` | written after the rule, in the place of `bakery`; the rule was not changed for it |

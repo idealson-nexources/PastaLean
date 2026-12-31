@@ -16,7 +16,7 @@ very texts, and nothing else writes in the modules.
 
 ## What is read
 
-- At the top of `source`: `from m import f`, `from m import f as g`, `import m`, `import m as n`, then functions. One step: a module that imports is refused.
+- At the top of `source`: `from m import f`, `from m import f as g`, `import m`, `import m as n`, then functions.
 - `m.f(x)`, where `m` is such a module: `m_f(x)` is written in its place, which has the same length, so that nothing moves. That is what
   Python does: it finds `m`, then `f`, then evaluates the arguments, and nobody binds either again. `m` in any other place is refused
   (`m.f` without a call, `m.f = g`, `s = m`, a parameter or an `except … as m`), and so is a file where the name `m_f` is there already.
@@ -25,6 +25,9 @@ very texts, and nothing else writes in the modules.
 - Refused: `import a.b`, `*`, one function under two names (`f(x)` and `m.f(x)`), an import in a function, a name bound twice, any other statement at the top (so
   `m.f = g` and `f = g`), a name that would find the function of another file (`len` defined in one of them),
   a name with two underscores before it, `int`, `list` or `bool` bound by one of the files, and the names of the modules of Python.
+- A module may import too, in the same ways: `modules` then has each file that is loaded, also one that nothing is taken from, since its import runs. Each
+  function has one name in the composed text, whichever way each file calls it: the one that `source` gives it, or its own. Two functions of one name are refused,
+  and so is a name that a file only has by an import (`from store import cut`, where `store` has it from `shop`).
 - Recursion is refused. Two files that import each other are too, with `recursion` and the way round (`gate -> store -> gate`).
 
 ## The summaries
@@ -58,8 +61,10 @@ types come from: `{"from": "declared"}`, `{"from": "uses"}`, or `callers` as abo
 
 **A summary admits nothing wrong.** It gives types to be tried: the body is read again with them, and each argument must have
 the type of its parameter. What is false is refused, or was of no use. `returns` is not looked at: the rules say themselves which
-exceptions a call raises. The effects are read from above: a list that a call gives back may be each of its arguments. With `entry` from the callers, `info["supposed"]` has "no other caller"; the translation does not rest on it.
+exceptions a call raises. The effects are read from above, in the composed text, so those of a function of a third file count; but `source` and `code` are of the file
+of the function alone: a summary is not stale when a file that this one imports changes: a list that a call gives back may be each of its arguments. With `entry` from the callers, `info["supposed"]` has "no other caller"; the translation does not rest on it.
 
 PastaLean does not open the certificate; `info["summaries"]` repeats the reference.
 
-Tests: `tests/test_modules.py`; `tests/modules/ferry` and `tests/modules/larder` were chosen before the rule, `clinic` and `nursery` before that of `m.f(x)`.
+Tests: `tests/test_modules.py`; `tests/modules/ferry` and `tests/modules/larder` were chosen before the rule, `clinic` and `nursery` before that of `m.f(x)`,
+`bakery` and `harbor` before that of modules that import. Files at random, cut into modules at random, are put together and compared with a real import in CPython.
