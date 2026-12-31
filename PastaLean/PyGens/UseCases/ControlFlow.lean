@@ -276,6 +276,13 @@ partial def bodyMayResize (json : Json) : Bool :=
     | .obj fs => fs.toList.any (fun (_, v) => bodyMayResize v)
     | _ => false)
 
+/-- May an argument of `enumerate` or `zip` change the list that stands before it? The list is read after all arguments. -/
+def iterMayResize (json : Json) : Bool :=
+  let fn := (json.getObjVal? "func").toOption.bind fun f => (f.getObjValAs? String "id").toOption
+  (fn == some "enumerate" || fn == some "zip") &&
+    (((json.getObjValAs? (Array Json) "args").toOption.getD #[]).extract 1 |>.any bodyMayResize)
+      || (fn == some "enumerate" && (json.getObjVal? "keywords").toOption.any bodyMayResize)
+
 /-- The item of turn `i` of a loop over `json`, read in the heap at that turn, with what to bind before the loop.
 `enumerate`, `reversed` and `zip` do not copy what they go through either. `none`: no cell is gone through. -/
 partial def liveIter? (json : Json) (base : Name) (i : Ident) :
@@ -297,10 +304,11 @@ partial def liveIter? (json : Json) (base : Name) (i : Ident) :
   let args := (json.getObjValAs? (Array Json) "args").toOption.getD #[]
   let live ← args.mapM (liveIter? · base i)
   unless live.any Option.isSome do return none
-  let keywords := (json.getObjValAs? (Array Json) "keywords").toOption.getD #[]
+  let keywords := match json.getObjVal? "keywords" with | .ok (.obj named) => named.toList | _ => []
   match fn, args.toList, live.toList with
   | "enumerate", _ :: start, some (binds, step) :: _ =>
-      if keywords.isEmpty then
+      let start := start ++ (keywords.filter (·.1 == "start")).map (·.2)
+      if keywords.all (·.1 == "start") && start.length ≤ 1 then
         let s ← name "from"
         let from_ ← match start.head? with | some e => getCode e `term | none => `(0)
         return some (binds.push (← `(doElem| let $s : Int := $from_)),
@@ -826,7 +834,7 @@ def forSyntax : (kind : SyntaxNodeKind) → Json →
             if (← getHeapMode) then
               -- Under `--heap`, a container held by reference is dereferenced before iterating.
               let i := mkIdent (← freshName (.mkSimple s!"__hc_at_{targetIdent.getId}"))
-              let live? ← if bodyElems.any bodyMayResize then liveIter? iterJson targetIdent.getId i else pure none
+              let live? ← if bodyElems.any bodyMayResize || iterMayResize iterJson then liveIter? iterJson targetIdent.getId i else pure none
               match live? with
               | some (binds, step) =>
                   pure <| binds ++ #[← `(doElem| let mut $i : Nat := 0),

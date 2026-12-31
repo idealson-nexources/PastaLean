@@ -325,6 +325,12 @@ def rangeSyntax : (kind : SyntaxNodeKind) → Json →
       let argCodes ← argsArray.mapM (fun argJson => getCode argJson `term)
       let pyRangeIdent := mkIdent ``pyRange
       let mkRange : Array (TSyntax `term) → PygenM (TSyntax `term) := fun resolved => do
+        -- The arguments run in the order of the source: named, when two of them run something.
+        if 1 < (resolved.filter (syntaxHasLift ·.raw)).size then
+          return ← if let #[start, stop, step] := resolved then
+              if mayFail json then `((← PastaLean.pyRangeM (start := $start) (stop := $stop) (step := $step)))
+              else `($pyRangeIdent (start := $start) (stop := $stop) (step := $step))
+            else `($pyRangeIdent (start := $(resolved[0]!)) (stop := $(resolved[1]!)))
         match resolved.size with
         | 1 => `($pyRangeIdent $(resolved[0]!))
         | 2 => `($pyRangeIdent $(resolved[1]!) $(resolved[0]!))

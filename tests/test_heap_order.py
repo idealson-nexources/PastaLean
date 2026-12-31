@@ -172,6 +172,36 @@ if __name__ == "__main__":
     print(test(a, a))
     print(test([1, 2], [3, 4]))
 ''',
+    # what a loop goes over: its arguments from left to right, before the first turn
+    "source": '''
+def test(a: list[int]) -> int:
+    k = 0
+    for i in range(a.pop(), a.pop(0)):
+        k = k * 3 + i
+    for i in range(a[0], a.pop(), a.pop()):
+        k = k * 3 + i
+    for i, x in enumerate(a, start=a.pop()):
+        k = k * 3 + i * x
+        if len(a) < 5:
+            a.append(i)
+    for i, x in enumerate(a, a.pop(0)):
+        k = k * 3 + i * x
+    return k
+
+def stop(a: list[int], n: int) -> None:
+    for i in range(n):
+        if i == 2:
+            return
+        a.append(i)
+    a.append(9)
+
+if __name__ == "__main__":
+    a = [6, 1, 2, 3, 4, 2, 9, 2]
+    print(test(a))
+    stop(a, 1)
+    stop(a, 3)
+    print(a)
+''',
     # `pop` runs where it is written: what is on its left was read before
     "pop": '''
 def pair(x: int, y: int) -> int:

@@ -946,6 +946,9 @@ def returnSyntax : (kind : SyntaxNodeKind) → Json →
         -- `Unit`/void function but also matches a (mis-)annotated non-`Unit` return type.
         | .null =>
             if (← getValueMutatorContext) then `(doElem| return (default, $(mkIdent `self)))
+            -- In a loop nothing else says what `default` is.
+            else if (← getReturnAnnotation).any fun t => jsonNodeType? t == some "Constant" && t.getObjVal? "value" matches .ok .null then
+              `(doElem| return ())
             else `(doElem| return default)
         | _ =>
             let lowerValue (value : Json) : PygenM (TSyntax `term) := do
