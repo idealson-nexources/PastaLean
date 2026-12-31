@@ -251,6 +251,26 @@
     "b2 = []; seat(b2, 9)",
     "a = []; b2 = [a, a]; seat(b2, 4)"
    ]
+  },
+  {
+   "file": "night_rate.py",
+   "for": "blocks: a parameter that is a truth value",
+   "calls": [
+    "r = [3, 12, 7]; meter(r, True, 8)",
+    "r = [3, 12, 7]; meter(r, False, 8)",
+    "r = []; meter(r, True, 0)",
+    "r = [9223372036854775807, -4]; meter(r, False, 1)"
+   ]
+  },
+  {
+   "file": "draft.py",
+   "for": "blocks: a parameter that is a truth value",
+   "calls": [
+    "n = [1]; draft(n, 4, True)",
+    "n = [1]; draft(n, 4, False)",
+    "n = []; draft(n, 12, True)",
+    "n = []; draft(n, 0, False)"
+   ]
   }
  ]
 }
