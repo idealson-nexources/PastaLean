@@ -330,8 +330,8 @@ def compose(source, modules, summaries, module):
                     lost.append((node.lineno, node.col_offset, f"{at}: {m}: no summary, and no type for " + ", ".join(bare)))
                 continue
             for i, conclusion in enumerate(said[called]["arguments"][:len(node.args)]):
-                kind = TYPES.get(ast.unparse(params[i].annotation)) if params[i].annotation else None
-                if kind and calls.CONCLUSIONS[kind] != conclusion:
+                word = params[i].annotation
+                if word and calls.CONCLUSIONS.get(TYPES.get(ast.unparse(word))) != conclusion:
                     raise Refused("summary-disagrees", f"{at}: {m}: `{params[i].arg}` is declared otherwise than {conclusion}")
                 facts.append(dict(obligation=f"{name}@{node.lineno}:{node.col_offset}/{i}", conclusion=conclusion, source=digest(whole.encode()),
                                   status="verified", certificate=said[called]["certificate"]))

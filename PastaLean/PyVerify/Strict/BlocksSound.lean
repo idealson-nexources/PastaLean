@@ -32,6 +32,7 @@ def Fit (F : Nat → Prop) (q : Bool) (H : Heap V) : Arg → Ty → Prop
   | .int _, .int => True
   | .ints r, .ints => There F q H r
   | .rows r, .rows => RowsThere F q H r
+  | .flag _, .bool => True
   | _, _ => False
 
 /-- What was there is still there, and as it was if it is frozen. -/
@@ -195,15 +196,16 @@ structure Holds (F : Nat → Prop) (q : Bool) (H : Heap V) (k : Known) (r : REnv
 theorem Holds.grows {k : Known} {r : REnv} {w : WEnv} (h : Holds F q H k r w) (g : Grows F H K) : Holds F q K k r w :=
   ⟨fun x hx => (h.refs x hx).grows g, fun x hx => (h.rows x hx).grows g⟩
 
-theorem ints_fit {as : List Arg} {ts : List Ty} (all : ts.all (· == .int) = true) (h : List.Forall₂ (Fit F q H) as ts) :
+theorem ints_fit {as : List Arg} {ts : List Ty} (all : ts.all (fun t => t == .int || t == .bool) = true) (h : List.Forall₂ (Fit F q H) as ts) :
     List.Forall₂ (Fit F false H) as ts := by
   induction h with
   | nil => exact .nil
   | @cons a t _ _ ha _ ih =>
-    simp only [List.all_cons, Bool.and_eq_true, beq_iff_eq] at all
-    obtain ⟨rfl, all⟩ := all
-    refine .cons ?_ (ih all)
-    cases a <;> simp_all [Fit]
+    simp only [List.all_cons, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at all
+    obtain ⟨rfl | rfl, all⟩ := all
+    all_goals
+      refine .cons ?_ (ih all)
+      cases a <;> simp_all [Fit]
 
 variable {T : Table V} {k : Known}
 
@@ -403,7 +405,8 @@ theorem term_good (hT : ∀ f g, k.fn? f = some g → (T f).Good g) (e : Env) (r
       simp only [Term.is, Bool.and_eq_true] at ht
       exact (iha H .int h ht.1 fun x => (hq x).1).bind fun K v g _ =>
         (ihr K .ints (h.grows g) ht.2 fun x => (hq x).2).bind fun _ _ _ _ => good_pure trivial
-    | .int, ht | .ref, ht | .bool, ht | .args [], ht | .args (.ints :: _), ht | .args (.rows :: _), ht => simp [Term.is] at ht
+    | .int, ht | .ref, ht | .bool, ht | .args [], ht | .args (.ints :: _), ht | .args (.rows :: _), ht
+    | .args (.bool :: _), ht => simp [Term.is] at ht
   | ref a rest iha ihr =>
     intro H want h ht hq
     simp only [Term.quiet, Bool.and_eq_true] at hq
@@ -412,16 +415,26 @@ theorem term_good (hT : ∀ f g, k.fn? f = some g → (T f).Good g) (e : Env) (r
       simp only [Term.is, Bool.and_eq_true] at ht
       exact (iha H .ref h ht.1 fun x => (hq x).1).bind fun K v g hc =>
         (ihr K (.args ts) (h.grows g) ht.2 fun x => (hq x).2).bind fun L vs g' hv => good_pure (.cons (hc.grows g') hv)
-    | .ints, ht | .int, ht | .ref, ht | .bool, ht | .args [], ht | .args (.int :: _), ht | .args (.rows :: _), ht =>
-      simp [Term.is] at ht
+    | .ints, ht | .int, ht | .ref, ht | .bool, ht | .args [], ht | .args (.int :: _), ht | .args (.rows :: _), ht
+    | .args (.bool :: _), ht => simp [Term.is] at ht
   | rows x rest ihr =>
     intro H want h ht hq
     match want, ht with
     | .args (.rows :: ts), ht =>
       simp only [Term.is, Bool.and_eq_true] at ht
       exact (ihr H (.args ts) h ht.2 hq).bind fun L vs g hv => good_pure (.cons ((h.rows x (by simpa using ht.1)).grows g) hv)
-    | .ints, ht | .int, ht | .ref, ht | .bool, ht | .args [], ht | .args (.int :: _), ht | .args (.ints :: _), ht =>
-      simp [Term.is] at ht
+    | .ints, ht | .int, ht | .ref, ht | .bool, ht | .args [], ht | .args (.int :: _), ht | .args (.ints :: _), ht
+    | .args (.bool :: _), ht => simp [Term.is] at ht
+  | holds a rest iha ihr =>
+    intro H want h ht hq
+    simp only [Term.quiet, Bool.and_eq_true] at hq
+    match want, ht with
+    | .args (.bool :: ts), ht =>
+      simp only [Term.is, Bool.and_eq_true] at ht
+      exact (iha H .bool h ht.1 fun x => (hq x).1).bind fun K v g _ =>
+        (ihr K (.args ts) (h.grows g) ht.2 fun x => (hq x).2).bind fun L vs _ hv => good_pure (.cons trivial hv)
+    | .ints, ht | .int, ht | .ref, ht | .bool, ht | .args [], ht | .args (.int :: _), ht | .args (.ints :: _), ht
+    | .args (.rows :: _), ht => simp [Term.is] at ht
 
 /-- What is done where a path ends is good: in a function that gives `res`, or in a turn. -/
 structure Ends.Good {γ : Type} (F : Nat → Prop) (q : Bool) (P : Heap V → γ → Prop) (res : Res) (t : Bool) (E : Ends V γ) : Prop where
@@ -637,7 +650,7 @@ theorem slot_fit {args : List Arg} {ts : List Ty} (h : List.Forall₂ (Fit F q H
 theorem fn_good (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn? f = some g → (T f).Good g) (fn : Fn)
     (hp : fn.plain = true) (ht : fn.typed fns = true) : (fn.meaning T).Good fn := by
   intro F H args hargs
-  have start : Holds F false H ⟨Lists.slots .int fn.params, [], Lists.slots .ints fn.params, Lists.slots .rows fn.params, fns⟩
+  have start : Holds F false H ⟨Lists.slots .int fn.params, Lists.slots .bool fn.params, Lists.slots .ints fn.params, Lists.slots .rows fn.params, fns⟩
       (argRefs args) (argRows args) := by
     constructor <;> intro x hx <;> obtain ⟨a, ha, hf⟩ := slot_fit hargs hx <;> cases a <;> simp only [Fit] at hf
     · simpa [argRefs, ha] using hf

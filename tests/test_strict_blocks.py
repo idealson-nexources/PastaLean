@@ -62,6 +62,13 @@ ADMITTED = [
                                 "let p'_part_1 := (← PastaLean.popItemM readings (-1 : Int))\n                  let _ ← next_high limits"),
                                ("pure false", "pure true"), ("p'_part_0 < p'_part_1", "p'_part_1 < p'_part_0")]),
     (*transfer("podium"), [("p'_part_1 > p'_part_2", "p'_part_0 > p'_part_2"), ("p'_part_2 ≥", "p'_part_2 >")]),
+    # A parameter that is a truth value: read, changed by a loop, given to a function by its name, a comparison and a constant.
+    (*transfer("night_rate"), [("pyTruthy night then", "pyTruthy !night then"), ("(2 : Int) *ₚ", "(3 : Int) *ₚ")]),
+    (*transfer("draft"), [("!PastaLean.pyTruthy sealed)", "sealed)"), ("!PastaLean.pyTruthy done", "done"), ("urgent ||", "urgent &&")]),
+    ("def odd(b: bool, n: int) -> bool:\n    for i in range(n):\n        b = not b\n    return b\n\n"
+     "def f(xs: list[int], b: bool, n: int) -> bool:\n    if odd(n > 2, n) and odd(True, 2) or odd(b, len(xs)):\n        xs.append(n)\n    b = not b\n    return b\n",
+     [("a=[]", "a, True, 3"), ("a=[]", "a, False, 0"), ("a=[1]", "a, False, 4"), ("a=[1]", "a, True, 1")],
+     [("n > (2 : Int)", "n > (3 : Int)"), ("odd b ", "odd (!b) "), ("odd Bool.true", "odd Bool.false")]),
     # Truth values that a loop over a growing list changes, with integers between them; one bound in a branch.
     ("def flags(xs: list[int], n: int) -> bool:\n    a = n > 0\n    k = 0\n    b: bool = False\n    for x in xs:\n        a, b = b, a\n"
      "        k += 1\n        if a or k > n:\n            b = not b\n        c = a and b\n        if len(xs) < 5 and not c:\n            xs.append(k)\n"
@@ -163,7 +170,14 @@ KEPT_OUT = [
     (LOOP.format("x in xs", "b = x > 0\n        xs.append(b)"), "name-or-type"),
     (LOOP.format("x in xs", "b = x > 0").replace("return k", "return k if b else 0"), "IfExp"),
     (LOOP.format("x in xs", "b = x > 0").replace("    return k", "    if b:\n        k = 1\n    return k"), "unbound name b"),
-    ("def f(xs: list[int], b: bool) -> int:\n    xs[0] = 1\n    return 1 if b else 0\n", ""),
+    ("def f(xs: list[int], b: bool) -> int:\n    xs[0] = 1\n    return 1 if b else 0\n", "IfExp"),
+    # A truth value is no integer here, and an integer is no truth value; a name keeps its kind.
+    ("def f(xs: list[int], b: bool) -> int:\n    xs[0] = 1\n    return len(xs) + b\n", "name-or-type"),
+    ("def f(xs: list[int], b: bool) -> bool:\n    xs[0] = 1\n    return b == True\n", "name-or-type"),
+    ("def f(xs: list[int], b: bool) -> int:\n    b = 3\n    return len(xs)\n", "type of a local"),
+    ("def g(b: bool) -> bool:\n    return not b\n\ndef f(xs: list[int], n: int) -> bool:\n    xs[0] = 1\n    return g(n)\n", "f@6:11/0: exact-bool"),
+    ("def g(n: int) -> int:\n    return n\n\ndef f(xs: list[int], b: bool) -> int:\n    xs[0] = 1\n    return g(b)\n", "f@6:11/0: exact-int"),
+    ("def f(xs: list[int], b: bool | None) -> int:\n    xs[0] = 1\n    return 1\n", ""),
     ("def f(xs: list[bool]) -> None:\n    for i in range(len(xs)):\n        xs[i] = not xs[i]\n", ""),
     ("def f(xs: list[int], n: int) -> int:\n    xs[0] = 1\n    if n:\n        return 1\n    return 0\n", "name-or-type"),
     # A comparison of three parts whose middle binds a name, or that is no comparison of integers.
@@ -281,7 +295,7 @@ class Bodies(Maker):
     def function(self, name, result, lists=False):
         self.lists, self.count = lists, 0
         done, self.done = self.done, [] if lists else self.done
-        kinds = [self.rand.choice(["int", "ints", "ints"]) for _ in range(self.rand.randrange(1, 4))]
+        kinds = [self.rand.choice(["int", "ints", "ints", "bool"]) for _ in range(self.rand.randrange(1, 4))]
         env = {f"p{i}": k for i, k in enumerate(kinds)}
         words = {"int": "int", "ints": "list[int]", "bool": "bool"}
         lines = self.block(env, 0, 0)
@@ -309,6 +323,8 @@ class Bodies(Maker):
             for i, k in enumerate(kinds):
                 if k == "int":
                     args.append(str(self.rand.choice([-3, -1, 0, 1, 2, 5, 10 ** 20])))
+                elif k == "bool":
+                    args.append(self.rand.choice(["True", "False"]))
                 elif made and self.rand.randrange(3) == 0:
                     args.append(made[0].split("=")[0])
                 else:

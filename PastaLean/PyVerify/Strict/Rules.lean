@@ -16,7 +16,7 @@ set_option linter.unusedSectionVars false
 namespace PastaLean.Strict
 open PastaLean
 
-inductive Ty | int | ints | rows
+inductive Ty | int | ints | rows | bool
   deriving Repr, DecidableEq, Inhabited
 
 /-- A list of integers: a parameter, or the element `k` of a parameter that is a list of lists. -/
@@ -47,8 +47,11 @@ structure Fn where
 
 /-! ## Meaning on the heap -/
 
-inductive Arg | int (n : Int) | ints (r : Ref (List Int)) | rows (r : Ref (List (Ref (List Int))))
+inductive Arg | int (n : Int) | ints (r : Ref (List Int)) | rows (r : Ref (List (Ref (List Int)))) | flag (b : Bool)
   deriving Inhabited
+
+/-- A truth value among the integers of a program. -/
+def ofFlag (b : Bool) : Int := if b then 1 else 0
 
 def Op.eval : Op → Int → Int → Int
   | .add, a, b => a + b | .sub, a, b => a - b | .mul, a, b => a * b
@@ -166,6 +169,7 @@ def reach (x : Nat) : List Place → Nat
 def typeFacts (places : List Place) : Nat → List Ty → List Fact
   | _, [] => []
   | x, .int :: rest => .exactInt x :: typeFacts places (x + 1) rest
+  | x, .bool :: rest => typeFacts places (x + 1) rest
   | x, .ints :: rest => .intList x :: typeFacts places (x + 1) rest
   | x, .rows :: rest =>
     (if reach x places = 0 then [.rowList x] else [.rowList x, .edges x (reach x places)])

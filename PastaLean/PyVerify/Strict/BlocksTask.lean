@@ -34,7 +34,7 @@ inductive Kind | int | ints | rows | bool
 /-- Evaluated twice, it is as evaluated once: a chain with such middles is an `and`. -/
 def simple (j : Json) : Bool := kind j == "Name" || kind j == "Constant"
 
-def Kind.of : Ty → Kind | .int => .int | .ints => .ints | .rows => .rows
+def Kind.of : Ty → Kind | .int => .int | .ints => .ints | .rows => .rows | .bool => .bool
 
 structure Reader where
   function : String
@@ -104,7 +104,7 @@ def Term.text : Term → String
   | .len a => s!"len({a.text})" | .rowCount x => s!"len(v{x})"
   | .item a k => s!"{a.text}[{k.text}]" | .pop a k => s!"{a.text}.pop({k.text})" | .row x k => s!"v{x}[{k.text}]"
   | .new a => s!"[{a.text}]" | .call f a => s!"f{f}({a.text})"
-  | .nil => "" | .int a rest | .ref a rest => s!"{a.text}, {rest.text}" | .rows x rest => s!"v{x}, {rest.text}"
+  | .nil => "" | .int a rest | .ref a rest | .holds a rest => s!"{a.text}, {rest.text}" | .rows x rest => s!"v{x}, {rest.text}"
   | .truth b => if b then "True" else "False"
   | .cmp o a b => s!"({a.text} {o.sign} {b.text})"
   | .flag x => s!"v{x}"
@@ -218,6 +218,7 @@ partial def readArgs (j : Json) (g : Named) : R Term := do
     | .int => let v ← readInt a; return (Term.int v ·)
     | .ints => let v ← readRefTerm a; return (Term.ref v ·)
     | .rows => let x ← slotAs a .rows; return (Term.rows x ·)
+    | .bool => let v ← readBool a; return (Term.holds v ·)
   return terms.foldr (· ·) .nil
 end
 
@@ -411,8 +412,10 @@ def Block.size : Block → Nat
   | .loopElse _ _ _ a k b => a.size + k.size + b.size + 1
   | _ => 1
 
+def isBool (j : Json) : Bool := kind j == "Name" && text j "id" == "bool"
+
 def readRes (j : Json) : Read Res :=
-  if isInt j then .ok .int else if isInts j then .ok .ref else if kind j == "Name" && text j "id" == "bool" then .ok .bool
+  if isInt j then .ok .int else if isInts j then .ok .ref else if isBool j then .ok .bool
   else if kind j == "Constant" && isEmpty (field j "value") then .ok .none else .error "return type"
 
 /-- All the functions of the module, in the order `order`, which the certificate gives. -/
@@ -427,7 +430,7 @@ def readFile (ir : Json) (order : Array String) : Read File := do
     let some f := body.find? (text · "name" == name) | throw "order"
     let h ← readFunction f
     for n in h.names do if module.contains n then throw s!"name-capture: {n}"
-    let types ← h.types
+    let types ← h.annotations.mapM fun j => if isBool j then .ok .bool else readTy j
     let start : Reader := { function := name, names := h.names.zip (types.map .of), bound := List.range types.size, before := file.fns, module }
     let (part, s) ← (readParts h.body).run start
     let fn : Fn := ⟨types.toList, ← readRes h.returns, part .ret⟩
@@ -440,7 +443,7 @@ def readFile (ir : Json) (order : Array String) : Read File := do
 
 def Term.any (p : Term → Bool) (a : Term) : Bool := p a || match a with
   | .neg a | .pow a _ | .len a | .new a | .call _ a | .row _ a | .rows _ a | .not a | .last _ a => a.any p
-  | .bin _ a b | .bits _ a b | .item a b | .int a b | .ref a b | .quo a b | .rem a b | .pop a b | .cmp _ a b | .both a b
+  | .bin _ a b | .bits _ a b | .item a b | .int a b | .ref a b | .holds a b | .quo a b | .rem a b | .pop a b | .cmp _ a b | .both a b
   | .either a b | .chain a b | .link _ a b => a.any p || b.any p
   | _ => false
 
@@ -524,8 +527,8 @@ def resField : Res → Name
 private def refOf (t : Lean.Expr) : Lean.Expr := mkApp (mkConst ``Ref) t
 private def listOf (t : Lean.Expr) : Lean.Expr := mkApp (mkConst ``List [.zero]) t
 private def leanTy : Ty → Lean.Expr
-  | .int => mkConst ``Int | .ints => refOf (listOf (mkConst ``Int)) | .rows => refOf (listOf (refOf (listOf (mkConst ``Int))))
-private def argOf : Ty → Name | .int => ``Arg.int | .ints => ``Arg.ints | .rows => ``Arg.rows
+  | .bool => mkConst ``Bool | .int => mkConst ``Int | .ints => refOf (listOf (mkConst ``Int)) | .rows => refOf (listOf (refOf (listOf (mkConst ``Int))))
+private def argOf : Ty → Name | .int => ``Arg.int | .ints => ``Arg.ints | .rows => ``Arg.rows | .bool => ``Arg.flag
 
 private def withArgs {α : Type} [Inhabited α] (fn : Fn) (k : Array Lean.Expr → Lean.Expr → MetaM α) : MetaM α :=
   withLocalDeclsD (fn.params.toArray.mapIdx fun i t => (Name.mkSimple s!"x{i}", fun _ => pure (leanTy t))) fun xs => do

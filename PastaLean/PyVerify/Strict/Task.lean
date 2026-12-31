@@ -1215,11 +1215,11 @@ def proveSame (f : Name) (source : Source) (mode : Mode) (val : Name) : MetaM (S
   let argTy := if mode == .heap then ``Arg else ``Plain
   let decls := params.toArray.mapIdx fun i t =>
     let ty := match mode, t with
-      | _, .int => mkConst ``Int
+      | _, .int => mkConst ``Int | _, .bool => mkConst ``Bool
       | .heap, .ints => ref ints | .heap, .rows => ref (list (ref ints))
       | .value, .ints => ints | .value, .rows => list ints
     (Name.mkSimple s!"x{i}", fun (_ : Array Lean.Expr) => pure ty)
-  let ctor (t : Ty) : Name := argTy ++ (match t with | .int => `int | .ints => `ints | .rows => `rows)
+  let ctor (t : Ty) : Name := argTy ++ (match t with | .int => `int | .ints => `ints | .rows => `rows | .bool => `flag)
   if let .shelves fn := source then
     return ← shelfStatement f fn val fun xs left right => do
       Meta.check right

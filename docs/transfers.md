@@ -20,4 +20,4 @@
 | a comparison of three parts or more, whose middle may write | `thermostat`, `podium` | all taken by `blocks`, unchanged |
 | `^`, `&`, `\|`, `~`, `<<`, `>>`, `**` | `flag_word`, `dice` | all taken by `blocks`, unchanged |
 | a loop that names each list of a list of lists | `pantry`, `benches` | chosen; the rule is not written yet |
-| a parameter that is a truth value | `night_rate`, `draft` | chosen; the rule is not written yet |
+| a parameter that is a truth value | `night_rate`, `draft` | both taken by `blocks`, unchanged |

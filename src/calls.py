@@ -11,6 +11,8 @@ from .strict import FIXED, SIGNS, TYPES, Outside, signature, span
 
 FACTS_SCHEMA = 1
 CONCLUSIONS = {"int": "exact-int", "ints": "live-int-list", "rows": "live-list-of-int-lists"}
+#: What is asked of an argument; no fact of a file gives a truth value.
+ASKED = {**CONCLUSIONS, "bool": "exact-bool"}
 #: The facts of the entry besides the types of its parameters, in the order of `CallsTask.lean`.
 ORDER = ("builtin-len", "builtin-ValueError", "append-succeeds", "allocation-unobserved", "functions-kept", "calls-succeed")
 RESULTS = {"int": "int", "list[int]": "ints", "None": None}
@@ -151,12 +153,12 @@ def prepare(tree, entry, facts, source, types):
 class Reading:
     """One function, numbered as `Calls.Fn`: the text of its body, its writes, the obligations of its calls."""
 
-    results = RESULTS
+    results, types = RESULTS, TYPES
 
     def __init__(self, fn, before, module):
         self.fn, self.before, self.module = fn, before, module
         self.names = signature(fn)
-        self.kinds = {a.arg: TYPES.get(ast.unparse(a.annotation)) if a.annotation else None for a in fn.args.args}
+        self.kinds = {a.arg: self.types.get(ast.unparse(a.annotation)) if a.annotation else None for a in fn.args.args}
         if None in self.kinds.values() or fn.returns and ast.unparse(fn.returns) not in self.results:
             raise Outside("type")
         if set(self.names) & module:
@@ -239,7 +241,7 @@ class Reading:
         if None in g.params:        # only `refusals` reads a call of such a function
             raise Outside(f"no type for a parameter of `{node.func.id}`")
         self.seen |= {"functions-kept", "calls-succeed"}
-        asked = [obligation(self.fn.name, node, node.func.id, i, x, CONCLUSIONS[k])
+        asked = [obligation(self.fn.name, node, node.func.id, i, x, ASKED[k])
                  for i, (x, k) in enumerate(zip(g.arguments, g.params))]
         self.obligations += asked
         said = ""
@@ -248,7 +250,8 @@ class Reading:
                 raise Outside("Starred")
             if self.kind(a) != k:
                 raise Unjustified(f"{o['id']}: {o['conclusion']}", o)
-            said += (self.integer(a) if k == "int" else self.list(a) if k == "ints" else self.slot(a, "rows")) + ", "
+            said += (self.integer(a) if k == "int" else self.list(a) if k == "ints" else
+                     self.truth(a) if k == "bool" else self.slot(a, "rows")) + ", "
         return f"f{list(self.before).index(node.func.id)}({said})"
 
     def bind(self, node, kind):
@@ -337,7 +340,7 @@ def propose(tree, entry=None, rule="calls", reading=None, order=ORDER):
     for fn in functions.values():
         before[fn.name] = (reading or Reading)(fn, dict(before), set(functions))
     main = before[entry]
-    facts = [[CONCLUSIONS[k], i] for i, k in enumerate(main.params)]
+    facts = [[ASKED[k], i] for i, k in enumerate(main.params)]
     seen = set().union(*(r.seen for r in before.values()))
     facts += [[f] for f in order if f in seen]
     obligations = [o for r in before.values() for o in r.obligations]

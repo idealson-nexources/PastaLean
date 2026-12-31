@@ -290,7 +290,7 @@ class Maker:
             return None
         name, params, _ = self.rand.choice(able)
         rows = [n for n, t in env.items() if t == "rows"]
-        return f"{name}({', '.join(self.integer(env, depth + 1) if t == 'int' else self.ints(env, depth + 1) if t == 'ints' else self.rand.choice(rows) for t in params)})"
+        return f"{name}({', '.join(self.integer(env, depth + 1) if t == 'int' else self.ints(env, depth + 1) if t == 'ints' else self.truth(env, depth + 1) if t == 'bool' else self.rand.choice(rows) for t in params)})"
 
     def function(self, name, result):
         kinds = [self.rand.choice(["int", "ints", "ints", "rows"]) for _ in range(self.rand.randrange(1, 4))]

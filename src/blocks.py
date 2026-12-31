@@ -26,7 +26,7 @@ def simple(node):
 class Reading(calls.Reading):
     """One function, numbered as `Blocks.Fn`. `bound` has the names that every path to this point has bound."""
 
-    results = RESULTS
+    results, types = RESULTS, TYPES | {"bool": "bool"}
 
     def steps(self, body):
         self.bound = set(self.names)
@@ -58,7 +58,7 @@ class Reading(calls.Reading):
             match n:
                 case ast.Call(ast.Attribute()) | ast.Assign([ast.Subscript()]) | ast.AugAssign(ast.Subscript()):
                     return False
-                case ast.Call(ast.Name(f)) if f in self.before and any(k != "int" for k in self.before[f].params):
+                case ast.Call(ast.Name(f)) if f in self.before and any(k not in ("int", "bool") for k in self.before[f].params):
                     return False
         return True
 
@@ -177,7 +177,7 @@ class Reading(calls.Reading):
             case ast.Assign([x], e) | ast.AnnAssign(x, _, e, 1) if e is not None:
                 kind = self.kind(e)
                 if kind not in ("int", "ints", "bool") or isinstance(node, ast.AnnAssign) and \
-                        (TYPES | {"bool": "bool"}).get(ast.unparse(node.annotation)) != kind:
+                        self.types.get(ast.unparse(node.annotation)) != kind:
                     raise Outside("type of a local")
                 e = dict(int=self.integer, ints=self.list, bool=self.truth)[kind](e)
                 return f"{self.bind(x, kind)} = {e}; "

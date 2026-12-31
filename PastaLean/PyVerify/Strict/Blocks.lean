@@ -38,7 +38,7 @@ inductive Term
   | len (xs : Term) | rowCount (x : Nat) | item (xs k : Term) | pop (xs k : Term)
   | row (x : Nat) (k : Term) | new (items : Term)
   | call (f : Nat) (args : Term)
-  | nil | int (a : Term) (rest : Term) | ref (a : Term) (rest : Term) | rows (x : Nat) (rest : Term)
+  | nil | int (a : Term) (rest : Term) | ref (a : Term) (rest : Term) | rows (x : Nat) (rest : Term) | holds (a : Term) (rest : Term)
   | truth (b : Bool) | cmp (o : Rel) (a b : Term)
   | not (a : Term) | both (a b : Term) | either (a b : Term)
   /-- A truth value in a variable. -/
@@ -131,7 +131,6 @@ def spot (xs : List Int) (k : Int) : Nat := (if k < 0 then k + xs.length else k)
 /-! The state of a loop. `Slots` holds the names alone; `Tup B` the names, then something more. -/
 
 /-- A truth value as the environment holds it. -/
-def ofFlag (b : Bool) : Int := if b then 1 else 0
 def toFlag (n : Int) : Bool := n != 0
 theorem flag_same (b : Bool) : toFlag (ofFlag b) = b := by cases b <;> rfl
 
@@ -247,6 +246,10 @@ def Term.runArgs (T : Table V) (e : Env) (r : REnv) (w : WEnv) : Term → HeapM 
   | .rows x rest => do
     let vs ← rest.runArgs T e r w
     return .rows (w x) :: vs
+  | .holds a rest => do
+    let v ← a.runBool T e r w
+    let vs ← rest.runArgs T e r w
+    return .flag v :: vs
   | _ => misuse
 
 def Term.runInts (T : Table V) (e : Env) (r : REnv) (w : WEnv) : Term → HeapM V (List Int)
@@ -444,20 +447,21 @@ def Term.is (k : Known) : Term → Want → Bool
   | .int a rest, .args (.int :: ts) => a.is k .int && rest.is k (.args ts)
   | .ref a rest, .args (.ints :: ts) => a.is k .ref && rest.is k (.args ts)
   | .rows x rest, .args (.rows :: ts) => k.rows.contains x && rest.is k (.args ts)
+  | .holds a rest, .args (.bool :: ts) => a.is k .bool && rest.is k (.args ts)
   | .nil, .ints => true
   | .int a rest, .ints => a.is k .int && rest.is k .ints
   | _, _ => false
 
-/-- A function that is given integers only reaches no list of its caller. -/
-def Known.apart (k : Known) (f : Nat) : Bool := (k.fn? f).any fun g => g.params.all (· == .int)
+/-- A function that is given integers and truth values only reaches no list of its caller. -/
+def Known.apart (k : Known) (f : Nat) : Bool := (k.fn? f).any fun g => g.params.all fun t => t == .int || t == .bool
 
 /-- The term changes no list that was there before. -/
 def Term.quiet (k : Known) : Term → Bool
   | .pop .. => false
   | .call f as => k.apart f && as.quiet k
   | .neg a | .pow a _ | .len a | .new a | .row _ a | .rows _ a | .not a | .last _ a => a.quiet k
-  | .bin _ a b | .bits _ a b | .quo a b | .rem a b | .item a b | .int a b | .ref a b | .cmp _ a b | .both a b | .either a b
-  | .chain a b | .link _ a b =>
+  | .bin _ a b | .bits _ a b | .quo a b | .rem a b | .item a b | .int a b | .ref a b | .holds a b | .cmp _ a b | .both a b
+  | .either a b | .chain a b | .link _ a b =>
     a.quiet k && b.quiet k
   | _ => true
 
@@ -537,7 +541,7 @@ def Block.typed (res : Res) : Block → Bool → Known → Bool
   | .next, t, _ | .stop, t, _ => t
 
 def Fn.typed (before : List Fn) (fn : Fn) : Bool :=
-  fn.body.typed fn.res false ⟨Lists.slots .int fn.params, [], Lists.slots .ints fn.params, Lists.slots .rows fn.params,
+  fn.body.typed fn.res false ⟨Lists.slots .int fn.params, Lists.slots .bool fn.params, Lists.slots .ints fn.params, Lists.slots .rows fn.params,
     if fn.plain then before else []⟩
 
 def typed : List Fn → Bool

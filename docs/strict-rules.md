@@ -201,6 +201,8 @@ does (an index that nothing keeps inside: here it is an `IndexError`).
 Rule `blocks`, tried when `calls` refuses the file. It has what `calls` has, and besides:
 
 - branches, with a `return` on some of the paths; the result may be `bool`; `and`, `or`, `not`, comparisons;
+- a parameter that is a `bool`, with the fact `exact-bool` in the entry; `f(n > 2)` and `f(not b)` give one. A truth value is
+  no integer here: `n + b`, `b == True` and `f(1)` are refused;
 - `a < f() <= b`, any number of parts: each is evaluated once, and none after a comparison that is false;
 - `//` and `%`, which may raise; `xs[k] = e`, `xs[k] += e`, `xs.pop()`, `xs.pop(k)`, `xs.remove(e)` (`ValueError` when nothing
   is equal to `e`), on a list that has a name or `r[k]`;
@@ -231,7 +233,7 @@ the first does.
 `sum_range` for `range(n)` (`IndexError` when `n` is beyond the list), `sum_swing` for what goes up and comes back, however
 large.
 
-Not read: recursion, `while`, slices, `:=`, a parameter that is a `bool`, a list put in another one, lists other than of integers (so no
+Not read: recursion, `while`, slices, `:=`, a list put in another one, lists other than of integers (so no
 `list[bool]`).
 
 ## What is proved
@@ -252,7 +254,8 @@ What is not proved here:
   translation, not a theorem;
 - that `Flow.value` is what CPython does; `builtin-range` says that `range` is the built-in one;
 - that `Fn.run` is what CPython does: `readRef`, `modifyRef` and `listRefAt` are the runtime of `--heap`;
-- the facts. `exact-int` and `live-int-list` say the exact built-in types: a subclass of `list` with its own
+- the facts. `exact-int`, `exact-bool` and `live-int-list` say the exact built-in types: `True` is no `exact-int`, `1` is no
+  `exact-bool`; a subclass of `list` with its own
   `__len__` satisfies the annotation and not the fact. `builtin-len`, `builtin-ValueError` and
   `append-succeeds` (no memory error) have no counterpart in the theorems.
 - `writes_sound` says of an element `rows[k]` that the cell is one that this place names in some heap, not

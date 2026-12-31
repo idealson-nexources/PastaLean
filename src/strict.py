@@ -517,7 +517,7 @@ def straight(fn):
 
 def labels(facts):
     """The facts without the parameters, in the words of the first witnesses."""
-    order = ["exact-int", "live-int-list", "live-list-of-int-lists", "at-least-edges", "builtin-len",
+    order = ["exact-int", "exact-bool", "live-int-list", "live-list-of-int-lists", "at-least-edges", "builtin-len",
              "builtin-range", "builtin-ValueError", "append-succeeds", "allocation-unobserved", "exact-str",
              "live-dict-of-int-lists", "dict-changes-succeed", "functions-kept", "calls-succeed"]
     result = []

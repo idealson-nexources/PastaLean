@@ -160,6 +160,14 @@ def answers(s):
         info, result = s.strict_candidate(GATE, modules={"store": twice}, module="gate", summaries=listed(
             summary(GATE, twice, "store", "push", ["live-int-list", "exact-int"], "exact-int")))
         assert result is None and info["reason"] == "summary-disagrees", info
+    # A parameter that is a truth value has its type from the text, and a summary may not call it an integer.
+    gate = b"from store import push\n\n\ndef f(xs: list[int], n: int) -> int:\n    return push(xs, n > 2)\n"
+    store = b"def push(xs: list[int], v: bool) -> int:\n    if v:\n        xs.append(1)\n    return len(xs)\n"
+    info, result = s.strict_candidate(gate, modules={"store": store}, module="gate")
+    assert result is not None and [o["conclusion"] for o in info["obligations"]] == ["live-int-list", "exact-bool"], info
+    info, result = s.strict_candidate(gate, modules={"store": store}, module="gate", summaries=listed(
+        summary(gate, store, "store", "push", ["live-int-list", "exact-int"], "exact-int", appends=[0])))
+    assert result is None and info["reason"] == "summary-disagrees" and "`v` is declared otherwise" in info["detail"], info
     for said, reason, part in REFUSED:
         info, result = s.strict_candidate(GATE, modules={"store": STORE}, summaries=said, module="gate")
         assert result is None and info["reason"] == reason and part in str(info.get("detail")), (said, info)

@@ -23,7 +23,7 @@ info, result = session.strict_candidate(source, facts=None, types="rules", entry
 | `function`, `call` | the caller, and the span `[line, column, end line, end column]` of the call, as in `ast` |
 | `callee`, `parameter`, `index`, `argument` | the called function, its parameter, its position, the span of the argument |
 | `declared` | does the parameter have an annotation? |
-| `conclusion` | `exact-int`, `live-int-list` or `live-list-of-int-lists`, of the value of the argument when the call is made; `null` when `declared` is false and no verified fact gives it |
+| `conclusion` | `exact-int`, `live-int-list`, `live-list-of-int-lists` or, where the parameter is annotated, `exact-bool`, of the value of the argument when the call is made; `null` when `declared` is false and no verified fact gives it |
 | `by` | `fact`, `rule`, or `null` when nothing met it |
 | `certificate` | with `by: "fact"`: the reference that the fact gave |
 
@@ -60,7 +60,7 @@ they were annotations. The emitted text is the one of the same file with the ann
 
 A false fact admits nothing wrong. The file is read again with these types, by the proposer and by the backend, and each
 argument must have the type of its parameter by the rules: `note(xs, True)` with a fact that says `exact-int` is refused, for
-`True` is no integer of the fragment. The facts bring what the text lacks; the theorems do not rest on them.
+`True` is no integer of the fragment. No fact of a file may say `exact-bool`: a parameter that is a truth value has its annotation. The facts bring what the text lacks; the theorems do not rest on them.
 
 ## The list of facts
 
