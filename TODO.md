@@ -86,6 +86,10 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **`list[bool]` in the rule `blocks`** (`tests/transfers/lamp_row.py`, `attendance.py`, refused with `list[bool]` in the signature). The meaning
   has one kind of list of values, `Ref (List Int)`: a second one needs its own cells in `Holds`, `Fit` and `Allowed`, terms and steps for its
   items, and an instance for the files that have none.
+  The plan is `docs/flag-lists.md`.
+- **Recursion in the strict rules**: a proof that it ends is not enough. CPython raises `RecursionError` after some 1000 nested calls, and the emitted text does not:
+  `f(5000)` for `1 + f(n - 1)`, `f(2 ** 1200)` for `1 + f(n // 2)` (`tests/test_recursion_depth.py`). A rule has to give a bound on the depth, proved, that who uses the
+  theorem compares with the room that is left; or say that the room is supposed.
 - **More ends of `while`**: a length that goes down with `pop`, a binary search, a step that is a name known to be positive.
 
 - **Five `tests/test_refute.py` cases fail with `PASTALEAN_BACKEND=interpreted`** (the same five before the rule

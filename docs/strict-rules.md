@@ -251,7 +251,7 @@ done only when it is still `none`.
 `sum_range` for `range(n)` (`IndexError` when `n` is beyond the list), `sum_swing` for what goes up and comes back, however
 large.
 
-Not read: recursion, a `while` whose end is not proved, `range` by name (`step=2`), `for a, b in xs`, slices, `:=`, a list put in another one, lists other than of integers (so no
+Not read: recursion (CPython stops it with `RecursionError` at a depth that the emitted text does not have: `tests/test_recursion_depth.py`), a `while` whose end is not proved, `range` by name (`step=2`), `for a, b in xs`, slices, `:=`, a list put in another one, lists other than of integers (so no
 `list[bool]`).
 
 ## Above the functions
