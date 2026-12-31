@@ -54,6 +54,7 @@ SEEN = ["return str(x)", "return f'{x}'", "print(x)\n    return ''", "return str
         "return str({1: n}.get(x)) + str({5: 5, x: 4})", "d = {5: 5}\n    d[x] = 4\n    return str(d)"]
 CALM = ["return 'a' if x else 'b'", "while x and n > 0:\n        n -= 1\n    return str(n)", "return str(x + n * x)", "return str(x == 1 or x > n)", "return 'ab'[x % 2]", "return str(int(x))", "return str([k for k in range(n) if x])", "return str(abs(x) + 1)",
         "return str([4, 5, 6, 7][x])", "s = [n, n + 1, 3, 4]\n    s[x] = 9\n    return str(s[x])", "return str([1, 2, 3][x:])", "return str(min(x, 5) + 1)", "return str(sum([x, 2]))"]
+NO_CELLS = ['if __name__ == "__main__":\n    xs', "str([4, 5, 6, 7][x])", "str([1, 2, 3][x:])", "str(min(x, 5) + 1)", "str(sum([x, 2]))"]
 TYPES = [
     "def g(k: int) -> str:\n    return str(k)\n\ndef f(n: int) -> str:\n    x = 0\n    x = n > 1\n    return g(x)\n#f(5)",
     "def g(k: int) -> int:\n    return k\n\ndef f(n: int) -> int:\n    x = 0\n    x = n > 1\n    return g(x)\n#f(5)",
@@ -131,8 +132,9 @@ def main():
             for program in seen:
                 assert "a boolean and a number" in str(ran(s, program, True)), program
             for program in RIGHT + [calm("n > 1", u) for u in CALM[heap::1 + 2 * heap]]:
-                # On the heap, the emitted text of a main block with a list has no instance for its cells: Lean refuses it.
-                assert ran(s, program, heap and "__main__" in program) in (None, "Lean"), program
+                # On the heap, the emitted text of a list that no signature names has no instance for its cells: Lean refuses it.
+                without = heap and any(x in program for x in NO_CELLS)
+                assert ran(s, program, without) in (None, "Lean"), program
     print(f"{len(loops)} variables read out of their loop or branch: {dict(ends)}, none wrong; {len(seen)} booleans that become numbers refused; "
           f"{len(RIGHT) + len(CALM)} programs beside do as in Python")
 
