@@ -271,6 +271,25 @@
     "n = []; draft(n, 12, True)",
     "n = []; draft(n, 0, False)"
    ]
+  },
+  {
+   "file": "tide_marks.py",
+   "for": "an import without effect above the functions",
+   "calls": [
+    "m = [2]; tide(m, 4, 3)",
+    "m = [100, 1]; tide(m, -2, 2)",
+    "m = []; tide(m, 5, 1)",
+    "m = [1180591620717411303424]; tide(m, 7, 0)"
+   ]
+  },
+  {
+   "file": "cold_shelf.py",
+   "for": "an import without effect above the functions",
+   "calls": [
+    "c = [3, 9, 5]; restack(c, 5)",
+    "c = []; restack(c, 1)",
+    "c = [-4]; restack(c, -4)"
+   ]
   }
  ]
 }
