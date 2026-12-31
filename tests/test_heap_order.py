@@ -395,6 +395,12 @@ if __name__ == "__main__":
             if not run.ok or run.stdout != reference(source):
                 failed.append(f"comparison of several parts with {middle}: expected {reference(source)}, got {run}")
         print("comparisons of several parts agree")
+        # An argument by name that is not read is refused where the loop reads the list at each turn: it was dropped.
+        for over in ("zip(a, b, strict=True)", "enumerate(a, begin=1)"):
+            refused = session.translate(f"def test(a: list[int], b: list[int]) -> int:\n    k = 0\n    for x, y in {over}:\n        a.append(1)\n"
+                                        "        k += x * y\n        if len(a) > 5:\n            break\n    return k\n")
+            if refused.ok or "not supported" not in str(refused.error):
+                failed.append(f"{over}: {refused.error or refused.lean_code[-900:]}")
         for middle in ("(k := a[0])", "(k := a.pop())"):
             refused = session.translate(HEAD + CHAINED.format(middle))
             if refused.ok or "would run twice" not in str(refused.error):

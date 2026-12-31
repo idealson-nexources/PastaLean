@@ -189,6 +189,13 @@ ADMITTED = [
      "        if n % 2 == 0:\n            n = n - 1\n    return n + k\n\ndef h(n: int) -> int:\n    k = 0\n    while n > 0:\n        n //= 2\n        i = 0\n        while i < n:\n            i += 2\n"
      "            k += i\n    return k\n\ndef f(xs: list[int], n: int) -> int:\n    xs.append(h(n))\n    return g(n * 3, 4) + g(n, n)\n",
      [("a=[]", f"a, {n}") for n in (-2, 0, 1, 4, 5, 10, 33)], [("n -ₚ (3 : Int)", "n -ₚ (2 : Int)"), ("k < m", "k ≤ m"), ("pyFloorDiv n (2 : Int)", "pyFloorDiv n (3 : Int)")]),
+    # A minus at the beginning of a line, after a `let`: Lean would read a subtraction.
+    ("def entry(n: int) -> int:\n    v = 7\n    return -~n\n\ndef f(xs: list[int], n: int) -> int:\n    xs.append(entry(n))\n    return ~-1 + entry(-n)\n",
+     [("a=[]", f"a, {n}") for n in (-3, 0, 4)], [("-n - 1", "-n - 2")]),
+    # As values, with the part that ends the loop in the second place, in a chain, and with a shift.
+    ("def g(n: int, m: int) -> int:\n    k = 0\n    while k < m and n > 0:\n        n -= 1\n    while 0 < m < 50:\n        m += 2\n    return n + m\n\ndef h(n: int) -> int:\n"
+     "    k = 0\n    while n > 0:\n        n >>= 1\n        k += 1\n    return k\n\ndef f(xs: list[int], n: int) -> int:\n    xs.append(h(n))\n    return g(n, 7) + g(n, n)\n",
+     [("a=[]", f"a, {n}") for n in (-3, 0, 2, 9, 60)], [("k < m", "k ≤ m +ₚ (1 : Int) *ₚ m"), ("pyShiftRight n (1 : Int)", "pyShiftRight n (2 : Int)"), ("m +ₚ (2 : Int)", "m +ₚ (3 : Int)")]),
 ]
 
 ENDLESS = "a while whose end is not proved"

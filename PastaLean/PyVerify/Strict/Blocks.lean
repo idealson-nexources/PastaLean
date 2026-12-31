@@ -954,6 +954,8 @@ theorem fmod_eq (a b : Int) (h : b ≠ 0) : (a %ₚ b : Int) = a.fmod b := by
 /-- `<<` and `>>` by a number that is written. -/
 theorem shiftLeft_eq (a n : Int) : pyShiftLeft a n = a * 2 ^ n.toNat := rfl
 theorem shiftRight_eq (a n : Int) : pyShiftRight a n = a.fdiv (2 ^ n.toNat) := rfl
+theorem shiftRight_pos (a n : Int) : pyShiftRight a n = a / 2 ^ n.toNat := by
+  rw [shiftRight_eq, Int.fdiv_eq_ediv_of_nonneg _ (Int.pow_nonneg (by omega))]
 theorem pow_eq (a n : Int) : a ^ₚ n = a ^ n.toNat := rfl
 
 theorem floorDivM_eq (a b : Int) :
@@ -1104,13 +1106,13 @@ end
 /-- That a turn of a loop comes nearer to its end, for `lift_while`: on each of its paths. -/
 macro "while_ends" : tactic => `(tactic| (
   intro s s' h
-  simp only [bind, pure, Id.run, Strict.pyAdd_int, Strict.pySub_int, Strict.pyMul_int, floor_pos, Int.reduceLT] at h
+  simp only [bind, pure, Id.run, Strict.pyAdd_int, Strict.pySub_int, Strict.pyMul_int, shiftRight_pos, Int.reduceToNat, Int.reducePow, floor_pos, Int.reduceLT] at h
   (repeat' split at h) <;> first
     | contradiction
     | (injection h with h; subst h
        first
          | omega
-         | (simp only [Strict.pyAdd_int, Strict.pySub_int, Strict.pyMul_int, floor_pos, Int.reduceLT, Bool.and_eq_true,
+         | (simp only [Strict.pyAdd_int, Strict.pySub_int, Strict.pyMul_int, shiftRight_pos, Int.reduceToNat, Int.reducePow, floor_pos, Int.reduceLT, Bool.and_eq_true,
               decide_eq_true_eq] at *
             omega))))
 
@@ -1150,10 +1152,14 @@ simproc_decl liftWhile (Pure.pure (Id.run (forIn Lean.Loop.mk _ _))) := fun e =>
       let lt := mkApp4 (mkConst ``LT.lt [.zero]) int (mkConst ``Int.instLTInt) (at_ s') (at_ s)
       mkForallFVars #[s, s'] (← mkArrow h (mkAnd le lt))
     let goal ← mkFreshExprSyntheticOpaqueMVar less
+    let saved ← Meta.saveState
     let done ← try
-        let (rest, _) ← Elab.runTactic goal.mvarId! (← `(tactic| while_ends))
-        pure rest.isEmpty
+        let stx ← `(tactic| while_ends)
+        let rest ← (Elab.Term.withoutErrToSorry <| Elab.Term.withSynthesize <| Elab.Tactic.run goal.mvarId! <|
+          Elab.Tactic.withoutRecover <| Elab.Tactic.evalTactic stx).run'
+        pure (rest.isEmpty && !(← instantiateMVars goal).hasSorry)
       catch _ => pure false
+    unless done do saved.restore
     if done then
       let proof := mkAppN (mkConst ``lift_while) #[V, σ, μ, s, f, ← instantiateMVars goal]
       let some (_, _, right) := (← instantiateMVars (← inferType proof)).eq? | return .continue
