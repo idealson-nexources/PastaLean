@@ -14,6 +14,7 @@ import re
 import symtable
 
 from .imports import Kept, without_imports
+from .transpile import driver
 from .strict import FIXED, RELATIONS, SIGNS, Outside, digest, lists
 
 OPS = {ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul"}
@@ -413,6 +414,8 @@ def split(session, source: bytes, name: str):
         ir = session.to_json_ir(outline(module, {name, *callees}))
     except NotImplementedError as why:
         return dict(info, reason="outside", detail=f"the module: {why}"), None
+    if driver._LAST_RENAMED:
+        info["renamed"] = dict(driver._LAST_RENAMED)
     verdict = session.certify(ir, certificate, code)
     if not verdict.get("accepted"):
         info["error"] = {k: verdict.get(k) for k in ("stage", "why", "error") if verdict.get(k)}

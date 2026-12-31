@@ -681,6 +681,11 @@ def certified(session, text, info, reject, tree=None):
     if not result.ok or result.degraded or result.counterexamples:
         info["error"] = result.error
         return reject("failed-or-degraded")
+    if changed := trace.pop("renamed", None):
+        info["renamed"] = changed
+        if fixed := sorted(changed.keys() & {n for n, *_ in certificate.get("functions", ())} | changed.keys() & {info.get("name")}):
+            info["detail"] = f"`{fixed[0]}`, a function, has a name that the emitted text uses itself"
+            return reject("name-capture")
     verdict = session.certify(trace["frontend"], certificate, result.lean_code)
     if not verdict.get("accepted"):
         info["error"] = {k: verdict.get(k) for k in ("stage", "why", "error") if verdict.get(k)}

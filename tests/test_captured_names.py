@@ -2,6 +2,7 @@
 Each program does as in Python, or is refused, here or by Lean; it never gives something else (`src/transpile/taken_names.py`, `guardNames`).
 
   python3 test_captured_names.py [SEED [HOW MANY]]"""
+import ast
 import collections
 import contextlib
 import io
@@ -12,7 +13,7 @@ import sys
 
 from pastalean import Session
 from pastalean.backend.lean import run_program
-from pastalean.transpile.taken_names import TAKEN
+from pastalean.transpile.taken_names import TAKEN, Taken, rename
 
 FIRST = ["true", "false", "none", "some", "default", "pure", "throw", "caught", "pyPrintArg", "PastaLean", "Bool", "List", "pyPrintIO", "pyLen", "decide"]
 NAMES = sorted({*TAKEN, *FIRST, *"""pyAppend pyIter pyRange pyTruthy pyIntM pyFloorDiv readRefM modifyRefM allocM getItemM hc_List_Int __hc_l get set modify map mapM filter id hash run max succ zero
@@ -57,6 +58,64 @@ def in_python(text):
     return out.getvalue()
 
 
+#: A program with `T` and `U` for the names, and what becomes of `T`.
+SCOPES = """T = 5
+U = 7
+
+def f(n: int, T: int = 2) -> int:
+    U = n * T
+    def g(k: int) -> int:
+        nonlocal U
+        U += k
+        return U
+    return g(T) + U
+
+def h() -> int:
+    global T
+    T += U
+    return T + sum(T * U for U in range(3)) + f(T=1, n=T)
+
+print(T, U, f(3), f(3, T=4), h(), T, U, [T for T in (1, 2)], (lambda T: T + U)(1), f"{T}{U}", {"T": U})
+del U
+try:
+    print(U)
+except NameError:
+    print(T)
+"""
+
+
+def renaming(rand, many):
+    """The renamed program does the same, for Python; the new names were chosen by the program too, on purpose."""
+    changed = 0
+    for _ in range(many):
+        t = rand.choice(sorted(TAKEN))
+        u = rand.choice([f"v_{t}", f"v_{t}_", rand.choice(sorted(TAKEN - {t}))])
+        text = re.sub(r"\bU\b", u, re.sub(r"\bT\b", t, SCOPES))
+        tree = ast.parse(text)
+        new = rename(tree)
+        assert t in new and not {*new.values()} & {*re.findall(r"\w+", text)}, new
+        assert in_python(ast.unparse(tree)) == in_python(text), (new, text)
+        changed += len(new)
+    for text in ("def f(**k):\n    pass\ntrue = 1\nf(true=2)", "true = 1\nprint(globals())", "from other import true", "class A:\n    none = 1", "true = 1\nf(**{'true': 2})"):
+        try:
+            assert not rename(ast.parse(text)), text
+        except Taken:
+            continue
+        raise AssertionError(text)
+    return changed
+
+
+def in_strict(s):
+    """What is changed is said, and a function is refused: the certificate names it."""
+    source = "def {}(n: int) -> int:\n    {} = n > 3\n    for i in range(n):\n        if i == 2:\n            break\n    else:\n        return 100\n    if {}:\n        return 7\n    return 1\n"
+    info, result = s.strict_candidate(source.format("f", "true", "true").encode())
+    assert result and info["renamed"] == {"true": "v_true"} and info["trace"]["frontend"], info
+    info, result = s.strict_candidate(source.format("f", "a", "a").encode())
+    assert result and "renamed" not in info, info
+    info, result = s.strict_candidate(source.format("true", "a", "a").encode())
+    assert result is None and info["reason"] == "name-capture", info
+
+
 def compared(done, ends):
     """Runs these emitted programs in one file of Lean; one that Lean refuses is looked for by halves."""
     if not done:
@@ -82,6 +141,9 @@ def compared(done, ends):
 def main():
     seed, many = map(int, [*sys.argv[1:], *[7, 120][len(sys.argv) - 1:]])
     rand, ends = random.Random(seed), collections.Counter()
+    print(f"{renaming(rand, 300)} names changed, the programs do the same")
+    with Session(mode="run", best_effort=False) as s:
+        in_strict(s)
     cases = [(p, n) for p in PROGRAMS for n in FIRST[:8]] + [(rand.choice(PROGRAMS), rand.choice(NAMES)) for _ in range(many)]
     for mode, heap, cases in (("run", False, cases), ("run", True, cases[::3]), ("prove", False, cases[1::4])):
         done = []

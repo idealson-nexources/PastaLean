@@ -299,7 +299,11 @@ with the term (`PastaLean/ReadAgain.lean`), but for parentheses, and for the sco
 same where one could be read for the other are refused by the check, as far as `binders` and `scopes` know what a term binds. Of a text that can be read in several ways, one that agrees is enough, and `Libraries` is not opened as in the file: a reading that differs by a notation could be missed.
 
 A variable of the program with a name that the generator writes itself, `true`, `none`, `List` or `caught`, would be read for it: `f(False, [1, 5])` was 100 and not 0 for a parameter `true` and a `for … else`. The front
-end gives such a variable, parameter or function another name (`src/transpile/taken_names.py`), and refuses a class or a member of one that has it: `repr` shows that name. The list of these names was read from
+end gives such a variable, parameter or function another name (`src/transpile/taken_names.py`). It refuses a class with such a name (`repr` shows it), an import, a class attribute or a decorated method (`A.true` is
+what `true` means in the methods of `A`), a keyword of a call that may be one, and a program that asks for its names (`globals`, `getattr`). A field or a plain method keeps its name: it takes the object, so
+its type is not that of the constant. A new name stands nowhere in the file, and the old names put back give the tree that was read, which
+is checked each time. The answer of the strict rules and of `split` has the change in `renamed`, `{"true": "v_true"}`: their certificate counts the variables and does not name them; it names the functions, and one
+that would change is refused there (`name-capture`). The list of these names was read from
 `PastaLean/PyGens`, by hand; for a constant that the list has not, `guardNames` writes it from the root (`_root_.Bool.true`) where the same command binds its name. **Tested**, not proved:
 `tests/test_captured_names.py` puts such names, words of Lean and names of the library at each place of 21 programs, which do as in Python or are refused. `ReadAgain` does not see a name that is taken in another
 command, nor one that the generator writes with no mark. A strict candidate does not rest on this either: Lean compares the text, as it reads it, with the source.

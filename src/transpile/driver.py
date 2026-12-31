@@ -21,10 +21,11 @@ from .toplevel_state import (
 )
 from .contract_passta import CONTRACT_FUNCS as PASSTA_STAR_MEMBERS
 from .float_decides import float_decides
+from .one_name import read_after, two_types
 from .self_holding import self_holding
 from .try_state import lost_changes, move_else
 from .tuple_shapes import lone_tuple, merged
-from .taken_names import rename
+from .taken_names import Taken, rename
 from .stateful_iter import rewrite_stateful_iterators, resolve_call_only_aliases
 from ..backend import LeanBackendClient
 from ..paths import LIBRARIES_DIR, REPO_ROOT
@@ -85,6 +86,8 @@ _LIBRARY_NAMESPACE = None
 _LAST_UNSUPPORTED = []
 # What `float_decides` found in the last translated module, in the modes with a provable twin.
 _LAST_FLOAT_DECIDES = []
+# The variables and functions to which it gave another name (`taken_names.py`).
+_LAST_RENAMED = {}
 
 # Submodules of a supported library that act as nested namespaces (e.g. `scipy.special`). Their
 # members all flatten into the top-level library's registry, so importing the submodule (e.g.
@@ -2209,10 +2212,14 @@ def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=
     logger.debug("Source passed to Python AST parser:\n%s", source_code)
     if ast_tree is None:
         ast_tree = ast.parse(source_code)
-    if not infer_only and (why := rename(ast_tree)):
-        if not _BEST_EFFORT:
-            raise WouldDiffer(why)
-        logger.warning(why)
+    _LAST_RENAMED.clear()
+    if not infer_only:
+        try:
+            _LAST_RENAMED.update(rename(ast_tree, SUPPORTED_LIBRARY_IMPORTS | set(LIBRARY_IMPORT_ALIASES) | TYPE_ONLY_IMPORTS))
+        except Taken as why:
+            if not _BEST_EFFORT:
+                raise WouldDiffer(str(why)) from None
+            logger.warning(why)
     _sanitize_hole_identifiers(ast_tree)
     _erase_type_variables(ast_tree)
     _inline_type_aliases(ast_tree)
@@ -2228,6 +2235,8 @@ def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=
             if not _BEST_EFFORT:
                 raise WouldDiffer(text)
             logger.warning(text)
+    if not _BEST_EFFORT and not infer_only and (found := read_after(ast_tree)):
+        raise WouldDiffer(f"line {found[0]}: the loop variable `{found[1]}` is read after its loop, and a name around the function has it: Lean would read that one")
     if not _BEST_EFFORT and not infer_only and (line := lone_tuple(ast_tree)):
         raise WouldDiffer(f"line {line}: a tuple of one, or an empty one that is shown, is no tuple in Lean")
     strip_contract_decorators(ast_tree)
@@ -3177,6 +3186,7 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
     ast_json = json.loads(json_ir)
     if trace is not None:
         trace["frontend"] = json.loads(json_ir)
+        trace["renamed"] = dict(_LAST_RENAMED)
     # Reference (`--heap`) semantics are opt-in only. `_module_needs_heap` is kept as a discovery tool
     # (a caller/harness can pass `heap=True` for the trie/linked-list problems it flags), but it never
     # flips the mode on its own: auto-enabling surprised value-semantics programs.
@@ -3192,6 +3202,8 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
         if not best_effort and (line := merged(ast_json)) is not None:
             return {"result": False, "error": f"line {line}: a tuple whose last part is a tuple is shown, measured or compared; "
                                               "in Lean `(a, (b, c))` is `(a, b, c)`"}
+        if not best_effort and (found := two_types(ast_json)):
+            return {"result": False, "error": f"line {found[0]}: `{found[1]}` is a boolean and a number; Lean would convert one to the other"}
         if mode != "run":
             _LAST_FLOAT_DECIDES.extend(float_decides(ast_json))
         # Inference stamps operators that dispatch to a raising dunder; propagate those effects.
