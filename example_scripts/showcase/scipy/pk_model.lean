@@ -34,7 +34,7 @@ def depot_rate := fun (ka : Rat) ↦ fun (depot : Rat) ↦
     /-
     dD/dt -- drug leaving the gut depot by absorption.
     -/
-    -ka *ₚ depot)
+    (-ka *ₚ depot))
 
 attribute [simp, taste_ingr] depot_rate
 
@@ -43,7 +43,7 @@ def depot_rate'rn := fun (ka : Float) ↦ fun (depot : Float) ↦
     /-
     dD/dt -- drug leaving the gut depot by absorption.
     -/
-    -ka *ₚ depot)
+    (-ka *ₚ depot))
 
 def central_rate := fun (ka : Rat) ↦ fun (ke : Rat) ↦ fun (k12 : Rat) ↦ fun (k21 : Rat) ↦ fun (depot : Rat) ↦
   fun (central : Rat) ↦ fun (periph : Rat) ↦
