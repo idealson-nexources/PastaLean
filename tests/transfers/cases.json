@@ -299,6 +299,25 @@
     "d = []; settle(d, 1)",
     "d = [-4, -1180591620717411303424]; settle(d, 0)"
    ]
+  },
+  {
+   "file": "turnstile.py",
+   "for": "split: a class made in a function that captures nothing",
+   "calls": [
+    "l = []; trip([2, 3], 10, l)",
+    "r = [2, 3]; trip(r, 0, r)",
+    "l = [1]; trip([], -3, l)",
+    "l = []; trip([10 ** 20], 5, l)"
+   ]
+  },
+  {
+   "file": "tasting.py",
+   "for": "split: a property that captures a variable, to be refused",
+   "calls": [
+    "n = []; l = []; evening([3, 4], n, l)",
+    "m = [3, 4]; evening(m, m, m)",
+    "n = [9]; evening([], n, n)"
+   ]
   }
  ]
 }
