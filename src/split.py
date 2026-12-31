@@ -11,6 +11,7 @@ function again, computes the regions again, and proves what the program does (`P
 import ast
 import json
 import re
+import symtable
 
 from .imports import Kept, without_imports
 from .strict import FIXED, RELATIONS, SIGNS, Outside, digest, lists
@@ -36,6 +37,22 @@ def function(module, name):
     if len(found) != 1 or not isinstance(found[0], ast.FunctionDef):
         raise Outside(f"{name} is not one function of the module")
     return found[0]
+
+
+def captures(text):
+    """The first function of the file, `lambda` or generator expression that reads a variable of a function around it, or
+    `__class__`: `(name, line, variable)`. Python keeps such a variable in a cell, which no operation of `Runtime` shows."""
+    todo = [symtable.symtable(text, "<module>", "exec")]
+    while todo:
+        t = todo.pop(0)
+        todo[:0] = t.get_children()
+        if isinstance(t, symtable.Function) or t.get_type() not in ("module", "class"):
+            # `.0` is the argument of a comprehension; a list, set or dict comprehension is run where it stands.
+            inline = ".0" in getattr(t, "get_parameters", tuple)() and t.get_name() != "genexpr"
+            free = [x.get_name() for x in t.get_symbols() if x.is_free()]
+            if free and not inline:
+                return t.get_name(), t.get_lineno(), min(free)
+    return None
 
 
 def outline(module, kept):
@@ -369,9 +386,12 @@ def split(session, source: bytes, name: str):
     info = dict(schema=1, source=digest(source), name=name, status="refused", reason=None)
     try:
         module = ast.parse(source.decode("utf-8"), feature_version=(3, 12))
-    except (UnicodeError, SyntaxError):
+        closure = captures(source.decode("utf-8"))
+    except (UnicodeError, SyntaxError, ValueError):
         return dict(info, reason="invalid-source"), None
     try:
+        if closure:
+            raise Outside("closure: `{}`, line {}, captures `{}`".format(*closure))
         try:
             module = without_imports(source.decode("utf-8"), module)[1]
         except Kept:

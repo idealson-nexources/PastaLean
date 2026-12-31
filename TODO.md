@@ -186,6 +186,8 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **Split functions** ([docs/split.md](docs/split.md)). `split` finds the pure calls of one function and leaves the rest
   to an interpreter. Missing: loops, `try` and `d[k] = v` around the regions, a pure loop written in the function itself
   rather than called, arguments of `append` with effects, an implementation of `Runtime` here, the line that runs.
+  A pure function with `for i in range(len(xs))` and `xs[i]` may be refused because the proof takes too long (`while` is proved).
+  A captured variable: refused by the text of the file; a law for such a cell is missing.
 - **Texts made before this version** lack a statement `y = o.attr` or `y = x` when `y` is bound once in the function
   and never read: the front end took `y` for a second name of a function (`resolve_call_only_aliases`) and dropped it,
   so a property or a missing attribute went unseen. It now does so only for a name that is called. Of the 1282 Python

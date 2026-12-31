@@ -104,6 +104,28 @@ expression of one operation is a state operation, not a region. `certificate["ex
 text, `expression 1` first; `Runtime.note` tells whoever watches which one ran, and which one was left. It does nothing:
 in the model it is `pure ()`, so the proof does not speak of it.
 
+## A function that captures a variable
+
+```python
+def judge(notes):
+    class Judge:
+        @property
+        def verdict(self):
+            notes.append(1)         # reached by no object that the split function is given
+            return len(notes)
+    return Judge()
+```
+
+A file with such a function is refused: `closure: `verdict`, line 5, captures `notes``. So is a `lambda`, a generator
+expression, or a method with `super()`, which captures `__class__`, wherever it stands and whether or not something calls
+it: the text does not say which function an attribute will run. `captures` asks this of Python's own symbol table
+(`symtable`). A list, set or dict comprehension runs where it stands, and is no such function; nor is one that takes the object as
+a default value, or that reads a global name.
+
+The theorem below does not need this: it holds for any `Runtime`, whatever a property runs. The refusal is for who goes on
+from it to the memory of the interpreter: the variable is in a cell, for which `Runtime` has no operation and no law. Only
+the text of the file is read: a function of another file that captures, or one made by `exec`, is not seen.
+
 ## The order
 
 Python looks the name `f` up, then evaluates the arguments, then calls the object that it found first. An argument may
@@ -197,6 +219,6 @@ pure region at all; a call of the function itself.
 A function of the module that is not called as a pure region is given to the backend by its name only: what the front
 end does not read there (`global`, `yield`) refuses that function, and no other.
 
-Tests: `tests/test_split.py`. The programs run with an interpreter written in Lean for the test, whose property
+Tests: `tests/test_split_closures.py` for the refusal of a captured variable, and `tests/test_split.py`. The programs run with an interpreter written in Lean for the test, whose property
 does all of the above, against CPython. Programs made at random run on objects that note each operation, the reads of
 global names included: the split does the same operations in the same order.
