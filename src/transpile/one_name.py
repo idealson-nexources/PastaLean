@@ -300,8 +300,12 @@ class _Steps:
 #: What goes through an iterator, or calls a function, before it gives its answer; and what gives an iterator that will.
 _NOW = {"list", "tuple", "set", "frozenset", "dict", "sum", "any", "all", "max", "min", "sorted", "next", "len", "Counter", "deque", "reduce", "fsum", "prod", "join", "sort", "extend", "update", "print",
         "All", "Any", "Exists", "Forall"}
-_LATER = {"map", "filter", "zip", "enumerate", "iter", "reversed", "cmp_to_key"}
+_LATER = {"map", "filter", "zip", "enumerate", "iter", "reversed", "cmp_to_key", "takewhile", "dropwhile", "accumulate", "chain", "from_iterable", "islice", "starmap", "filterfalse", "groupby",
+          "cycle", "zip_longest", "pairwise", "batched", "compress", "product", "permutations", "combinations", "partial"}
+_NOW |= {"bisect", "bisect_left", "bisect_right", "insort", "insort_left", "insort_right", "nlargest", "nsmallest", "sub", "mean", "fmean", "median", "asyncio.run"}
 _CHANGE = {"append", "appendleft", "add", "insert", "extend", "update", "pop", "popleft", "popitem", "remove", "discard", "clear", "sort", "reverse", "setdefault"}
+#: Functions of the library that change their first argument.
+_CHANGE_FIRST = {"heappush", "heappop", "heapify", "heapreplace", "heappushpop", "insort", "insort_left", "insort_right", "shuffle"}
 
 
 def _root(node):
@@ -311,62 +315,119 @@ def _root(node):
     return node.id if isinstance(node, ast.Name) else None
 
 
-def _changed(part):
-    """The variables whose object this changes: by value, a function that Lean keeps does not see it."""
-    for n in [part, *_own(ast.Module([part], []))]:
-        if isinstance(n, (ast.Attribute, ast.Subscript)) and isinstance(n.ctx, (ast.Store, ast.Del)) or isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in _CHANGE:
-            yield _root(n if not isinstance(n, ast.Call) else n.func)
-        if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and _root(n.value.func) != "print":
-            yield from (_root(a) for a in [n.value.func, *n.value.args] if a is not n.value.func or isinstance(a, ast.Attribute))
+class _Functions:
+    """The functions and methods of a program, and what each does with what it is given."""
 
+    def __init__(self, tree):
+        self.named, self.methods, self.inits = {}, {}, {}
+        for c in ast.walk(tree):
+            inside = isinstance(c, ast.ClassDef)
+            for f in ast.iter_child_nodes(c):
+                if isinstance(f, _FUNCTION):
+                    (self.methods if inside else self.named).setdefault(f.name, []).append(f)
+            if inside:
+                self.inits[c.name] = [f for f in c.body if isinstance(f, _FUNCTION) and f.name == "__init__"]
+        for c in ast.walk(tree):  # A function in an `if` or a loop is not a child of the function around it.
+            for block in ("body", "orelse", "finalbody"):
+                for f in getattr(c, block, None) or () if not isinstance(c, (ast.ClassDef, ast.Lambda, ast.IfExp)) else ():
+                    if isinstance(f, _FUNCTION) and f not in self.named.get(f.name, ()):
+                        self.named.setdefault(f.name, []).append(f)
+        self.parents = {id(c): n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+        other = {(a.asname or a.name).split(".")[0] for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+        #: Names of variables only: what they hold is called, or is unknown.
+        self.variables = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)} | {a.arg for a in ast.walk(tree) if isinstance(a, ast.arg)}
+        self.variables -= {*self.named, *self.inits, *other}
+        self.open = set()
 
-def _later(node, name):
-    """Does a function read the `name` around it when it is called, or an iterator when it goes on?"""
-    if isinstance(node, ast.GeneratorExp):
-        first = node.generators[0]
-        rest = ast.ListComp(node.elt, [ast.comprehension(first.target, ast.List([], ast.Load()), first.ifs, 0), *node.generators[1:]])
-        return _reads(rest, name) or any(_reads(x, name) for x in (node.elt, *first.ifs)) and name not in _stored(m for g in node.generators for m in ast.walk(g.target))
-    bare = copy.copy(node)
-    bare.decorator_list = []
-    bare.args = ast.arguments(posonlyargs=[], args=[ast.arg(p) for p in sorted(_params(node))], vararg=None, kwonlyargs=[], kw_defaults=[], kwarg=None, defaults=[])
-    return _reads(bare, name)
+    def called(self, func):
+        """The functions that this may call, each with its parameters that are for the arguments."""
+        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+        found = self.named.get(name, []) or self.inits.get(name, []) if isinstance(func, ast.Name) else self.methods.get(name, [])
+        for f in found:
+            params = [a.arg for a in (*f.args.posonlyargs, *f.args.args)]
+            yield f, params[1:] if isinstance(func, ast.Attribute) and params[:1] in (["self"], ["cls"]) or name in self.inits and isinstance(func, ast.Name) else params
 
+    def given(self, call, node):
+        """For each function that this may call, the parameter that gets `node`, or `None`."""
+        for f, params in self.called(call.func):
+            place = next((i for i, a in enumerate(call.args) if a is node), None)
+            word = next((k.arg for k in call.keywords if k.value is node or k is node), None) if place is None else params[place] if place < len(params) else None
+            yield f, None if any(isinstance(a, ast.Starred) for a in call.args) else word
 
-def kept_then_changed(tree, heap):
-    """The line and the name of a variable that a function or an iterator reads when it is used, after it was given another value; or `None`."""
-    module = {f.name: f for f in tree.body if isinstance(f, ast.FunctionDef) and not f.decorator_list}
+    def changes(self, f, name):
+        """Does the function change the object that this parameter names?"""
+        if (key := ("changes", id(f), name)) in self.open or name in {n.id for n in _own(f) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}:
+            return False
+        self.open.add(key)
+        try:
+            return any(name in set(self.changed(s)) for s in f.body)
+        finally:
+            self.open.discard(key)
 
-    def only_used(f, name, seen=()):
-        """Does this function of the module use what it is given while it runs, and keep nothing of it?"""
-        parents = {id(c): n for n in ast.walk(f) for c in ast.iter_child_nodes(n)}
-        return (f.name, name) in seen or all(
-            how(n, parents, ((f.name, name), *seen))[0] == "now" and not any(isinstance(a, (*_FUNCTION, ast.Lambda)) and a is not f for a in above(n, parents))
-            for n in ast.walk(f) if isinstance(n, ast.Name) and n.id == name)
+    def changed(self, part):
+        """The variables whose object this changes: by value, a function that Lean keeps does not see it."""
+        for n in [part, *_own(ast.Module([part], []))]:
+            if isinstance(n, (ast.Attribute, ast.Subscript)) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                yield _root(n)
+            if not isinstance(n, ast.Call):
+                continue
+            word = n.func.id if isinstance(n.func, ast.Name) else getattr(n.func, "attr", None)
+            known = list(self.called(n.func))
+            if isinstance(n.func, ast.Attribute) and (any(f.args.args and f.args.args[0].arg == "self" and self.changes(f, "self") for f, _ in known) if known else word in _CHANGE):
+                yield _root(n.func)
+            if not known and word in _CHANGE_FIRST and n.args:
+                yield _root(n.args[0])
+            for a in [*n.args, *(k.value for k in n.keywords)] if known else ():
+                if any(name and self.changes(f, name) for f, name in self.given(n, a)):
+                    yield _root(a)
 
-    def above(n, parents):
-        while id(n) in parents:
-            n = parents[id(n)]
-            yield n
+    def fate(self, f, name):
+        """What the function does with what this parameter or variable is: uses it `now` only, gives it `back` in what it returns, or has it `kept`."""
+        if (key := ("fate", id(f), name)) in self.open:
+            return "now"
+        self.open.add(key)
+        try:
+            ends = {self.end(f, n) for n in ast.walk(f) if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)}
+        finally:
+            self.open.discard(key)
+        if any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in _own(f)) and ends:
+            ends.add("back")
+        return next((e for e in ("kept", "back") if e in ends), "now")
 
-    def how(node, parents, seen=(), captured=()):
-        """What becomes of a function or an iterator: used `now`, `named`, or `kept` somewhere; `turns`: kept with the variable of a comprehension."""
+    def end(self, f, node):
+        """The same for one place of `f`; what is read in a function or an iterator inside ends as that one does."""
+        up = self.parents.get(id(node))
+        while up is not None and up is not f and not isinstance(up, (*_FUNCTION, ast.Lambda, ast.GeneratorExp)):
+            up = self.parents.get(id(up))
+        kind, other = self.how(node, self.parents)
+        here = {"now": "now", "return": "back"}.get(kind, "kept") if kind != "named" else self.fate(f, other)
+        if up is f or up is None:
+            return here
+        if isinstance(up, _FUNCTION):
+            around = self.fate(f, up.name)
+        else:
+            around = self.end(f, up)
+        return around if here == "now" else "kept"
+
+    def how(self, node, parents, captured=()):
+        """What becomes of a function or an iterator: used `now`, `named`, given by a `return`, or `kept` somewhere; `turns`: kept with the variable of a comprehension."""
         while True:
             p = parents.get(id(node))
             match p:
                 case ast.Call(func=f) if f is node:
-                    return "now", None
+                    if not (isinstance(f, ast.Name) and any(isinstance(n, (ast.Yield, ast.YieldFrom)) for g in self.named.get(f.id, ()) for n in _own(g))):
+                        return "now", None
+                    node = p  # It runs when what it gives is gone through.
                 case ast.Call(func=f):
-                    called = f.id if isinstance(f, ast.Name) else getattr(f, "attr", None)
-                    if called in _LATER:
-                        node = p
-                        continue
-                    user = module.get(called) if isinstance(f, ast.Name) else None
-                    if user:
-                        place = next((i for i, a in enumerate(p.args) if a is node), None)
-                        params = [a.arg for a in (*user.args.posonlyargs, *user.args.args)]
-                        word = next((k.arg for k in p.keywords if k.value is node), None) if place is None else params[place] if place < len(params) else None
-                        return ("now" if word and not any(isinstance(a, ast.Starred) for a in p.args) and only_used(user, word, seen) else "kept"), None
-                    return "now" if called in _NOW else "kept", None
+                    name = f.id if isinstance(f, ast.Name) else getattr(f, "attr", None)
+                    ends = {"kept" if word is None else self.fate(g, word) for g, word in self.given(p, node)}
+                    if not ends:
+                        ends = {"back" if name in _LATER else "now" if name in _NOW or name in self.variables and isinstance(f, ast.Name) or not isinstance(f, (ast.Name, ast.Attribute)) else "kept"}
+                    if "kept" in ends:
+                        return "kept", None
+                    if "back" not in ends:
+                        return "now", None
+                    node = p
                 case ast.keyword():
                     up = parents.get(id(p))
                     if isinstance(up, ast.Call):
@@ -392,28 +453,61 @@ def kept_then_changed(tree, heap):
                     return "now", None
                 case ast.Assign(targets=[ast.Name(name)]) | ast.AnnAssign(target=ast.Name(name)):
                     return "named", name
-                case ast.Expr() | ast.Compare() | ast.Starred() | ast.Subscript() | ast.Attribute() | ast.If() | ast.While() | ast.IfExp() | None:
+                case ast.Return():
+                    return "return", None
+                case ast.For() | ast.AsyncFor() | ast.UnaryOp() | ast.FormattedValue() | ast.Assert() | ast.YieldFrom() | ast.Expr() | ast.Compare() | ast.Starred() | ast.Subscript() | ast.Attribute() | ast.If() | ast.While() | ast.IfExp() | None:
                     return "now", None
                 case _:
                     return "kept", None
 
+
+def _later(node, name):
+    """Does a function read the `name` around it when it is called, or an iterator when it goes on?"""
+    if isinstance(node, ast.GeneratorExp):
+        first = node.generators[0]
+        rest = ast.ListComp(node.elt, [ast.comprehension(first.target, ast.List([], ast.Load()), first.ifs, 0), *node.generators[1:]])
+        return _reads(rest, name) or any(_reads(x, name) for x in (node.elt, *first.ifs)) and name not in _stored(m for g in node.generators for m in ast.walk(g.target))
+    bare = copy.copy(node)
+    bare.decorator_list = []
+    bare.args = ast.arguments(posonlyargs=[], args=[ast.arg(p) for p in sorted(_params(node))], vararg=None, kwonlyargs=[], kw_defaults=[], kwarg=None, defaults=[])
+    return _reads(bare, name)
+
+
+def _gone_through(n):
+    """The lists, by their names, that an iterator goes through as they are when it is used."""
+    if isinstance(n, ast.GeneratorExp):
+        given = [n.generators[0].iter]
+    elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("map", "filter", "zip", "enumerate", "iter", "reversed"):
+        given = n.args
+    else:
+        return []
+    return [a.id for a in given if isinstance(a, ast.Name)]
+
+
+def kept_then_changed(tree, heap):
+    """The line and the name of a variable that a function or an iterator reads when it is used, after it was given another value; or `None`."""
+    functions = _Functions(tree)
+
     for scope in [tree, *(n for n in ast.walk(tree) if isinstance(n, _FUNCTION))]:
         own = list(_own(scope))
         inner = {n.name: n for n in own if isinstance(n, _FUNCTION)}
-        if not inner and not any(isinstance(n, (ast.Lambda, ast.GeneratorExp)) for n in own):
+        if not inner and not any(isinstance(n, (ast.Lambda, ast.GeneratorExp)) or _gone_through(n) for n in own):
             continue
         steps = _Steps(scope.body)
         outer = {name: {x for n in ast.walk(f) if isinstance(n, (ast.Nonlocal, ast.Global)) for x in n.names} for name, f in inner.items()}
-        gives, parents, sites = [], {}, []
+        gives, parents, sites, moved, bound, over = [], {}, [], [], [], []
         for i, parts in enumerate(steps.parts):
-            gives.append({x for p in parts for x in _assigned(p)} | {n.name for p in parts for n in ast.walk(p) if isinstance(n, (ast.MatchAs, ast.MatchStar)) and n.name}
-                         | ({x for p in parts for x in _changed(p)} if not heap else set())
+            moved.append({x for p in parts for x in functions.changed(p)} if not heap else set())
+            bound.append({x for p in parts for x in _assigned(p)})
+            gives.append(bound[-1] | {n.name for p in parts for n in ast.walk(p) if isinstance(n, (ast.MatchAs, ast.MatchStar)) and n.name}
+                         | moved[-1]
                          | {x for h, names in outer.items() if names and any(_reads(p, h) for p in parts if p is not inner[h]) for x in names})
             for p in parts:
                 if isinstance(p, (*_FUNCTION, ast.ClassDef)):
                     continue
                 nodes = [p, *_own(ast.Module([p], []))]
                 parents.update((id(c), n) for n in nodes if not isinstance(n, ast.Lambda) for c in ast.iter_child_nodes(n))
+                over += [(i, n, x) for n in nodes for x in _gone_through(n)] if not heap else []
                 sites += [(i, n) for n in nodes if isinstance(n, (ast.Lambda, ast.GeneratorExp)) or isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in inner]
         names = set().union(*gives) - {None, "_"}
 
@@ -425,9 +519,23 @@ def kept_then_changed(tree, heap):
                     todo += steps.after[i]
             return seen
 
+        def grown(i, held, name):
+            """May the list `name` change between the step `i`, where the iterator `held` begins, and a use of it? By value, Lean has the list as it was."""
+            todo, seen = [(j, False) for j in steps.after[i]], set()
+            while todo:
+                j, stale = state = todo.pop()
+                if state in seen:
+                    continue
+                seen.add(state)
+                if stale and any(_reads(p, held) for p in steps.parts[j]):
+                    return True
+                if held not in gives[j] and (stale or name not in bound[j]):
+                    todo += [(k, stale or name in moved[j]) for k in steps.after[j]]
+            return False
+
         def wrong(i, kind, held, name):
             """May `name` be given another value between the step `i` and a use of what is kept there?"""
-            if kind == "kept":
+            if kind in ("kept", "return"):
                 return any(name in gives[j] for j in {i} | reached(steps.after[i]))
             if kind != "named":
                 return False
@@ -447,7 +555,7 @@ def kept_then_changed(tree, heap):
                         if wrong(j, "kept", None, name):
                             return True
                     for n in direct:
-                        kind, other = how(n, parents)
+                        kind, other = functions.how(n, parents)
                         if kind != "now" and (j, other) not in using:
                             using.add((j, other))
                             if wrong(j, kind, other, name):
@@ -456,11 +564,15 @@ def kept_then_changed(tree, heap):
                     todo += [(k, stale or name in gives[j]) for k in steps.after[j]]
             return False
 
+        for i, n, x in over:
+            kind, held = functions.how(n, parents)
+            if kind == "named" and " " not in held and grown(i, held, x):
+                return n.lineno, x, "gone through by an iterator, and changed before the iterator is used"
         for i, n in sites:
             f = inner[n.id] if isinstance(n, ast.Name) else n
             turns = {x for g in own if isinstance(g, _COMP) for x in _stored(m for c in g.generators for m in ast.walk(c.target))}
             captured = {x for x in names | turns if _later(f, x)}
-            kind, held = how(n, parents, (), captured)
+            kind, held = functions.how(n, parents, captured)
             if kind == "turns":
                 return n.lineno, min(captured & turns), "a variable of a comprehension, which a function keeps"
             using = set()
@@ -470,8 +582,27 @@ def kept_then_changed(tree, heap):
     return None
 
 
+def _less_than_asked(tree):
+    """The line of a call of a `lambda` without all its arguments, those with a default: Lean would take it for a function of the others."""
+    given = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+            given.setdefault(n.targets[0].id, []).append(n.value)
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.Call) or any(isinstance(a, ast.Starred) for a in n.args) or any(k.arg is None for k in n.keywords):
+            continue
+        if not n.args and not n.keywords:
+            continue  # With a name, Lean calls it with all its defaults; without one, `called_with_nothing` sees it.
+        for f in [n.func] if isinstance(n.func, ast.Lambda) else given.get(n.func.id, ()) if isinstance(n.func, ast.Name) else ():
+            if isinstance(f, ast.Lambda) and (f.args.defaults or any(f.args.kw_defaults)) and len(n.args) + len(n.keywords) < len([*f.args.posonlyargs, *f.args.args, *f.args.kwonlyargs]):
+                return n.lineno
+    return None
+
+
 def called_with_nothing(tree):
-    """The line of a call with no argument of what has no name, which Lean would take for the function itself; or `None`."""
+    """The line of a call with no argument of what has no name, or with less than a `lambda` has, which Lean would take for a function; or `None`."""
+    if line := _less_than_asked(tree):
+        return line
     types = {n.name for n in ast.walk(tree) if isinstance(n, ast.ClassDef)} | {(a.asname or a.name) for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
     types |= {"list", "dict", "set", "tuple", "frozenset"}
     return next((n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and not n.args and not n.keywords and isinstance(n.func, (ast.Lambda, ast.Subscript, ast.IfExp, ast.BoolOp))

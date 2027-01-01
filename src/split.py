@@ -421,5 +421,5 @@ def split(session, source: bytes, name: str):
         info["error"] = {k: verdict.get(k) for k in ("stage", "why", "error") if verdict.get(k)}
         return dict(info, reason="certificate-refused"), None
     info.update(status="split", emitted=digest(code.encode()),
-                proved={k: verdict[k] for k in ("function", "theorem", "axioms")})
+                proved={k: verdict[k] for k in ("function", "theorem", "axioms", "premises")})
     return info, code

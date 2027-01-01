@@ -470,7 +470,9 @@ def certify (task : Json) (code : String) (elaborate : String → IO (Environmen
   try
     let ((statement, axioms), _) ← ((proveSplit `PastaLean.User.Root name p).run'.run' {} {}).toIO core { env }
     return .mkObj [("result", .bool true), ("accepted", .bool true), ("function", (Repr.reprPrec p 0).pretty),
-      ("theorem", statement), ("axioms", .arr (axioms.map fun a => .str a.toString))]
+      ("theorem", statement), ("axioms", .arr (axioms.map fun a => .str a.toString)),
+      ("premises", .arr #[.mkObj [("premise", .str "faithful-interpreter"), ("proved", .bool false), ("consistency", .str (toString ``faithful_met)), ("statement", .str
+        "h.Faithful p, in the theorem: the interpreter that is called for the rest does what the function means (docs/split.md)")]])]
   catch e => return no "emitted" s!"not the function of the source: {e}"
 
 end PastaLean.Strict.Splits

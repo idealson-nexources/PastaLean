@@ -1296,7 +1296,7 @@ def proveOrSay (thm : Name) (statement : Lean.Expr) (tactic : Lean.Elab.Tactic.T
   catch e =>
     let why ← e.toMessageData.toString
     saved.restore
-    said false [("why", .str why)]
+    said false [("why", .str s!"not proved by the tactic that is tried: {why}")]
 
 /-- Each cell of the emitted program is of one kind: proved of its `Val`, or said to be a premise that is not. -/
 def cellsApart (f : Name) (statement : Lean.Expr) : MetaM Json := do
@@ -1307,20 +1307,23 @@ def cellsApart (f : Name) (statement : Lean.Expr) : MetaM Json := do
       | (intro v; simp [PastaLean.Storable.project, PastaLean.Storable.inject]; done)))))
 
 /-- What is known of the premises of `table_good` and `inner_arguments` taken together, each question apart: are they proved, can they hold together, where do they,
-and is that what Python does. `holds` states them of `sampleHeap`, and `general` gives it from the theorems of `premises`. -/
-def hypotheses (f : Name) (general holds : Lean.Expr) (premises : List Json) (heap : String) : MetaM Json := do
+and is that what Python does. `holds` states them of `sampleHeap`, and `general` gives it from the theorems of `premises`. The two theorems are about nothing when the
+entry is not `plain`. -/
+def hypotheses (f : Name) (general holds : Lean.Expr) (premises : List Json) (heap : String) (plain : Bool) : MetaM Json := do
   let proved := premises.filterMap fun p => (p.getObjValAs? String "theorem").toOption
   let known ← proved.toArray.mapM fun n => `(Lean.Parser.Tactic.tacticSeq| exact fun _ => $(mkIdent n.toName))
   let together ← proveOrSay (f ++ `premises_hold) holds do
     Lean.Elab.Tactic.liftMetaTactic (·.apply general)
     Lean.Elab.Tactic.evalTactic (← `(tactic| all_goals first | decide | exact fun h => absurd h (by decide) $[| $known]*))
   return .mkObj [
-    ("theorems", .arr #["table_good", "inner_arguments"]),
-    ("proof", .mkObj [("proved", .arr (proved.toArray.map .str)), ("asked", .arr #["facts of the certificate", "different-lists"])]),
+    ("theorems", .arr (if plain then #["table_good", "inner_arguments"] else #[])),
+    ("plain", .mkObj [("computed", .bool plain), ("says", .str (if plain then "no loop of the entry goes over a list that may change"
+      else "a loop of the entry goes over a list that may change: table_good and inner_arguments say nothing of this function, not even that it ends"))]),
+    ("proof", .mkObj [("proved", .arr (proved.toArray.map .str)), ("asked", .arr #["facts of the certificate", "different-lists, where premises has it"])]),
     ("consistency", .mkObj together),
     ("model", .mkObj [("heap", .str (general.getAppFn.constName!.getPrefix ++ `sampleHeap).toString), ("says", .str heap)]),
     ("fidelity", .mkObj [("proved", .bool false), ("says", .str
-      "not proved: that a call from Python gives such a heap. Tested: calls in CPython 3.12 and of the emitted functions. Known to differ: what different-lists excludes")])]
+      "not proved: that a call from Python gives such a heap. Tested: calls in CPython 3.12 and of the emitted functions. Known to differ: what different-lists excludes, and a caller that is already deep, which has a RecursionError in Python")])]
 
 /-- Parameters by which one empty list could be given as two kinds, itself or as an item: Python takes it, and the theorems on the rule exclude it
 (`Blocks.Fit.flags_ints` and those after it). -/

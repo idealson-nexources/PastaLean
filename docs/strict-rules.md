@@ -289,7 +289,8 @@ theorems speak of the functions, not of what stands above them. `split` leaves t
 
 ## What is proved
 
-The theorems on a rule (`table_good`, `inner_arguments`) have premises that the theorem of a translation has not. The answer says them in `proved.premises`, each with `proved`:
+The theorems on a rule (`table_good`, `inner_arguments`) have premises that the theorem of a translation has not. The answer says them in `proved.premises`, each with `proved`
+(for `mode="split"`: the premise of its theorem, `h.Faithful p`, never proved; `faithful_met` shows that it can hold, `docs/split.md`):
 
 - `cells-of-one-kind`: no cell of the emitted program is of two kinds (`Apart`, `FlagsApart`). It is proved at each translation that needs it, and `theorem` names it; if that failed,
   `proved` would be false and `why` would say it;
@@ -300,16 +301,17 @@ For the rules `calls` and `blocks`, `proved.hypotheses` says four things apart o
 
 | Premise | Proof | Consistency | Model | Fidelity |
 |---|---|---|---|---|
-| `Apart`, `FlagsApart`: a cell is of one kind | at each translation, of the emitted `Val`: `file.cells_apart`, `file.flags_apart` | with the others, below | the emitted `Val`, all its values | not proved: that an object of Python is one value of `Val`. An empty list is the known case where it is not: in Python it has no kind |
+| `Apart`, `FlagsApart`: a cell is of one kind | at each translation where a function of the file has a parameter `list[list[int]]`, or `list[bool]`, of the emitted `Val`: `file.cells_apart`, `file.flags_apart` | with the others, below | the emitted `Val`, all its values | not proved: that an object of Python is one value of `Val`. An empty list is the known case where it is not: in Python it has no kind |
 | One empty list is not given as two kinds | not proved, asked of who calls (`different-lists`). That it follows from `Fit`: `Fit.flags_ints`, `flags_rows`, `ints_rows`, `flags_item`, `rows_item` | with the others, below | `sampleHeap`: the three lists have three addresses | **differs**: Python goes on, the emitted function may raise a `TypeError` (`same_empty`, run in both) |
-| `typed fns` (`table_good`): the file is in the fragment | computed by the backend for each certificate | the file itself | the file itself | that the file means this in Python is not proved here: the calls of the tests are run in both |
-| `Fit`: each argument has its type, each list is there | not proved, asked of who calls: the facts of the certificate | with the others, below | `sampleHeap` | not proved: that the memory of Python gives such a heap. Tested by calls |
-| All together | not proved of a call: who calls has to establish it | at each translation, for the parameters of the entry: `file.premises_hold`, from `premises_hold` | `sampleHeap`: `[5]`, a list that has it as its item, `[True]`; each `int` is 3, each `bool` is `True` | the call of this model is run in CPython 3.12 and in Lean for each admitted file of `tests/test_strict_calls.py` and `tests/test_strict_blocks.py`, but not for the loops of `calls` that may not end: with one list for two parameters, one of them ends neither in Python nor in Lean |
+| `typed fns`: the file passes the check of types | computed by the backend for each certificate | the file itself | the file itself | that the file means this in Python is not proved here: the calls of the tests are run in both |
+| `plain`: no loop of the function goes over a list that may change | computed for the entry, `hypotheses.plain`. **When it is false the two theorems say nothing of it**, and `theorems` is empty | the function itself | the function itself | nothing is asked of Python |
+| `Fit`: each argument has its type, each list is there | not proved, asked of who calls: the facts of the certificate | with the others, below | `sampleHeap` | not proved: that the memory of Python gives such a heap. Tested by calls. **Differs** for a caller that is already deep: `RecursionError` in Python only (`tests/test_recursion_depth.py`) |
+| All together | not proved of a call: who calls has to establish it | at each translation, for the parameters of the entry: `file.premises_hold`, from `premises_hold` | `sampleHeap`: `[5]`, a list that has it as its item, `[True]`; each `int` is 3, each `bool` is `True` | the call of this model, for the first entry, is run in CPython 3.12 and in Lean for each file of `ADMITTED` in `tests/test_strict_calls.py` and `tests/test_strict_blocks.py`, but not for the loops of `calls` that may not end: with one list for two parameters, one of them ends neither in Python nor in Lean |
 
-- *Consistency* says that the theorems are not about nothing. It is shown by one heap, and says nothing of other heaps.
+- *Consistency* says that the premises on the call can hold: with `plain`, the theorems are then not about nothing. It is shown by one heap, and says nothing of other heaps.
 - `builtin-len`, `builtin-ValueError`, `append-succeeds` and the other facts on the interpreter are no premises of these theorems: they belong to fidelity, and are only asked.
 - The theorem of a translation, `f x₀ … = (table fns n).int […]`, has none of these premises. Nor has that of the other rules. `Shelves.writes_sound` asks for `Shelves.Apart`, which is proved
-  at each translation; no consistency or model is said for it, since it asks for nothing else.
+  at each translation, for one argument to each parameter and a cell that is there before the call; no consistency or model is said for it.
 
 What is proved once for every accepted certificate, in `Rules.lean`:
 

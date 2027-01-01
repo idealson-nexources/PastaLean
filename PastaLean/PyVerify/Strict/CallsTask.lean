@@ -389,11 +389,12 @@ def prove (file : File) (entry : String) (root : Name) : MetaM (Array (String ×
   if file.fns.any (·.fn.params.contains .rows) then
     apart := apart ++ [← cellsApart (root ++ `file) (mkAppN (mkConst ``Apart) #[mkConst val, ints, rows])]
   let params := ((file.fns.find? (·.name == entry)).map (·.fn.params)).getD []
+  let plain := (file.fns.find? (·.name == entry)).any (·.fn.plain)
   let heap := mkAppN (mkConst ``sampleHeap) #[mkConst val, ints, rows]
   let fit := mkAppN (mkConst ``Fit) #[mkConst val, ints, rows, heap]
   let holds ← mkAppM ``List.Forall₂ #[fit, ← mkAppM ``List.map #[mkConst ``sampleArg, toExpr params], toExpr params]
   return (done, apart, ← hypotheses (root ++ `file) (mkAppN (mkConst ``premises_hold) #[mkConst val, ints, rows, toExpr params]) holds apart
-    "a list [5] at 0, a list at 1 that has it as its only item; each parameter gets the one of its type, each int 3")
+    "a list [5] at 0, a list at 1 that has it as its only item; each parameter gets the one of its type, each int 3" plain)
 
 def asks (task : Json) : Bool := text (field task "certificate") "rule" == "calls"
 

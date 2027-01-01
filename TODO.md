@@ -90,9 +90,13 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   `f(5000)` for `1 + f(n - 1)`, `f(2 ** 1200)` for `1 + f(n // 2)` (`tests/test_recursion_depth.py`). A rule has to give a bound on the depth, proved, that who uses the
   theorem compares with the room that is left; or say that the room is supposed.
 - **A variable that is a boolean and a number**, `x = 3` then `x = n > 1`, is `1` and not `True` in Lean. The default translation refuses it where the variable is read elsewhere than in a test, an operation on
-  numbers or a comparison, when the inference says of one of its values that it is a boolean (`two_types` in `src/transpile/one_name.py`). It refuses every `x: bool` that is given a number.
+  numbers or a comparison, when the inference says of one of its values that it is a boolean (`two_types` in `src/transpile/one_name.py`). It refuses an `x: bool` that is given a number by a statement of the
+  function, and is then seen; `x: bool = 1`, `x: bool = n`, and a parameter `bool` that is given 1 pass, and show `True`.
     So are a conditional expression, `n and n > 1`, a display that is made a text, an argument or a default for a parameter `int`, a field, a function that returns both, and a boolean with a sign.
-  - Not seen, and wrong when shown: a list of numbers to which a boolean is added (`append`, `xs[i] = …`); an argument of a function that is not in the module, or has its name twice;
+  - Not seen, and wrong when shown (`1` for `True`): a list of numbers to which a boolean is added (`append`, `xs[i] = …`), or that has one and is read by an item, a loop or `join`; `max(0, n > 1)`, `min`,
+    `sorted`, `reversed`, `d.get(2, False)`, `{n > 1: 2}`, `json.dumps`, `Counter`; `t = g(n)` where `g` says `-> int` and returns a boolean; a `list[int]` that is given booleans, `yield`, `Optional[int]`, the
+    default of a field; `g = lambda k: k` called with a boolean and with a number.
+  - Also not seen: an argument of a function that is not in the module, or has its name twice;
     `x |= n > 9` after one of these; and what else the inference has no type for. An `int` given to a parameter `float` is `5` and not `5.0`.
   - Refused, and right: `g(x)` where `g` gives its parameter `int` back and the result is only counted with, the key of a dict that is only read, an index of a list whose type the inference
     has not, `sum([x], 1)`, `round(x)`. An `x: bool` that is given a number is refused too: its
@@ -100,11 +104,15 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **A method that changes its object and gives a value**, `self.k += n` then `return self.k`: by value it gives the object too. Called elsewhere than on a variable, in a statement of a function, it is refused:
   `print(A(2).g(5))`.
 - **`(lambda: n)()`, `fs[0]()`**: a call with no argument of what has no name is the function itself in Lean, and is refused (`called_with_nothing`, `src/transpile/one_name.py`).
+  So is a `lambda` that has a name, or none, called without the arguments that have a default. Not seen: `fs[0](0)` for `lambda k, w=w: w + k`, which is a function in Lean and not a number.
+- **An attribute of a class read from the class**, `class P: x: int = 3` then `str(P.x)`, shows `<function>`.
 - **An import in a branch, under a name that has another meaning**, is refused where the name is read after the branch (`read_after`, there): Lean forgets it.
 - **A loop variable read after its loop** is refused in the default translation (`read_after`, there), unless the variable was assigned before the loop: Lean has forgotten it, and reads the name that is around, or
   a default. It has to be one variable, and an error where Python has not bound it.
 - **A function or an iterator that keeps a variable, which then changes**: Lean keeps the value, and Python the variable. `kept_then_changed` (there) refuses `for w in xs: fs.append(lambda k: w + k)`, and
   lets pass what is used before the change. Not seen: a variable of a function further out than the one around, an object that changes under another name.
+  By value, an iterator that has a name has the list as it was: refused when the list changes before the iterator is used. Not seen, and wrong: with a heap, the same (`g = (y for y in ys); ys.append(3); sum(g)`); and the views of a dict (`g = d.keys(); d[3] = 4; len(g)`), an iterator
+  that is used twice (`sum(g) * 10 + sum(g)`, `a = next(g); a * 100 + sum(g)`), a change in the statement of the use (`ys.pop() * 10 + g(0)`, `(n := 5) + g(0)`), and `r[a.inc()] = a.k`, where Python reads `a.k` first.
   Refused, and right: a function that is kept and not used after the change.
 - **More ends of `while`**: a length that goes down with `pop`, a binary search, a step that is a name known to be positive.
 

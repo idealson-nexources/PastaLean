@@ -94,6 +94,7 @@ instance (priority := low) {α β γ} [HSub α β γ] : PyHSub α β γ where
 
 instance (priority := high) : PyHSub Int Bool Int where hSub a b := a - pyBoolToInt b
 instance (priority := high) : PyHSub Bool Int Int where hSub a b := pyBoolToInt a - b
+instance (priority := high) : PyHSub Bool Bool Int where hSub a b := pyBoolToInt a - pyBoolToInt b
 
 instance (priority := high) : PyHSub Nat Nat Int where
   hSub := fun a b => (a : Int) - (b : Int)
@@ -122,6 +123,7 @@ instance {α β γ} [HMul α β γ] : PyHMul α β γ where
 
 instance (priority := high) : PyHMul Int Bool Int where hMul a b := a * pyBoolToInt b
 instance (priority := high) : PyHMul Bool Int Int where hMul a b := pyBoolToInt a * b
+instance (priority := high) : PyHMul Bool Bool Int where hMul a b := pyBoolToInt a * pyBoolToInt b
 instance (priority := high) : PyHMul Nat Bool Int where hMul a b := (a : Int) * pyBoolToInt b
 instance (priority := high) : PyHMul Bool Nat Int where hMul a b := pyBoolToInt a * (b : Int)
 

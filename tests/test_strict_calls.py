@@ -229,6 +229,7 @@ def in_lean(code, calls):
 def sample(info):
     """What the answer says of the premises together; then the call of its model, `sampleHeap`, to run in Python and in Lean."""
     known = info["proved"]["hypotheses"]
+    assert known["theorems"] == (["table_good", "inner_arguments"] if known["plain"]["computed"] else []), known
     assert known["consistency"]["proved"] and known["consistency"]["theorem"] and known["model"]["heap"], known
     assert known["fidelity"]["proved"] is False, known
     assert known["proof"]["proved"] == [p["theorem"] for p in info["proved"]["premises"] if p["proved"]], known
@@ -528,6 +529,7 @@ def main():
             assert info["rule"] == "calls" and info["mode"] == "heap" and info["name"] == cert["entry"]
             assert set(info["proved"]["axioms"]) <= {"propext", "Classical.choice", "Quot.sound"}
             assert all(o["by"] == "rule" for o in info["obligations"])
+            assert info["proved"]["hypotheses"]["plain"]["computed"] == ((source, calls, changes) in ADMITTED), source
             other, again = s.strict_candidate(rename(source).encode())
             assert again is not None and other["proved"]["function"] == info["proved"]["function"], other
             for old, new in changes:

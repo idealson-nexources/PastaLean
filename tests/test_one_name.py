@@ -114,6 +114,7 @@ A = "class A:\n    def __init__(self, k: int):\n        self.k = k\n\n"
 M = "from math import gcd as w\n\n"
 IF = "    if c:\n        from math import lcm as w\n"
 #: What Lean would do otherwise than Python, each with the words of its refusal.
+C = "from typing import Callable\n\n"
 REFUSED = {
     "imported": [
         M + "def f(c: bool) -> int:\n" + IF + "    return w(4, 6)\n#f(True)",
@@ -140,8 +141,13 @@ REFUSED = {
         "def f(xs: list[int], n: int) -> int:\n    t = 0\n    for y in (k + n for k in xs):\n        n = 9\n        t += y\n    return t\n#f([1, 2], 3)",
         "from collections import defaultdict\n\ndef f(n: int) -> int:\n    d = defaultdict(lambda: n)\n    n = 7\n    return d[1]\n#f(3)",
         "fs = []\n\ndef keep(g, k: int) -> int:\n    fs.append(g)\n    return g(k)\n\ndef f(xs: list[int]) -> int:\n    t = 0\n    for w in xs:\n        t += keep(lambda k: w + k, 1)\n    return t\n#f([1, 2])",
+        C + "def comp(g: Callable[[int], int]) -> Callable[[int], int]:\n    return lambda k: g(k)\n\ndef f(xs: list[int]) -> int:\n    fs = []\n    for w in xs:\n        fs.append(comp(lambda k: k + w))\n    return fs[0](0)\n#f([1, 2])",
+        C + "class Tr:\n    def __init__(self, g: Callable[[int], int]):\n        self.g = g\n\n    def run(self, k: int) -> int:\n        return self.g(k)\n\ndef f(n: int) -> int:\n    x = 1\n    h = Tr(lambda k: k + x)\n    x = n\n    return h.run(0)\n#f(5)",
+        "def f(n: int) -> int:\n    def up(k: int):\n        for i in range(k):\n            yield i + n\n    g = up(3)\n    n = 5\n    return sum(g)\n#f(1)",
     ],
     "a function that has no name": [
+        "def f(n: int) -> str:\n    g = lambda k, x=3: k + x\n    return str(g(n))\n#f(5)",
+        "def f(n: int) -> str:\n    return str((lambda a, k=3: a + k)(n))\n#f(5)",
         "def f(n: int) -> str:\n    return str((lambda: n)())\n#f(5)",
         "def f(n: int) -> str:\n    return str((lambda k=3: k + n)())\n#f(5)",
         "def f(n: int) -> list[int]:\n    return [(lambda: k)() for k in range(n)]\n#f(3)",
@@ -171,8 +177,28 @@ REFUSED = {
 }
 #: By value, a method that changes its object gives the object too, and its value has to be taken out in a statement.
 CHANGES = ["self.k |= n\n        return str(self.k)", "self.k += n\n        return str(self.k)", "self.k = n\n        return str(self.k)"]
+#: By value, an iterator has the list as it was.
+ITERATORS = [
+    "def f(ys: list[int]) -> int:\n    g = (y for y in ys)\n    ys.append(3)\n    return sum(g)\n#f([1, 2])",
+    "def f(ys: list[int]) -> int:\n    g = map(lambda y: y + 1, ys)\n    ys.append(3)\n    return sum(g)\n#f([1, 2])",
+    "def add(zs: list[int]) -> int:\n    zs.append(9)\n    return 1\n\ndef f(ys: list[int]) -> int:\n    g = iter(ys)\n    t = add(ys)\n    return t + sum(g)\n#f([1, 2])",
+]
 #: Beside them, and as in Python.
 BESIDE = [
+    "def f(n: int) -> str:\n    g = lambda k=3: k + 1\n    return str(g())\n#f(5)",
+    "def f(xs: list[int]) -> int:\n    n = 4\n    r = []\n    g = lambda k: n + k\n    r.append(n)\n    r.append(g(1))\n    return sum(r)\n#f([1])",
+    "def f(xs: list[int]) -> int:\n    r = []\n    for w in xs:\n        g = lambda k: w + k\n        r.insert(0, w)\n        r.append(g(1))\n    return sum(r)\n#f([1, 2])",
+    "import heapq\n\ndef f(n: int) -> int:\n    h = []\n    cost = lambda k: k * n\n    heapq.heappush(h, n)\n    heapq.heappush(h, cost(3))\n    return h[0]\n#f(2)",
+    "def show(d: list[int]) -> None:\n    print(len(d))\n\ndef f(ys: list[int]) -> int:\n    g = lambda k: ys[0] + k\n    show(ys)\n    return g(1)\n#f([1, 2])",
+    C + "class Tr:\n    def __init__(self, m: int):\n        self.m = m\n\n    def run(self, g: Callable[[int], int]) -> int:\n        return g(self.m)\n\ndef f(xs: list[int]) -> int:\n    t = 0\n    h = Tr(3)\n    for w in xs:\n        t += h.run(lambda k: k * w)\n    return t\n#f([1, 2])",
+    C + "def f(xs: list[int]) -> int:\n    def ap(g: Callable[[int], int], k: int) -> int:\n        return g(k)\n    t = 0\n    for w in xs:\n        t += ap(lambda k: k * w, 2)\n    return t\n#f([1, 2])",
+    C + "def best(ys: list[int], g: Callable[[int], int]) -> int:\n    return sorted(ys, key=lambda y: -g(y))[0]\n\ndef f(xs: list[int]) -> int:\n    t = 0\n    for w in xs:\n        t += best([1, 2], lambda k: k * w)\n    return t\n#f([1, -2])",
+    C + "def comp(g: Callable[[int], int], h: Callable[[int], int]) -> Callable[[int], int]:\n    return lambda k: g(h(k))\n\ndef f(xs: list[int]) -> int:\n    t = 0\n    for w in xs:\n        c = comp(lambda k: k * w, lambda k: k + 1)\n        t += c(2)\n    return t\n#f([1, 2])",
+    "from itertools import takewhile\n\ndef f(xs: list[int]) -> int:\n    t = 0\n    for w in xs:\n        t += sum(takewhile(lambda k: k < w, [1, 2, 3]))\n    return t\n#f([2, 3])",
+    "def f(ys: list[int]) -> int:\n    t = sum(y for y in ys)\n    ys.append(3)\n    g = (y for y in ys)\n    return t + sum(g)\n#f([1, 2])",
+    "def f(ys: list[int]) -> list[int]:\n    for i, y in enumerate(ys):\n        ys[i] = y + 1\n    return ys\n#f([1, 2])",
+    "def f(a: int, b: int) -> str:\n    s = (a > b) - (a < b)\n    return str(s) + str(s * 7) + str((a > b) * (b > 0)) + f'{a > b} {s}'\n#f(1, 2) f(3, 2) f(2, 2)",
+    "def f(n: int) -> int:\n    g = lambda k, x=3: k + x\n    return g(n, 4)\n#f(5)",
     "from math import gcd\n\ndef f(c: bool) -> int:\n    if c:\n        from math import gcd\n    return gcd(4, 6)\n#f(True)",
     M + "def f(c: bool) -> int:\n" + IF + "        return w(4, 6)\n    return 1\n#f(True) f(False)",
     "def f(c: bool) -> int:\n    from math import gcd as w\n    t = w(4, 6)\n" + IF + "        t += w(4, 6)\n    return t\n#f(True) f(False)",
@@ -240,6 +266,8 @@ def main():
             for body in CHANGES:
                 found = ran(s, f"{A}    def g(self, n: int) -> str:\n        {body}\n#A(2).g(5)", True)
                 assert found is None if heap else "changes its object and gives a value" in found, (body, found)
+            for program in ITERATORS[:3 * (not heap)]:
+                assert "changed before the iterator is used" in ran(s, program, True), program
             for program in BESIDE:
                 found = ran(s, program, heap)
                 assert found in (None, "Lean") or "could not translate" in found, (program, found)
@@ -251,7 +279,7 @@ def main():
                 without = heap and any(x in program for x in NO_CELLS)
                 assert ran(s, program, without) in (None, "Lean"), program
     print(f"{len(loops)} variables read out of their loop or branch: {dict(ends)}, none wrong; {len(seen)} booleans that become numbers refused; "
-          f"{sum(map(len, REFUSED.values())) + len(CHANGES)} others; {len(RIGHT) + len(CALM) + len(BESIDE)} programs beside do as in Python")
+          f"{sum(map(len, REFUSED.values())) + len(CHANGES + ITERATORS)} others; {len(RIGHT) + len(CALM) + len(BESIDE)} programs beside do as in Python")
 
 
 if __name__ == "__main__":
