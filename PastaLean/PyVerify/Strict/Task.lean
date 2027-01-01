@@ -1280,19 +1280,15 @@ where
 
 /-! ## What the theorem of a translation does not say: the premises of the theorems on the rule -/
 
-/-- Each cell of the emitted program is of one kind: proved of its `Val`, or said to be a premise that is not. -/
-def cellsApart (f : Name) (statement : Lean.Expr) : MetaM Json := do
-  let said (proved : Bool) (more : List (String × Json)) : MetaM Json := do
-    return .mkObj ([("premise", .str "cells-of-one-kind"), ("statement", .str (← ppExpr statement).pretty), ("proved", .bool proved)] ++ more)
+/-- Adds the theorem `thm`, and says it; or says that it is not proved, and why. -/
+def proveOrSay (thm : Name) (statement : Lean.Expr) (tactic : Lean.Elab.Tactic.TacticM Unit) : MetaM (List (String × Json)) := do
+  let said (proved : Bool) (more : List (String × Json)) : MetaM (List (String × Json)) := do
+    return [("statement", .str (← ppExpr statement).pretty), ("proved", .bool proved)] ++ more
   let saved ← saveState
   try
     let goal ← mkFreshExprMVar statement
-    let rest ← (Term.withSynthesize (Lean.Elab.Tactic.run goal.mvarId! do
-      Lean.Elab.Tactic.evalTactic (← `(tactic| first
-        | (intro v; cases v <;> simp [PastaLean.Storable.project]; done)
-        | (intro v; simp [PastaLean.Storable.project, PastaLean.Storable.inject]; done))))).run'
+    let rest ← (Term.withSynthesize (Lean.Elab.Tactic.run goal.mvarId! tactic)).run'
     unless rest.isEmpty do throwError "open goals"
-    let thm := f ++ (if statement.isAppOf `PastaLean.Strict.Blocks.FlagsApart then `flags_apart else `cells_apart)
     addDecl (.thmDecl { name := thm, levelParams := [], type := statement, value := ← instantiateMVars goal })
     for a in ← collectAxioms thm do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains a do throwError "axiom {a}"
@@ -1301,6 +1297,30 @@ def cellsApart (f : Name) (statement : Lean.Expr) : MetaM Json := do
     let why ← e.toMessageData.toString
     saved.restore
     said false [("why", .str why)]
+
+/-- Each cell of the emitted program is of one kind: proved of its `Val`, or said to be a premise that is not. -/
+def cellsApart (f : Name) (statement : Lean.Expr) : MetaM Json := do
+  let thm := f ++ (if statement.isAppOf `PastaLean.Strict.Blocks.FlagsApart then `flags_apart else `cells_apart)
+  return .mkObj (("premise", .str "cells-of-one-kind") :: (← proveOrSay thm statement do
+    Lean.Elab.Tactic.evalTactic (← `(tactic| first
+      | (intro v; cases v <;> simp [PastaLean.Storable.project]; done)
+      | (intro v; simp [PastaLean.Storable.project, PastaLean.Storable.inject]; done)))))
+
+/-- What is known of the premises of `table_good` and `inner_arguments` taken together, each question apart: are they proved, can they hold together, where do they,
+and is that what Python does. `holds` states them of `sampleHeap`, and `general` gives it from the theorems of `premises`. -/
+def hypotheses (f : Name) (general holds : Lean.Expr) (premises : List Json) (heap : String) : MetaM Json := do
+  let proved := premises.filterMap fun p => (p.getObjValAs? String "theorem").toOption
+  let known ← proved.toArray.mapM fun n => `(Lean.Parser.Tactic.tacticSeq| exact fun _ => $(mkIdent n.toName))
+  let together ← proveOrSay (f ++ `premises_hold) holds do
+    Lean.Elab.Tactic.liftMetaTactic (·.apply general)
+    Lean.Elab.Tactic.evalTactic (← `(tactic| all_goals first | decide | exact fun h => absurd h (by decide) $[| $known]*))
+  return .mkObj [
+    ("theorems", .arr #["table_good", "inner_arguments"]),
+    ("proof", .mkObj [("proved", .arr (proved.toArray.map .str)), ("asked", .arr #["facts of the certificate", "different-lists"])]),
+    ("consistency", .mkObj together),
+    ("model", .mkObj [("heap", .str (general.getAppFn.constName!.getPrefix ++ `sampleHeap).toString), ("says", .str heap)]),
+    ("fidelity", .mkObj [("proved", .bool false), ("says", .str
+      "not proved: that a call from Python gives such a heap. Tested: calls in CPython 3.12 and of the emitted functions. Known to differ: what different-lists excludes")])]
 
 /-- Parameters by which one empty list could be given as two kinds, itself or as an item: Python takes it, and the theorems on the rule exclude it
 (`Blocks.Fit.flags_ints` and those after it). -/

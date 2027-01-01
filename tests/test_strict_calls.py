@@ -226,6 +226,18 @@ def in_lean(code, calls):
     return head + shown + "def main_ : IO Unit := do\n" + "\n".join(lines) + "\nend PastaLean.User.Root\n"
 
 
+def sample(info):
+    """What the answer says of the premises together; then the call of its model, `sampleHeap`, to run in Python and in Lean."""
+    known = info["proved"]["hypotheses"]
+    assert known["consistency"]["proved"] and known["consistency"]["theorem"] and known["model"]["heap"], known
+    assert known["fidelity"]["proved"] is False, known
+    assert known["proof"]["proved"] == [p["theorem"] for p in info["proved"]["premises"] if p["proved"]], known
+    lists = {"live-int-list": "p", "live-list-of-int-lists": "r", "live-list-of-bools": "on"}
+    args = [lists.get(k) or {"exact-int": "3", "exact-bool": "True"}[k] for k, *at in info["certificate"]["facts"] if at]
+    made = ["p=[5]"] * ("p" in args or "r" in args) + ["r=[p]"] * ("r" in args) + ["on=[True]"] * ("on" in args)
+    return info["certificate"]["entry"], ";".join(made), ",".join(args)
+
+
 def compared(programs):
     """Runs emitted programs, each with its calls, in one file of Lean, against CPython."""
     head, texts, mains, said = None, [], [], []
@@ -540,7 +552,7 @@ def main():
             refused(s, ir, {**cert, "mode": "value"}, code, "certificate", "observable-state-requires-heap")
             refused(s, ir, {**cert, "entry": "nobody"}, code, "certificate", "entry")
             forged += 5
-            programs.append((source, code, [(cert["entry"], *c) for c in calls]))
+            programs.append((source, code, [(cert["entry"], *c) for c in calls] + [sample(info)][:(source, calls, changes) in ADMITTED]))  # A loop of `LOOPS` may not end.
         for source, reason, part in KEPT_OUT:
             info, result = s.strict_candidate(source.encode())
             if reason == "blocks":

@@ -642,7 +642,7 @@ private def withArgs {α : Type} [Inhabited α] (fn : Fn) (k : Array Lean.Expr �
 /-- For each function `f` of the file, in order, `∀ x₀ …, f x₀ … = (table fns n).int [x₀, …]` (`pure (f x₀ …)` when `f` is
 emitted as a value). The proof of one takes the
 functions that it calls as unknown ones, of which it has the theorems. -/
-def prove (file : File) (root : Name) : MetaM (Array (String × Name) × List Json) := do
+def prove (file : File) (entry : String) (root : Name) : MetaM (Array (String × Name) × List Json × Json) := do
   -- A file that touches no list has no cells of its own.
   let own := (← getEnv).contains (root ++ `Val)
   let val := if own then root ++ `Val else ``Calls.Blank
@@ -716,7 +716,12 @@ def prove (file : File) (root : Name) : MetaM (Array (String × Name) × List Js
     apart := apart ++ [← cellsApart (root ++ `file) (mkAppN (mkConst ``Calls.Apart) #[mkConst val, ints, rows])]
   if file.fns.any (·.fn.params.contains .flags) then
     apart := apart ++ [← cellsApart (root ++ `file) (mkAppN (mkConst ``FlagsApart) #[mkConst val, ints, rows, flags])]
-  return (done, apart)
+  let params := ((file.fns.find? (·.name == entry)).map (·.fn.params)).getD []
+  let heap := mkAppN (mkConst ``sampleHeap) #[mkConst val, ints, rows, flags]
+  let fit := mkAppN (mkConst ``Fit) #[mkConst val, ints, rows, flags, .lam `a (mkConst ``Nat) (mkConst ``False) .default, mkConst ``Bool.false, heap]
+  let holds ← mkAppM ``List.Forall₂ #[fit, ← mkAppM ``List.map #[mkConst ``Calls.sampleArg, toExpr params], toExpr params]
+  return (done, apart, ← hypotheses (root ++ `file) (mkAppN (mkConst ``premises_hold) #[mkConst val, ints, rows, flags, toExpr params]) holds apart
+    "a list [5] at 0, a list at 1 that has it as its only item, a list [True] at 2; each parameter gets the one of its type, each int 3, each bool True")
 
 def asks (task : Json) : Bool := text (field task "certificate") "rule" == "blocks"
 
@@ -734,13 +739,13 @@ def certify (task : Json) (code : String) (elaborate : String → IO (Environmen
   let core : Core.Context := { fileName := "<certify>", fileMap := default, maxHeartbeats := 400000000, maxRecDepth := 4096 }
   try
     let (answer, _) ← ((do
-      let (done, apart) ← prove file root
+      let (done, apart, known) ← prove file (text c "entry") root
       let some (_, thm) := done.find? (·.1 == text c "entry") | throwError "entry"
-      return ((← ppExpr (← getConstInfo thm).type).pretty, ← collectAxioms thm, apart) : MetaM _).run' {} {}).toIO core { env }
+      return ((← ppExpr (← getConstInfo thm).type).pretty, ← collectAxioms thm, apart, known) : MetaM _).run' {} {}).toIO core { env }
     return .mkObj [("result", .bool true), ("accepted", .bool true),
       ("function", (Repr.reprPrec (file.fold file.fns.size) 0).pretty), ("theorem", answer.1),
       ("axioms", .arr (answer.2.1.map fun a => .str a.toString)),
-      ("premises", .arr (answer.2.2 ++ differentLists c).toArray)]
+      ("premises", .arr (answer.2.2.1 ++ differentLists c).toArray), ("hypotheses", answer.2.2.2)]
   catch e => return no "emitted" s!"not the functions of the source: {e}"
 
 end PastaLean.Strict.Blocks

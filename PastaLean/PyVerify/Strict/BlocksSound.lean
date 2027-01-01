@@ -83,6 +83,24 @@ theorem Fit.rows_item {F : Nat → Prop} {p q : Bool} {H : Heap V} {r s : Ref (L
   obtain rfl := Option.some.inj (pv.symm.trans pw)
   exact fun c hc => have ⟨⟨_, h⟩, _⟩ := all c hc; (Calls.Cell.different apart h hr).symm
 
+/-- The heap that shows that the premises can hold together: a list of integers, a list that has it as its item, and a list of truth values. -/
+def sampleHeap (V : Type) [Storable V (List Int)] [Storable V (List (Ref (List Int)))] [Storable V (List Bool)] : Heap V where
+  store := fun | 0 => some (Storable.inject [(5 : Int)]) | 1 => some (Storable.inject [(⟨0⟩ : Ref (List Int))]) | 2 => some (Storable.inject [true]) | _ => none
+  next := 3
+  wf := fun | 0, h | 1, h | 2, h => by omega | _ + 3, _ => rfl
+
+theorem premises_hold (ts : List Ty) (apart : .rows ∈ ts → Apart V) (flags : .flags ∈ ts → FlagsApart V) :
+    List.Forall₂ (Fit (fun _ => False) false (sampleHeap V)) (ts.map Calls.sampleArg) ts := by
+  rw [List.forall₂_map_left_iff, List.forall₂_same]
+  have ints : There (fun _ => False) false (sampleHeap V) ⟨0⟩ := ⟨⟨_, _, rfl, Storable.project_inject _⟩, .inr id⟩
+  intro t h
+  cases t
+  · trivial
+  · exact ints
+  · exact ⟨apart h, _, ⟨_, rfl, Storable.project_inject _⟩, by simpa using ints⟩
+  · trivial
+  · exact ⟨flags h, ⟨_, _, rfl, Storable.project_inject _⟩, .inr id⟩
+
 /-- What was there is still there, and as it was if it is frozen. -/
 structure Grows (F : Nat → Prop) (H K : Heap V) : Prop where
   ints : ∀ r, (∃ xs : List Int, Cell H r xs) → ∃ xs : List Int, Cell K r xs

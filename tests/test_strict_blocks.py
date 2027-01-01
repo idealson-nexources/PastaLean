@@ -14,7 +14,7 @@ from pathlib import Path
 from pastalean import Session
 from pastalean.backend.lean import run_program
 from bounded import watch
-from test_strict_calls import SHOWN, Maker, compared, refused, rename
+from test_strict_calls import SHOWN, Maker, compared, refused, rename, sample
 
 HERE = Path(__file__).resolve().parent / "transfers"
 
@@ -655,7 +655,8 @@ def apart(s):
         text += "theorem said : Blocks.FlagsApart Val := by\n  intro v; cases v <;> simp [Storable.project]\n"
         if own in code:
             text += ("theorem other : ¬ @Blocks.FlagsApart Val _ _ flagsAsInts := by\n  intro h; have := h (Val.hc_List_Int [1])\n"
-                     "  simp [Storable.project] at this\n")
+                     "  simp [Storable.project] at this\n"
+                     "theorem no_call {F q H r} : ¬ @Blocks.Fit Val _ _ flagsAsInts F q H (.flags r) .flags := fun h => other h.1\n")
         run = run_program(code + text + "end PastaLean.User.Root\n\ndef main : IO Unit := IO.println \"proved\"\n", timeout=240)
         assert run.ok and run.stdout == "proved\n", (source, run)
 
@@ -734,7 +735,7 @@ def main():
             for e in info.get("entries", []):
                 one, same = s.strict_candidate(source.encode(), entry=e["name"])
                 assert same.lean_code == code and one["certificate"] == e["certificate"] and one["proved"] == e["proved"]
-            programs.append((source, code, [c if len(c) == 3 else (cert["entry"], *c) for c in calls]))
+            programs.append((source, code, [c if len(c) == 3 else (cert["entry"], *c) for c in calls] + [sample(info)]))
         for source, calls in FAR:
             info, result = s.strict_candidate(source.encode())
             assert result is not None, (source, info)

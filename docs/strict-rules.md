@@ -296,6 +296,21 @@ The theorems on a rule (`table_good`, `inner_arguments`) have premises that the 
 - `different-lists`, with `parameters`: the caller does not give one empty list as two kinds of list, itself or as an item. Never proved: it is for who calls. Python goes on with such a list, and the
   emitted function may raise a `TypeError`.
 
+For the rules `calls` and `blocks`, `proved.hypotheses` says four things apart of these premises taken together. A yes to one is no yes to another:
+
+| Premise | Proof | Consistency | Model | Fidelity |
+|---|---|---|---|---|
+| `Apart`, `FlagsApart`: a cell is of one kind | at each translation, of the emitted `Val`: `file.cells_apart`, `file.flags_apart` | with the others, below | the emitted `Val`, all its values | not proved: that an object of Python is one value of `Val`. An empty list is the known case where it is not: in Python it has no kind |
+| One empty list is not given as two kinds | not proved, asked of who calls (`different-lists`). That it follows from `Fit`: `Fit.flags_ints`, `flags_rows`, `ints_rows`, `flags_item`, `rows_item` | with the others, below | `sampleHeap`: the three lists have three addresses | **differs**: Python goes on, the emitted function may raise a `TypeError` (`same_empty`, run in both) |
+| `typed fns` (`table_good`): the file is in the fragment | computed by the backend for each certificate | the file itself | the file itself | that the file means this in Python is not proved here: the calls of the tests are run in both |
+| `Fit`: each argument has its type, each list is there | not proved, asked of who calls: the facts of the certificate | with the others, below | `sampleHeap` | not proved: that the memory of Python gives such a heap. Tested by calls |
+| All together | not proved of a call: who calls has to establish it | at each translation, for the parameters of the entry: `file.premises_hold`, from `premises_hold` | `sampleHeap`: `[5]`, a list that has it as its item, `[True]`; each `int` is 3, each `bool` is `True` | the call of this model is run in CPython 3.12 and in Lean for each admitted file of `tests/test_strict_calls.py` and `tests/test_strict_blocks.py`, but not for the loops of `calls` that may not end: with one list for two parameters, one of them ends neither in Python nor in Lean |
+
+- *Consistency* says that the theorems are not about nothing. It is shown by one heap, and says nothing of other heaps.
+- `builtin-len`, `builtin-ValueError`, `append-succeeds` and the other facts on the interpreter are no premises of these theorems: they belong to fidelity, and are only asked.
+- The theorem of a translation, `f x₀ … = (table fns n).int […]`, has none of these premises. Nor has that of the other rules. `Shelves.writes_sound` asks for `Shelves.Apart`, which is proved
+  at each translation; no consistency or model is said for it, since it asks for nothing else.
+
 What is proved once for every accepted certificate, in `Rules.lean`:
 
 - `no_write_in_value`: value mode has no write and no exception.

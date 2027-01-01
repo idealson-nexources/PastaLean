@@ -9,7 +9,7 @@ class Probe:
     by_value = False
 
     def certify(self, ir, certificate, code):
-        return dict(accepted=self.accepted, function="", theorem="", axioms=[])
+        return dict(accepted=self.accepted, function="", theorem="", axioms=[], premises=[])
 
     def translate(self, text, **options):
         assert not options["best_effort"] and options["mode"] == "run"

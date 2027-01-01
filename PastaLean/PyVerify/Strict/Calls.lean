@@ -299,6 +299,25 @@ def Fit (H : Heap V) : Arg → Ty → Prop
   | .rows r, .rows => RowsThere H r
   | _, _ => False
 
+/-- The heap that shows that the premises can hold together: a list of integers, and a list that has it as its item. -/
+def sampleHeap (V : Type) [Storable V (List Int)] [Storable V (List (Ref (List Int)))] : Heap V where
+  store := fun | 0 => some (Storable.inject [(5 : Int)]) | 1 => some (Storable.inject [(⟨0⟩ : Ref (List Int))]) | _ => none
+  next := 2
+  wf := fun | 0, h | 1, h => by omega | _ + 2, _ => rfl
+
+def sampleArg : Ty → Arg
+  | .int => .int 3 | .ints => .ints ⟨0⟩ | .rows => .rows ⟨1⟩ | .bool => .flag true | .flags => .flags ⟨2⟩
+
+theorem premises_hold (ts : List Ty) (known : ∀ t ∈ ts, t = .int ∨ t = .ints ∨ t = .rows) (apart : .rows ∈ ts → Apart V) :
+    List.Forall₂ (Fit (sampleHeap V)) (ts.map sampleArg) ts := by
+  rw [List.forall₂_map_left_iff, List.forall₂_same]
+  have ints : There (sampleHeap V) ⟨0⟩ := ⟨_, _, rfl, Storable.project_inject _⟩
+  intro t h
+  rcases known t h with rfl | rfl | rfl
+  · trivial
+  · exact ints
+  · exact ⟨apart h, _, ⟨_, rfl, Storable.project_inject _⟩, by simpa using ints⟩
+
 /-- What was there is still there, perhaps longer. -/
 structure Grows (H K : Heap V) : Prop where
   ints : ∀ r, There H r → There K r
