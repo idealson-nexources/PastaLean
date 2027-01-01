@@ -45,6 +45,44 @@ def Fit (F : Nat → Prop) (q : Bool) (H : Heap V) : Arg → Ty → Prop
   | .flags r, .flags => FlagsThere F q H r
   | _, _ => False
 
+/-- Arguments that fit, of two kinds of lists, are at different addresses. -/
+theorem Fit.flags_ints {F : Nat → Prop} {p q : Bool} {H : Heap V} {r : Ref (List Bool)} {s : Ref (List Int)}
+    (x : Fit F p H (.flags r) .flags) (y : Fit F q H (.ints s) .ints) : r.addr ≠ s.addr :=
+  let ⟨apart, ⟨_, hr⟩, _⟩ := x
+  let ⟨⟨_, hs⟩, _⟩ := y
+  Calls.Cell.different (fun v => (apart v).imp_right (·.1)) hr hs
+theorem Fit.flags_rows {F : Nat → Prop} {p q : Bool} {H : Heap V} {r : Ref (List Bool)} {s : Ref (List (Ref (List Int)))}
+    (x : Fit F p H (.flags r) .flags) (y : Fit F q H (.rows s) .rows) : r.addr ≠ s.addr :=
+  let ⟨apart, ⟨_, hr⟩, _⟩ := x
+  let ⟨_, _, hs, _⟩ := y
+  Calls.Cell.different (fun v => (apart v).imp_right (·.2)) hr hs
+theorem Fit.ints_rows {F : Nat → Prop} {p q : Bool} {H : Heap V} {r : Ref (List Int)} {s : Ref (List (Ref (List Int)))}
+    (x : Fit F p H (.ints r) .ints) (y : Fit F q H (.rows s) .rows) : r.addr ≠ s.addr :=
+  let ⟨⟨_, hr⟩, _⟩ := x
+  let ⟨apart, _, hs, _⟩ := y
+  Calls.Cell.different apart hr hs
+/-- Nor is the address of one that of an item of the other. -/
+theorem Fit.flags_item {F : Nat → Prop} {p q : Bool} {H : Heap V} {r : Ref (List Bool)} {s : Ref (List (Ref (List Int)))} {rs : List (Ref (List Int))}
+    (x : Fit F p H (.flags r) .flags) (y : Fit F q H (.rows s) .rows) (hs : Cell H s rs) : ∀ c ∈ rs, r.addr ≠ c.addr := by
+  obtain ⟨apart, ⟨_, hr⟩, _⟩ := x
+  obtain ⟨_, ts, ht, all⟩ := y
+  obtain ⟨v, hv, pv⟩ := hs
+  obtain ⟨w, hw, pw⟩ := ht
+  rw [hv] at hw
+  obtain rfl := Option.some.inj hw
+  obtain rfl := Option.some.inj (pv.symm.trans pw)
+  exact fun c hc => have ⟨⟨_, h⟩, _⟩ := all c hc; Calls.Cell.different (fun v => (apart v).imp_right (·.1)) hr h
+theorem Fit.rows_item {F : Nat → Prop} {p q : Bool} {H : Heap V} {r s : Ref (List (Ref (List Int)))} {rs : List (Ref (List Int))}
+    (x : Fit F p H (.rows r) .rows) (y : Fit F q H (.rows s) .rows) (hs : Cell H s rs) : ∀ c ∈ rs, r.addr ≠ c.addr := by
+  obtain ⟨apart, _, hr, _⟩ := x
+  obtain ⟨_, ts, ht, all⟩ := y
+  obtain ⟨v, hv, pv⟩ := hs
+  obtain ⟨w, hw, pw⟩ := ht
+  rw [hv] at hw
+  obtain rfl := Option.some.inj hw
+  obtain rfl := Option.some.inj (pv.symm.trans pw)
+  exact fun c hc => have ⟨⟨_, h⟩, _⟩ := all c hc; (Calls.Cell.different apart h hr).symm
+
 /-- What was there is still there, and as it was if it is frozen. -/
 structure Grows (F : Nat → Prop) (H K : Heap V) : Prop where
   ints : ∀ r, (∃ xs : List Int, Cell H r xs) → ∃ xs : List Int, Cell K r xs

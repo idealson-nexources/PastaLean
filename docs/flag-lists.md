@@ -16,12 +16,13 @@ A parameter may be a `list[bool]`. It is read, written, made longer and shorter,
 ## Types
 
 - A `list[bool]` is never a `list[int]`, as an argument, by a second name or by an item: Python would run such a program, and it is refused.
-- The caller gives different lists to parameters of different kinds. One empty list for a `list[bool]` and a `list[int]` satisfies both facts in Python, which goes on; the
-  emitted text raises a `TypeError` of its heap. `FlagsApart` excludes this heap, and no check does. It is the same for a `list[int]` and a `list[list[int]]`.
+- The caller does not give one empty list as two kinds, itself or as an item of a `list[list[int]]`. Each fact is then true in Python, which goes on; the emitted text may raise a
+  `TypeError` of its heap. The facts do not say it: `proved.premises` of the answer does (`different-lists`, `docs/strict-rules.md`), and the theorems exclude it (`Fit.flags_ints`,
+  `flags_rows`, `ints_rows`, `flags_item`, `rows_item`). `same_empty` in `tests/test_strict_blocks.py` runs both.
 - `FlagsThere F q H r`: the cell at this address holds a list of truth values, is not frozen unless `q`, and `FlagsApart V`: **no value of the universe is a list of
   truth values and a list of another kind**. Without the last part a write in a `list[int]` could spoil a `list[bool]`. `FlagsApart` is a premise of `table_good` and `inner_arguments`
-  for a function with such a parameter, as `Apart` is for lists of lists. It is proved for the cells of three emitted programs in `tests/test_strict_blocks.py` (`apart`), and refuted there for
-  cells that keep truth values as integers; it is not proved at each translation. The theorem of each translation (`f x₀ … = (table fns n).int […]`) does not need it.
+  for a function with such a parameter, as `Apart` is for lists of lists. It is proved of the emitted cells at each translation (`file.flags_apart`), and
+  refuted in `tests/test_strict_blocks.py` (`apart`) for cells that keep truth values as integers. The theorem of each translation (`f x₀ … = (table fns n).int […]`) does not need it.
 - `Holds.flags` and `Grows.flags`, last fields: a cell of truth values stays one through every write, of any kind. Only `FlagsApart` gives this, so a program without such a list
   has nothing to show: its `Known.flagRefs` is empty.
 

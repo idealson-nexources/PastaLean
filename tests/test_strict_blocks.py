@@ -14,7 +14,7 @@ from pathlib import Path
 from pastalean import Session
 from pastalean.backend.lean import run_program
 from bounded import watch
-from test_strict_calls import Maker, compared, refused, rename
+from test_strict_calls import SHOWN, Maker, compared, refused, rename
 
 HERE = Path(__file__).resolve().parent / "transfers"
 
@@ -660,6 +660,43 @@ def apart(s):
         assert run.ok and run.stdout == "proved\n", (source, run)
 
 
+#: One empty list given as two kinds: the source, the lists of Python, those of Lean with the arguments, the parameters that the premises name, and what the theorems exclude.
+A = "let a : Ref (List Int) ← alloc []; "
+SAME_EMPTY = [
+    ("def f(xs: list[bool], ys: list[int]) -> int:\n    xs.append(True)\n    return len(ys)\n", "a = []; args = a, a", A + "f ⟨a.addr⟩ a", [[0, 1]],
+     "example {F p q} {H : Heap Val} (a : Nat) : ¬ (Fit F p H (.flags ⟨a⟩) .flags ∧ Fit F q H (.ints ⟨a⟩) .ints) := fun h => h.1.flags_ints h.2 rfl"),
+    ("def f(ys: list[int], rows: list[list[int]]) -> int:\n    for i in range(2):\n        ys.append(i)\n    return len(rows)\n", "a = []; args = a, a", A + "f a ⟨a.addr⟩", [[0, 1]],
+     "example {F p q} {H : Heap Val} (a : Nat) : ¬ (Fit F p H (.ints ⟨a⟩) .ints ∧ Fit F q H (.rows ⟨a⟩) .rows) := fun h => h.1.ints_rows h.2 rfl"),
+    ("def f(xs: list[bool], rows: list[list[int]]) -> int:\n    xs.append(True)\n    return len(rows[0])\n", "a = []; args = a, [a]", A + "f ⟨a.addr⟩ (← alloc [a])", [[0, 1]],
+     "example {F p q} {H : Heap Val} (a : Nat) (s) (h : Cell H s [⟨a⟩]) : ¬ (Fit F p H (.flags ⟨a⟩) .flags ∧ Fit F q H (.rows s) .rows) :=\n"
+     "  fun k => k.1.flags_item k.2 h ⟨a⟩ (by simp) rfl"),
+    ("def f(rows: list[list[int]], more: list[list[int]]) -> int:\n    for i in range(2):\n        rows[0].append(i)\n    return len(more)\n", "a = []; args = [a], a", A + "f (← alloc [a]) ⟨a.addr⟩", [[0, 1]],
+     "example {F p q} {H : Heap Val} (a : Nat) (s) (h : Cell H s [⟨a⟩]) : ¬ (Fit F p H (.rows ⟨a⟩) .rows ∧ Fit F q H (.rows s) .rows) :=\n"
+     "  fun k => k.1.rows_item k.2 h ⟨a⟩ (by simp) rfl"),
+]
+
+
+def same_empty(s):
+    """Python takes one empty list for two kinds of lists and the emitted function does not: each answer says so, and the theorems exclude it."""
+    for source, made, call, params, excluded in SAME_EMPTY:
+        info, result = s.strict_candidate(source.encode())
+        assert result is not None and info["rule"] == "blocks", info
+        said = info["proved"]["premises"]
+        assert [p["parameters"] for p in said if p["premise"] == "different-lists" and not p["proved"]] == params, said
+        cells = [p for p in said if p["premise"] == "cells-of-one-kind"]
+        assert cells and all(p["proved"] and p["theorem"] for p in cells), said
+        names = {}
+        exec(source + made, names)
+        assert type(names["f"](*names["args"])) is int
+        code = result.lean_code
+        more = "" if "Storable Val (List (Ref (List Int)))" in code else "noncomputable instance : Storable Val (List (Ref (List Int))) := Strict.rowsAsInts\n"
+        more += "" if "Storable Val (List Bool)" in code else "noncomputable instance : Storable Val (List Bool) := Strict.flagsAsInts\n"
+        main = f"def main_ : IO Unit := show_ (do {call.rsplit('; ', 1)[0]}; return toString (← {call.rsplit('; ', 1)[1]}))\n"
+        run = run_program(code.replace("end PastaLean.User.Root", SHOWN + main + "section\nopen Strict Strict.Blocks\n" + more + excluded + "\nend\nend PastaLean.User.Root")
+                          + "\ndef main := PastaLean.User.Root.main_\n", timeout=240)
+        assert run.ok and run.stdout == "!TypeError\n", (source, run)
+
+
 def main():
     watch()
     wrong = forged = 0
@@ -676,6 +713,8 @@ def main():
             info, result = s.strict_candidate(source.encode())
             assert result is not None and info["rule"] == "blocks", (source, info)
             cert, code, ir = info["certificate"], result.lean_code, info["trace"]["frontend"]
+            assert all(p["proved"] for p in info["proved"]["premises"] if p["premise"] != "different-lists"), info["proved"]
+            assert ("list[bool]" in source) == any("FlagsApart" in p["statement"] for p in info["proved"]["premises"]), info["proved"]
             assert info["mode"] == "heap" and set(info["proved"]["axioms"]) <= {"propext", "Classical.choice", "Quot.sound"}
             other, again = s.strict_candidate(rename(source).encode())
             assert again is not None and other["proved"]["function"] == info["proved"]["function"], other
@@ -732,6 +771,7 @@ def main():
         print("forms that other rules refuse: %d, %d calls as in Python" % elsewhere(s))
         sums(s)
         apart(s)
+        same_empty(s)
     print(f"functions with branches, loops and writes passed: {len(ADMITTED)} files and their renamed variants, {count} calls as in "
           f"Python, {wrong} wrong translations, {forged} forged certificates, {len(KEPT_OUT)} forms refused")
 

@@ -279,6 +279,16 @@ def There (H : Heap V) (r : Ref (List Int)) : Prop := ∃ xs : List Int, Cell H 
 def Apart (V : Type) [Storable V (List Int)] [Storable V (List (Ref (List Int)))] : Prop :=
   ∀ v : V, (Storable.project v : Option (List Int)) = none ∨ (Storable.project v : Option (List (Ref (List Int)))) = none
 
+/-- Two lists of different kinds are not at one address, even empty: what a caller has to know, for Python takes one empty list for both. -/
+theorem Cell.different {α β : Type} [Storable V α] [Storable V β] {H : Heap V} {r : Ref α} {s : Ref β} {a : α} {b : β}
+    (apart : ∀ v : V, (Storable.project v : Option α) = none ∨ (Storable.project v : Option β) = none)
+    (x : Cell H r a) (y : Cell H s b) : r.addr ≠ s.addr := by
+  intro e
+  obtain ⟨v, hv, pv⟩ := x
+  obtain ⟨w, hw, pw⟩ := y
+  obtain rfl : v = w := by rw [e, hw] at hv; exact (Option.some.inj hv).symm
+  rcases apart v with h | h <;> simp_all
+
 def RowsThere (H : Heap V) (r : Ref (List (Ref (List Int)))) : Prop :=
   Apart V ∧ ∃ rs, Cell H r rs ∧ ∀ q ∈ rs, There H q
 

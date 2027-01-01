@@ -328,7 +328,7 @@ private def withArgs {α : Type} [Inhabited α] (fn : Fn) (k : Array Lean.Expr �
 /-- For each function `f` of the file, in order, `∀ x₀ …, f x₀ … = (table fns n).int [x₀, …]` (`pure (f x₀ …)` when `f` is
 emitted as a value). The proof of one takes the
 functions that it calls as unknown ones, of which it has the theorems. -/
-def prove (file : File) (root : Name) : MetaM (Array (String × Name)) := do
+def prove (file : File) (root : Name) : MetaM (Array (String × Name) × List Json) := do
   -- A file that touches no list has no cells of its own.
   let own := (← getEnv).contains (root ++ `Val)
   let val := if own then root ++ `Val else ``Blank
@@ -385,7 +385,10 @@ def prove (file : File) (root : Name) : MetaM (Array (String × Name)) := do
     for a in ← collectAxioms thm do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains a do throwError "axiom {a}"
     done := done.push (g.name, thm)
-  return done
+  let mut apart := []
+  if file.fns.any (·.fn.params.contains .rows) then
+    apart := apart ++ [← cellsApart (root ++ `file) (mkAppN (mkConst ``Apart) #[mkConst val, ints, rows])]
+  return (done, apart)
 
 def asks (task : Json) : Bool := text (field task "certificate") "rule" == "calls"
 
@@ -403,12 +406,13 @@ def certify (task : Json) (code : String) (elaborate : String → IO (Environmen
   let core : Core.Context := { fileName := "<certify>", fileMap := default, maxHeartbeats := 400000000 }
   try
     let (answer, _) ← ((do
-      let done ← prove file root
+      let (done, apart) ← prove file root
       let some (_, thm) := done.find? (·.1 == text c "entry") | throwError "entry"
-      return ((← ppExpr (← getConstInfo thm).type).pretty, ← collectAxioms thm) : MetaM _).run' {} {}).toIO core { env }
+      return ((← ppExpr (← getConstInfo thm).type).pretty, ← collectAxioms thm, apart) : MetaM _).run' {} {}).toIO core { env }
     return .mkObj [("result", .bool true), ("accepted", .bool true),
       ("function", (Repr.reprPrec (file.fold file.fns.size) 0).pretty), ("theorem", answer.1),
-      ("axioms", .arr (answer.2.map fun a => .str a.toString))]
+      ("axioms", .arr (answer.2.1.map fun a => .str a.toString)),
+      ("premises", .arr (answer.2.2 ++ differentLists c).toArray)]
   catch e => return no "emitted" s!"not the functions of the source: {e}"
 
 end PastaLean.Strict.Calls

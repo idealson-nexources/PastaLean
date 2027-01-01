@@ -691,5 +691,5 @@ def certified(session, text, info, reject, tree=None):
         info["error"] = {k: verdict.get(k) for k in ("stage", "why", "error") if verdict.get(k)}
         return reject("certificate-refused")
     info.update(status="candidate", emitted=digest(result.lean_code.encode()), trace=trace,
-                proved={k: verdict[k] for k in ("function", "theorem", "axioms")})
+                proved={k: verdict[k] for k in ("function", "theorem", "axioms", "premises")})
     return info, result

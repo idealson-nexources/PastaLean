@@ -1278,6 +1278,45 @@ where
     simplify
     Term.withoutErrToSorry <| Lean.Elab.Tactic.withoutRecover <| Lists.closeHeap simplify 64
 
+/-! ## What the theorem of a translation does not say: the premises of the theorems on the rule -/
+
+/-- Each cell of the emitted program is of one kind: proved of its `Val`, or said to be a premise that is not. -/
+def cellsApart (f : Name) (statement : Lean.Expr) : MetaM Json := do
+  let said (proved : Bool) (more : List (String × Json)) : MetaM Json := do
+    return .mkObj ([("premise", .str "cells-of-one-kind"), ("statement", .str (← ppExpr statement).pretty), ("proved", .bool proved)] ++ more)
+  let saved ← saveState
+  try
+    let goal ← mkFreshExprMVar statement
+    let rest ← (Term.withSynthesize (Lean.Elab.Tactic.run goal.mvarId! do
+      Lean.Elab.Tactic.evalTactic (← `(tactic| first
+        | (intro v; cases v <;> simp [PastaLean.Storable.project]; done)
+        | (intro v; simp [PastaLean.Storable.project, PastaLean.Storable.inject]; done))))).run'
+    unless rest.isEmpty do throwError "open goals"
+    let thm := f ++ (if statement.isAppOf `PastaLean.Strict.Blocks.FlagsApart then `flags_apart else `cells_apart)
+    addDecl (.thmDecl { name := thm, levelParams := [], type := statement, value := ← instantiateMVars goal })
+    for a in ← collectAxioms thm do
+      unless [``propext, ``Classical.choice, ``Quot.sound].contains a do throwError "axiom {a}"
+    said true [("theorem", .str thm.toString)]
+  catch e =>
+    let why ← e.toMessageData.toString
+    saved.restore
+    said false [("why", .str why)]
+
+/-- Parameters by which one empty list could be given as two kinds, itself or as an item: Python takes it, and the theorems on the rule exclude it
+(`Blocks.Fit.flags_ints` and those after it). -/
+def differentLists (certificate : Json) : List Json := Id.run do
+  let kinds := ["live-int-list", "live-list-of-int-lists", "live-list-of-bools"]
+  let lists := (((certificate.getObjVal? "facts").toOption.bind (·.getArr?.toOption)).getD #[]).toList.filterMap fun
+    | .arr #[.str k, i] => if kinds.contains k then some (k, i) else none
+    | _ => none
+  let mut out := []
+  for (k, i) in lists do
+    for (l, j) in lists do
+      if (k != l || k == "live-list-of-int-lists") && (i.getNat?.toOption.getD 0) < (j.getNat?.toOption.getD 0) then
+        out := out ++ [.mkObj [("premise", .str "different-lists"), ("parameters", .arr #[i, j]), ("proved", .bool false), ("statement", .str
+          "the caller does not give one empty list as two kinds of list, itself or as an item: Python goes on, and the emitted function may raise a TypeError")]]
+  return out
+
 def certify (task : Json) (code : String) (elaborate : String → IO (Environment × Option String)) : IO Json := do
   let no (stage : String) (why : String) : Json :=
     .mkObj [("result", .bool true), ("accepted", .bool false), ("stage", stage), ("why", why)]
@@ -1293,9 +1332,15 @@ def certify (task : Json) (code : String) (elaborate : String → IO (Environmen
   let f := root ++ Name.mkSimple name
   let core : Core.Context := { fileName := "<certify>", fileMap := default }
   try
-    let ((statement, axioms), _) ← ((proveSame f fn mode (root ++ `Val)).run' {} {}).toIO core { env }
+    let ((statement, axioms, apart), _) ← ((do
+      let (statement, axioms) ← proveSame f fn mode (root ++ `Val)
+      let apart ← match fn with
+        | .shelves _ => return (statement, axioms, [← cellsApart f (← mkAppOptM ``Shelves.Apart #[mkConst (root ++ `Val), none, none])])
+        | _ => pure []
+      return (statement, axioms, apart) : MetaM _).run' {} {}).toIO core { env }
     return .mkObj [("result", .bool true), ("accepted", .bool true), ("function", fn.repr),
-      ("theorem", statement), ("axioms", .arr (axioms.map fun a => .str a.toString))]
+      ("theorem", statement), ("axioms", .arr (axioms.map fun a => .str a.toString)),
+      ("premises", .arr (apart ++ differentLists (task.getObjValD "certificate")).toArray)]
   catch e => return no "emitted" s!"not the function of the source: {e}"
 
 end PastaLean.Strict

@@ -289,6 +289,13 @@ theorems speak of the functions, not of what stands above them. `split` leaves t
 
 ## What is proved
 
+The theorems on a rule (`table_good`, `inner_arguments`) have premises that the theorem of a translation has not. The answer says them in `proved.premises`, each with `proved`:
+
+- `cells-of-one-kind`: no cell of the emitted program is of two kinds (`Apart`, `FlagsApart`). It is proved at each translation that needs it, and `theorem` names it; if that failed,
+  `proved` would be false and `why` would say it;
+- `different-lists`, with `parameters`: the caller does not give one empty list as two kinds of list, itself or as an item. Never proved: it is for who calls. Python goes on with such a list, and the
+  emitted function may raise a `TypeError`.
+
 What is proved once for every accepted certificate, in `Rules.lean`:
 
 - `no_write_in_value`: value mode has no write and no exception.
