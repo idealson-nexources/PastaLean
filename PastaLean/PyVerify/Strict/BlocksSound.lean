@@ -19,7 +19,7 @@ open Lists (REnv Inside nth indexErrorAt argInts argRefs counted)
 open Calls (WEnv argRows Apart)
 
 section
-variable {V : Type} [Storable V (List Int)] [Storable V (List (Ref (List Int)))]
+variable {V : Type} [Storable V (List Int)] [Storable V (List (Ref (List Int)))] [Storable V (List Bool)]
 
 /-- The reference leads to a list of integers, which is not frozen unless `q`: then nothing is written through it. -/
 def There (F : Nat → Prop) (q : Bool) (H : Heap V) (r : Ref (List Int)) : Prop :=
@@ -28,11 +28,21 @@ def There (F : Nat → Prop) (q : Bool) (H : Heap V) (r : Ref (List Int)) : Prop
 def RowsThere (F : Nat → Prop) (q : Bool) (H : Heap V) (r : Ref (List (Ref (List Int)))) : Prop :=
   Apart V ∧ ∃ rs, Cell H r rs ∧ ∀ c ∈ rs, There F q H c
 
+/-- A cell of truth values is one of nothing else: then no write through a list of another kind reaches it. -/
+def FlagsApart (V : Type) [Storable V (List Int)] [Storable V (List (Ref (List Int)))] [Storable V (List Bool)] : Prop :=
+  ∀ v : V, (Storable.project v : Option (List Bool)) = none ∨
+    ((Storable.project v : Option (List Int)) = none ∧ (Storable.project v : Option (List (Ref (List Int)))) = none)
+
+/-- The same for a list of truth values. -/
+def FlagsThere (F : Nat → Prop) (q : Bool) (H : Heap V) (r : Ref (List Bool)) : Prop :=
+  FlagsApart V ∧ (∃ bs : List Bool, Cell H r bs) ∧ (q = true ∨ ¬F r.addr)
+
 def Fit (F : Nat → Prop) (q : Bool) (H : Heap V) : Arg → Ty → Prop
   | .int _, .int => True
   | .ints r, .ints => There F q H r
   | .rows r, .rows => RowsThere F q H r
   | .flag _, .bool => True
+  | .flags r, .flags => FlagsThere F q H r
   | _, _ => False
 
 /-- What was there is still there, and as it was if it is frozen. -/
@@ -41,22 +51,26 @@ structure Grows (F : Nat → Prop) (H K : Heap V) : Prop where
   rows : Apart V → ∀ r (rs : List (Ref (List Int))), Cell H r rs → Cell K r rs
   next : H.next ≤ K.next
   same : ∀ a, F a → K.store a = H.store a
+  flags : FlagsApart V → ∀ r, (∃ bs : List Bool, Cell H r bs) → ∃ bs : List Bool, Cell K r bs
 
 variable {F : Nat → Prop} {q : Bool} {H K L : Heap V} {α β : Type}
 
-theorem Grows.refl (H : Heap V) : Grows F H H := ⟨fun _ h => h, fun _ _ _ h => h, Nat.le_refl _, fun _ _ => rfl⟩
+theorem Grows.refl (H : Heap V) : Grows F H H := ⟨fun _ h => h, fun _ _ _ h => h, Nat.le_refl _, fun _ _ => rfl, fun _ _ h => h⟩
 theorem Grows.trans (a : Grows F H K) (b : Grows F K L) : Grows F H L :=
   ⟨fun r h => b.ints r (a.ints r h), fun p r rs h => b.rows p r rs (a.rows p r rs h), Nat.le_trans a.next b.next,
-    fun x hx => (b.same x hx).trans (a.same x hx)⟩
+    fun x hx => (b.same x hx).trans (a.same x hx), fun p r h => b.flags p r (a.flags p r h)⟩
 
 theorem There.grows (g : Grows F H K) {r : Ref (List Int)} (h : There F q H r) : There F q K r := ⟨g.ints r h.1, h.2⟩
 theorem RowsThere.grows (g : Grows F H K) {r : Ref (List (Ref (List Int)))} (h : RowsThere F q H r) : RowsThere F q K r :=
   let ⟨ap, rs, hr, all⟩ := h
   ⟨ap, rs, g.rows ap r rs hr, fun c hc => (all c hc).grows g⟩
+theorem FlagsThere.grows (g : Grows F H K) {r : Ref (List Bool)} (h : FlagsThere F q H r) : FlagsThere F q K r :=
+  ⟨h.1, g.flags h.1 r h.2.1, h.2.2⟩
 theorem Fit.grows (g : Grows F H K) {a : Arg} {t : Ty} (h : Fit F q H a t) : Fit F q K a t := by
   cases a <;> cases t <;> simp only [Fit] at h ⊢
   · exact There.grows g h
   · exact RowsThere.grows g h
+  · exact FlagsThere.grows g h
 theorem There.weaken {r : Ref (List Int)} (h : There F false H r) : There F q H r := ⟨h.1, h.2.imp (by simp) id⟩
 
 /-- The exceptions of the fragment; the one of a `misuse` or of a missing cell is none of them. -/
@@ -101,19 +115,21 @@ theorem good_alloc (xs : List Int) : Good F H (There F q) (alloc xs : HeapM V _)
   intro fr
   have old {a : Nat} {v : V} (h : H.store a = some v) : a ≠ H.next := by
     rintro rfl; rw [H.wf _ (Nat.le_refl _)] at h; simp at h
-  refine ⟨⟨?_, ?_, Nat.le_succ _, fun a ha => ?_⟩, ⟨xs, Storable.inject xs, by simp [Store.update], Storable.project_inject xs⟩,
+  refine ⟨⟨?_, ?_, Nat.le_succ _, fun a ha => ?_, ?_⟩, ⟨xs, Storable.inject xs, by simp [Store.update], Storable.project_inject xs⟩,
     .inr fun h => absurd (fr _ h) (Nat.lt_irrefl _)⟩
   · rintro r ⟨ys, v, hv, hp⟩
     exact ⟨ys, v, by simp [Store.update, old hv, hv], hp⟩
   · rintro _ r rs ⟨v, hv, hp⟩
     exact ⟨v, by simp [Store.update, old hv, hv], hp⟩
   · simp [Store.update, Nat.ne_of_lt (fr a ha)]
+  · rintro _ r ⟨ys, v, hv, hp⟩
+    exact ⟨ys, v, by simp [Store.update, old hv, hv], hp⟩
 
 theorem good_write {r : Ref (List Int)} (h : There F false H r) (ys : List Int) :
     Good F H (fun _ _ => True) (writeRef r ys : HeapM V _) := by
   intro _
   obtain ⟨⟨xs, w, hw, hx⟩, free⟩ := h
-  refine ⟨⟨?_, ?_, Nat.le_max_left _ _, fun a ha => ?_⟩, trivial⟩
+  refine ⟨⟨?_, ?_, Nat.le_max_left _ _, fun a ha => ?_, ?_⟩, trivial⟩
   · rintro c ⟨zs, v, hv, hp⟩
     by_cases e : c.addr = r.addr
     · exact ⟨ys, _, by simp [Store.update, e], Storable.project_inject _⟩
@@ -127,6 +143,54 @@ theorem good_write {r : Ref (List Int)} (h : There F false H r) (ys : List Int) 
     exact ⟨v, by simp [Store.update, e, hv], hp⟩
   · have e : a ≠ r.addr := fun e => by simp [← e, ha] at free
     simp [Store.update, e]
+  · rintro ap c ⟨zs, v, hv, hp⟩
+    have e : c.addr ≠ r.addr := by
+      intro e
+      rw [e, hw] at hv
+      obtain rfl := Option.some.inj hv
+      rcases ap w with h | h <;> simp_all
+    exact ⟨zs, v, by simp [Store.update, e, hv], hp⟩
+
+theorem good_flagWrite {r : Ref (List Bool)} (h : FlagsThere F false H r) (ys : List Bool) :
+    Good F H (fun _ _ => True) (writeRef r ys : HeapM V _) := by
+  intro _
+  obtain ⟨ap, ⟨xs, w, hw, hx⟩, free⟩ := h
+  have other {γ : Type} [Storable V γ] (no : (Storable.project w : Option γ) = none) {c : Ref γ} {z : γ} (hc : Cell H c z) : c.addr ≠ r.addr := by
+    obtain ⟨v, hv, hp⟩ := hc
+    intro e
+    rw [e, hw] at hv
+    obtain rfl := Option.some.inj hv
+    simp [no] at hp
+  have no := (ap w).resolve_left (by simp [hx])
+  refine ⟨⟨?_, ?_, Nat.le_max_left _ _, fun a ha => ?_, ?_⟩, trivial⟩
+  · rintro c ⟨zs, hc⟩
+    have e := other no.1 hc
+    obtain ⟨v, hv, hp⟩ := hc
+    exact ⟨zs, v, by simp [Store.update, e, hv], hp⟩
+  · intro _ c rs hc
+    have e := other no.2 hc
+    obtain ⟨v, hv, hp⟩ := hc
+    exact ⟨v, by simp [Store.update, e, hv], hp⟩
+  · have e : a ≠ r.addr := fun e => by simp [← e, ha] at free
+    simp [Store.update, e]
+  · rintro _ c ⟨zs, v, hv, hp⟩
+    by_cases e : c.addr = r.addr
+    · exact ⟨ys, _, by simp [Store.update, e], Storable.project_inject _⟩
+    · exact ⟨zs, v, by simp [Store.update, e, hv], hp⟩
+
+theorem good_flagPush {r : Ref (List Bool)} (h : FlagsThere F false H r) (b : Bool) :
+    Good F H (fun _ _ => True) (modifyRef r (· ++ [b]) : HeapM V _) := by
+  obtain ⟨xs, hx⟩ := h.2.1
+  simp only [modifyRef]
+  exact (good_read hx).bind fun K ys g _ => good_flagWrite (h.grows g) _
+
+theorem good_flagStore {r : Ref (List Bool)} (h : FlagsThere F false H r) (k : Int) (v : Bool) :
+    Good F H (fun _ _ => True) (flagStore r k v : HeapM V _) := by
+  obtain ⟨xs, hx⟩ := h.2.1
+  refine (good_read hx).bind fun K ys g _ => ?_
+  split
+  · exact good_flagWrite (h.grows g) _
+  · exact good_index _
 
 theorem good_push {r : Ref (List Int)} (h : There F false H r) (n : Int) :
     Good F H (fun _ _ => True) (modifyRef r (· ++ [n]) : HeapM V _) := by
@@ -207,9 +271,10 @@ def Meaning.Good (m : Meaning V) (fn : Fn) : Prop :=
 structure Holds (F : Nat → Prop) (q : Bool) (H : Heap V) (k : Known) (r : REnv) (w : WEnv) : Prop where
   refs : ∀ x ∈ k.refs, There F q H (r x)
   rows : ∀ x ∈ k.rows, RowsThere F q H (w x)
+  flags : ∀ x ∈ k.flagRefs, FlagsThere F q H (flagRef (r x))
 
 theorem Holds.grows {k : Known} {r : REnv} {w : WEnv} (h : Holds F q H k r w) (g : Grows F H K) : Holds F q K k r w :=
-  ⟨fun x hx => (h.refs x hx).grows g, fun x hx => (h.rows x hx).grows g⟩
+  ⟨fun x hx => (h.refs x hx).grows g, fun x hx => (h.rows x hx).grows g, fun x hx => (h.flags x hx).grows g⟩
 
 theorem ints_fit {as : List Arg} {ts : List Ty} (all : ts.all (fun t => t == .int || t == .bool) = true) (h : List.Forall₂ (Fit F q H) as ts) :
     List.Forall₂ (Fit F false H) as ts := by
@@ -421,7 +486,7 @@ theorem term_good (hT : ∀ f g, k.fn? f = some g → (T f).Good g) (e : Env) (r
       exact (iha H .int h ht.1 fun x => (hq x).1).bind fun K v g _ =>
         (ihr K .ints (h.grows g) ht.2 fun x => (hq x).2).bind fun _ _ _ _ => good_pure trivial
     | .int, ht | .ref, ht | .bool, ht | .args [], ht | .args (.ints :: _), ht | .args (.rows :: _), ht
-    | .args (.bool :: _), ht => simp [Term.is] at ht
+    | .args (.bool :: _), ht | .args (.flags :: _), ht => simp [Term.is] at ht
   | ref a rest iha ihr =>
     intro H want h ht hq
     simp only [Term.quiet, Bool.and_eq_true] at hq
@@ -431,7 +496,7 @@ theorem term_good (hT : ∀ f g, k.fn? f = some g → (T f).Good g) (e : Env) (r
       exact (iha H .ref h ht.1 fun x => (hq x).1).bind fun K v g hc =>
         (ihr K (.args ts) (h.grows g) ht.2 fun x => (hq x).2).bind fun L vs g' hv => good_pure (.cons (hc.grows g') hv)
     | .ints, ht | .int, ht | .ref, ht | .bool, ht | .args [], ht | .args (.int :: _), ht | .args (.rows :: _), ht
-    | .args (.bool :: _), ht => simp [Term.is] at ht
+    | .args (.bool :: _), ht | .args (.flags :: _), ht => simp [Term.is] at ht
   | rows x rest ihr =>
     intro H want h ht hq
     match want, ht with
@@ -439,7 +504,7 @@ theorem term_good (hT : ∀ f g, k.fn? f = some g → (T f).Good g) (e : Env) (r
       simp only [Term.is, Bool.and_eq_true] at ht
       exact (ihr H (.args ts) h ht.2 hq).bind fun L vs g hv => good_pure (.cons ((h.rows x (by simpa using ht.1)).grows g) hv)
     | .ints, ht | .int, ht | .ref, ht | .bool, ht | .args [], ht | .args (.int :: _), ht | .args (.ints :: _), ht
-    | .args (.bool :: _), ht => simp [Term.is] at ht
+    | .args (.bool :: _), ht | .args (.flags :: _), ht => simp [Term.is] at ht
   | holds a rest iha ihr =>
     intro H want h ht hq
     simp only [Term.quiet, Bool.and_eq_true] at hq
@@ -449,7 +514,44 @@ theorem term_good (hT : ∀ f g, k.fn? f = some g → (T f).Good g) (e : Env) (r
       exact (iha H .bool h ht.1 fun x => (hq x).1).bind fun K v g _ =>
         (ihr K (.args ts) (h.grows g) ht.2 fun x => (hq x).2).bind fun L vs _ hv => good_pure (.cons trivial hv)
     | .ints, ht | .int, ht | .ref, ht | .bool, ht | .args [], ht | .args (.int :: _), ht | .args (.ints :: _), ht
-    | .args (.rows :: _), ht => simp [Term.is] at ht
+    | .args (.rows :: _), ht | .args (.flags :: _), ht => simp [Term.is] at ht
+
+  | flagItem x a ih =>
+    intro H want h ht hq
+    cases want <;> simp [Term.is] at ht
+    refine (ih H .int h ht.2 hq).bind fun K n g _ => ?_
+    obtain ⟨ys, hy⟩ := ((h.grows g).flags x ht.1).2.1
+    refine (good_read hy).bind fun _ _ _ _ => ?_
+    split
+    · exact good_pure trivial
+    · exact good_index _
+  | flagPop x a ih =>
+    intro H want h ht hq
+    cases want <;> simp [Term.is] at ht
+    obtain rfl : q = false := by simpa [Term.quiet] using hq
+    refine (ih H .int h ht.2 (by simp)).bind fun K n g _ => ?_
+    have there := (h.grows g).flags x ht.1
+    obtain ⟨ys, hy⟩ := there.2.1
+    refine (good_read hy).bind fun L _ g' _ => ?_
+    split
+    · exact (good_flagWrite (there.grows g') _).bind fun _ _ _ _ => good_pure trivial
+    · unfold flagPopError
+      split
+      · exact good_index _
+      · exact good_throw ⟨_, .inr (.inr (.inr rfl))⟩
+  | flagSize x =>
+    intro H want h ht _
+    cases want <;> simp [Term.is] at ht
+    obtain ⟨ys, hy⟩ := (h.flags x ht).2.1
+    exact (good_read hy).bind fun _ _ _ _ => good_pure trivial
+  | flags x rest ihr =>
+    intro H want h ht hq
+    match want, ht with
+    | .args (.flags :: ts), ht =>
+      simp only [Term.is, Bool.and_eq_true] at ht
+      exact (ihr H (.args ts) h ht.2 hq).bind fun L vs g hv => good_pure (.cons ((h.flags x (by simpa using ht.1)).grows g) hv)
+    | .ints, ht | .int, ht | .ref, ht | .bool, ht | .args [], ht | .args (.int :: _), ht | .args (.ints :: _), ht
+    | .args (.bool :: _), ht | .args (.rows :: _), ht => simp [Term.is] at ht
 
 /-- What a result is, by its kind. -/
 def Gives (F : Nat → Prop) (q : Bool) (H : Heap V) : (res : Res) → res.type → Prop
@@ -499,6 +601,19 @@ theorem Block.quiet_refs (b : Block) (k : Known) (is : List Nat) : b.quiet { k w
   have u (s : Source) : s.quiet { k with refs := is } = s.quiet k := by cases s <;> simp only [Source.quiet, t]
   induction b <;> simp_all [Block.quiet, Known.apart, Known.fn?]
 
+theorem Block.quiet_flagRefs (b : Block) (k : Known) (is : List Nat) : b.quiet { k with flagRefs := is } = b.quiet k := by
+  have t (a : Term) : a.quiet { k with flagRefs := is } = a.quiet k := by
+    induction a <;> simp_all [Term.quiet, Known.apart, Known.fn?]
+  have u (s : Source) : s.quiet { k with flagRefs := is } = s.quiet k := by cases s <;> simp only [Source.quiet, t]
+  induction b <;> simp_all [Block.quiet, Known.apart, Known.fn?]
+
+theorem Source.enter_fns {k : Known} {i : Nat} {s : Source} : (s.enter i k).fns = k.fns := by cases s <;> rfl
+theorem Block.quiet_enter (b : Block) (k : Known) (i : Nat) (s : Source) : b.quiet (s.enter i k) = b.quiet k := by
+  cases s <;> first | exact b.quiet_ints k _ | exact b.quiet_flags k _
+/-- The names of a turn hold no list. -/
+theorem Holds.enter {k : Known} {r : REnv} {w : WEnv} {i : Nat} {s : Source} (h : Holds F q H k r w) : Holds F q H (s.enter i k) r w := by
+  cases s <;> exact ⟨h.refs, h.rows, h.flags⟩
+
 /-! ## The end of a `while` -/
 
 attribute [local instance] Calls.instMonadTailHeapM
@@ -513,11 +628,11 @@ def Long (S : List Nat) (r : REnv) (sz : Nat → Int) (H : Heap V) : Prop :=
 
 theorem Holds.frozen {k : Known} {r : REnv} {w : WEnv} {F' : Nat → Prop} (h : Holds F q H k r w) : Holds F' true H k r w :=
   ⟨fun x hx => ⟨(h.refs x hx).1, .inl rfl⟩, fun x hx => (h.rows x hx).imp id fun ⟨rs, hr, all⟩ =>
-    ⟨rs, hr, fun c hc => ⟨(all c hc).1, .inl rfl⟩⟩⟩
+    ⟨rs, hr, fun c hc => ⟨(all c hc).1, .inl rfl⟩⟩, fun x hx => (h.flags x hx).imp id fun a => ⟨a.1, .inl rfl⟩⟩
 
 theorem Holds.free {k : Known} {r : REnv} {w : WEnv} (h : Holds F q H k r w) : Holds (fun _ => False) false H k r w :=
   ⟨fun x hx => ⟨(h.refs x hx).1, .inr id⟩, fun x hx => (h.rows x hx).imp id fun ⟨rs, hr, all⟩ =>
-    ⟨rs, hr, fun c hc => ⟨(all c hc).1, .inr id⟩⟩⟩
+    ⟨rs, hr, fun c hc => ⟨(all c hc).1, .inr id⟩⟩, fun x hx => (h.flags x hx).imp id fun a => ⟨a.1, .inr id⟩⟩
 
 theorem Long.of_good {S : List Nat} {r : REnv} {sz : Nat → Int} {P : Heap V → α → Prop} {m : HeapM V α} {a : α} (h : Long S r sz H)
     (g : S ≠ [] → Good (fun a => ∃ y ∈ S, a = (r y).addr) H P m) (run : runFrom m H = (.ok a, K)) : Long S r sz K := by
@@ -556,7 +671,7 @@ theorem at_congr {sz : Nat → Int} {e e' : Env} : ∀ (a : Term), (∀ y ∈ a.
   | .len a, _ => by cases a <;> rfl
   | .bits .., _ | .pow .., _ | .quo .., _ | .rem .., _ | .rowCount _, _ | .item .., _ | .pop .., _ | .row .., _ | .new _, _ | .call .., _
   | .nil, _ | .int .., _ | .ref .., _ | .rows .., _ | .holds .., _ | .truth _, _ | .cmp .., _ | .flag _, _ | .chain .., _ | .link .., _
-  | .last .., _ | .not _, _ | .both .., _ | .either .., _ => rfl
+  | .last .., _ | .not _, _ | .both .., _ | .either .., _ | .flagItem .., _ | .flagPop .., _ | .flagSize _, _ | .flags .., _ => rfl
 
 /-- A test that is true says of each of its pairs that the first is not above the second. -/
 theorem pairs_hold {k : Known} (hT : ∀ f g, k.fn? f = some g → (T f).Good g) {e : Env} {r : REnv} {w : WEnv} {sz : Nat → Int} {lo hi : Term}
@@ -751,7 +866,7 @@ theorem nears_run {lo hi : Term} {pos : Bool} {state : List Slot} {w : WEnv} {sz
     intro first d e r h n hf
     simp only [Block.nears, Bool.and_eq_true] at h
     simp only [Block.run, iha first d e r h.1 n hf, ihb first d e r h.2 n hf]
-  | push _ _ k ih | remove _ _ k ih | put _ _ _ k ih | drop _ k ih | change _ _ _ _ k ih =>
+  | push _ _ k ih | flagPush _ _ k ih | flagPut _ _ _ k ih | remove _ _ k ih | put _ _ _ k ih | drop _ k ih | change _ _ _ _ k ih =>
     intro first d e r h n hf; simp only [Block.run, ih first d e r h n hf]
   | call res _ _ k ih => intro first d e r h n hf; cases res <;> simp only [Block.run, ih first d e r h n hf]
   | loop i src xs body k _ ih =>
@@ -937,9 +1052,9 @@ theorem during_good {k : Known} (hT : ∀ f g, k.fn? f = some g → (T f).Good g
 theorem over_good (hT : ∀ f g, k.fn? f = some g → (T f).Good g) {e : Env} {r : REnv} {w : WEnv} {i : Nat} {src : Source} {xs : List Slot} {body : Block}
     {δ : Type} {P : Heap V → δ → Prop} (h : Holds F q H k r w) (hs : src.typed k xs body = true) (hq : q = true → src.quiet k = true)
     {known : (α : Type) → List α → (α → Env → Env) → HeapM V δ}
-    {live : (α : Type) → Ref (List Int) → (Nat → Int → α) → (α → Env → Env) → HeapM V δ} {test : (Env → HeapM V Bool) → HeapM V δ}
+    {live : (β α : Type) → [Storable V (List β)] → Ref (List β) → (Nat → β → α) → (α → Env → Env) → HeapM V δ} {test : (Env → HeapM V Bool) → HeapM V δ}
     (hk : ∀ α ys set K, Grows F H K → Good F K P (known α ys set))
-    (hl : src.live = false ∨ ∀ α c item set K, Grows F H K → Good F K P (live α c item set))
+    (hl : src.live = false ∨ ∀ (β α : Type) [Storable V (List β)] (c : Ref (List β)) (item : Nat → β → α) set K, Grows F H K → Good F K P (live β α c item set))
     (hw : ∀ c, src = .during c → Good F H P (test fun e => c.runBool T e r w)) :
     Good F H P (src.over T e r w i known live test) := by
   cases src with
@@ -948,7 +1063,7 @@ theorem over_good (hT : ∀ f g, k.fn? f = some g → (T f).Good g) {e : Env} {r
   | items a =>
     refine (term_good hT e r w a H .ref h hs hq).bind fun K c g hc => ?_
     obtain ⟨ys, hy⟩ := hc.1
-    exact (good_read hy).bind fun L _ g' _ => (hl.resolve_left (by simp [Source.live])) _ _ _ _ L (g.trans g')
+    exact (good_read hy).bind fun L _ g' _ => (hl.resolve_left (by simp [Source.live])) _ _ _ _ _ L (g.trans g')
   | kept a =>
     simp only [Source.typed, Bool.and_eq_true] at hs
     refine (term_good hT e r w a H .ref h hs.1.1 hq).bind fun K c g hc => ?_
@@ -970,7 +1085,7 @@ theorem over_good (hT : ∀ f g, k.fn? f = some g → (T f).Good g) {e : Env} {r
     obtain ⟨ys, hy⟩ := hc.1
     exact (good_read hy).bind fun L _ g' _ =>
       (term_good hT e r w a L .int ((h.grows g).grows g') hs.2 fun x => (hq x).2).bind fun M _ g'' _ =>
-        (hl.resolve_left (by simp [Source.live])) _ _ _ _ M ((g.trans g').trans g'')
+        (hl.resolve_left (by simp [Source.live])) _ _ _ _ _ M ((g.trans g').trans g'')
   | numberedKept p xs a =>
     simp only [Source.typed, Bool.and_eq_true] at hs
     simp only [Source.quiet, Bool.and_eq_true] at hq
@@ -979,34 +1094,41 @@ theorem over_good (hT : ∀ f g, k.fn? f = some g → (T f).Good g) {e : Env} {r
     exact (good_read hy).bind fun L _ g' _ =>
       (term_good hT e r w a L .int ((h.grows g).grows g') hs.1.2 fun x => (hq x).2).bind fun M _ g'' _ =>
         hk _ _ _ M ((g.trans g').trans g'')
+  | marks x =>
+    obtain ⟨ys, hy⟩ := (h.flags x (by simpa [Source.typed] using hs)).2.1
+    exact (good_read hy).bind fun K _ g _ => (hl.resolve_left (by simp [Source.live])) _ _ _ _ _ K g
+  | marksKept x =>
+    simp only [Source.typed, Bool.and_eq_true] at hs
+    obtain ⟨ys, hy⟩ := (h.flags x (by simpa using hs.1.1)).2.1
+    exact (good_read hy).bind fun K _ g _ => hk _ _ _ K g
 
-theorem block_good (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn? f = some g → (T f).Good g) {w : WEnv} {res : Res}
+theorem block_good (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns []).fn? f = some g → (T f).Good g) {w : WEnv} {res : Res}
     (b : Block) : ∀ {F : Nat → Prop} {q : Bool} {γ : Type} {P : Heap V → γ → Prop} {E : Ends V γ} (t : Place) (k : Known) (H : Heap V) (e : Env) (r : REnv),
       k.fns = fns → Holds F q H k r w → E.Good F q P res t → b.plain = true → b.typed res t k = true →
       (q = true → b.quiet k = true) → Good F H P (b.run T w γ E e r) := by
   have hT' : ∀ k : Known, k.fns = fns → ∀ f g, k.fn? f = some g → (T f).Good g := by
     intro k hk f g hg; refine hT f g ?_; simpa [Known.fn?, hk] using hg
   -- A turn of a loop, whatever its state is.
-  have turn {F : Nat → Prop} {q : Bool} {i : List Nat} {body : Block} (ih : ∀ {F : Nat → Prop} {q : Bool} {γ : Type} {P : Heap V → γ → Prop} {E : Ends V γ} (t : Place) (k : Known)
+  have turn {F : Nat → Prop} {q : Bool} {i : Nat} {src : Source} {body : Block} (ih : ∀ {F : Nat → Prop} {q : Bool} {γ : Type} {P : Heap V → γ → Prop} {E : Ends V γ} (t : Place) (k : Known)
       (H : Heap V) (e : Env) (r : REnv), k.fns = fns → Holds F q H k r w → E.Good F q P res t → body.plain = true →
       body.typed res t k = true → (q = true → body.quiet k = true) → Good F H P (body.run T w γ E e r))
       {k : Known} {H : Heap V} {r : REnv} (hk : k.fns = fns) (h : Holds F q H k r w) (hp : body.plain = true)
-      (ht : body.typed res .turn { k with ints := i } = true) (hq : q = true → body.quiet k = true)
+      (ht : body.typed res .turn (src.enter i k) = true) (hq : q = true → body.quiet k = true)
       {σ : Type} (a b : Env → σ) (K : Heap V) (e : Env) (g : Grows F H K) :
       Good F K (fun _ _ => True) (body.run T w σ { next := fun e => pure (a e), stop := fun e => pure (b e) } e r) :=
-    ih .turn { k with ints := i } K e r hk ⟨(h.grows g).refs, (h.grows g).rows⟩ (turn_ends res a b) hp ht
-      fun x => (Block.quiet_ints body k _).trans (hq x)
+    ih .turn (src.enter i k) K e r (Source.enter_fns.trans hk) (h.grows g).enter (turn_ends res a b) hp ht
+      fun x => (Block.quiet_enter body k _ _).trans (hq x)
   -- The same where the turn may end the function.
-  have turnOut {F : Nat → Prop} {q : Bool} {i : List Nat} {body : Block} (ih : ∀ {F : Nat → Prop} {q : Bool} {γ : Type} {P : Heap V → γ → Prop} {E : Ends V γ} (t : Place) (k : Known)
+  have turnOut {F : Nat → Prop} {q : Bool} {i : Nat} {src : Source} {body : Block} (ih : ∀ {F : Nat → Prop} {q : Bool} {γ : Type} {P : Heap V → γ → Prop} {E : Ends V γ} (t : Place) (k : Known)
       (H : Heap V) (e : Env) (r : REnv), k.fns = fns → Holds F q H k r w → E.Good F q P res t → body.plain = true →
       body.typed res t k = true → (q = true → body.quiet k = true) → Good F H P (body.run T w γ E e r))
       {k : Known} {H : Heap V} {r : REnv} (hk : k.fns = fns) (h : Holds F q H k r w) (hp : body.plain = true)
-      (ht : body.typed res .out { k with ints := i } = true) (hq : q = true → body.quiet k = true)
+      (ht : body.typed res .out (src.enter i k) = true) (hq : q = true → body.quiet k = true)
       {σ : Type} (a b c : Env → σ) (K : Heap V) (e : Env) (g : Grows F H K) :
       Good F K (fun K (s : ForInStep (Option res.type × σ)) => (∀ v, s.value.1 = some v → Gives F q K res v) ∧ ∀ u, s = .yield u → u.1 = none) (body.run T w _
         { next := fun e => pure (.yield (none, a e)), stop := fun e => pure (.done (none, b e)), out := leave res c } e r) :=
-    ih .out { k with ints := i } K e r hk ⟨(h.grows g).refs, (h.grows g).rows⟩ (out_ends res a b c) hp ht
-      fun x => (Block.quiet_ints body k _).trans (hq x)
+    ih .out (src.enter i k) K e r (Source.enter_fns.trans hk) (h.grows g).enter (out_ends res a b c) hp ht
+      fun x => (Block.quiet_enter body k _ _).trans (hq x)
   have nodup {k : Known} {ns : List Nat} {xs : List Slot} {body : Block} (h : k.keeps ns xs body = true) : (xs.map (·.1)).Nodup := by
     simp only [Known.keeps, Bool.and_eq_true, decide_eq_true_eq] at h; exact h.1.1.2
   induction b with
@@ -1025,7 +1147,7 @@ theorem block_good (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn?
     simp only [Block.typed, Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at ht
     simp only [Block.quiet, Bool.and_eq_true] at hq
     simp only [Block.plain, Bool.and_eq_true, Bool.not_eq_true'] at hp
-    obtain ⟨⟨hn, rfl⟩, ⟨⟨⟨hs, hkp⟩, -⟩, hb⟩, ht⟩ := ht
+    obtain ⟨⟨hn, rfl⟩, ⟨⟨⟨⟨hs, hkp⟩, -⟩, -⟩, hb⟩, ht⟩ := ht
     simp only [Block.run, loopedOut]
     refine over_good (hT' k hk) h hs (fun x => (hq x).1.1) (fun _ _ _ K g =>
       (good_forIn_keep (P := fun K (s : Option res'.type × _) => ∀ v, s.1 = some v → Gives F q K res' v) _ (none, _) _ (fun _ hv => nomatch hv) fun L j s g' => (turnOut ihb hk (h.grows g) hp.1.2 hb (fun x => (hq x).1.2) _ _ _ L _ g').imp fun _ _ h => h.1).bind
@@ -1033,7 +1155,7 @@ theorem block_good (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn?
       subst hsrc
       simp only [Source.typed, Bool.and_eq_true] at hs
       refine (during_good (hT' k hk) (res := res') (t := .out)
-        (fun H e r h hE hq => ihb .out _ H e r hk ⟨h.refs, h.rows⟩ hE hp.1.2 hb fun x => (Block.quiet_ints body k _).trans (hq x))
+        (fun H e r h hE hq => ihb .out (Source.enter i k (.during c)) H e r hk ⟨h.refs, h.rows, h.flags⟩ hE hp.1.2 hb fun x => (Block.quiet_enter body k _ _).trans (hq x))
         hs.1 hs.2 (nodup hkp) (fun x => (hq x).1.1) (fun x => (hq x).1.2) h (by simp) (fun s => load xs s.2 e) (fun _ e => (none, save e xs)) (fun _ e => (none, save e xs)) (fun _ => leave res' fun e => save e xs) (fun s => (none, s.2)) (fun K s => ∀ v, s.1 = some v → Gives F q K res' v)
         (fun s e' y hy => by
           rw [load_save xs hy (nodup hkp)]
@@ -1062,7 +1184,7 @@ theorem block_good (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn?
     simp only [Block.typed, Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at ht
     simp only [Block.quiet, Bool.and_eq_true] at hq
     simp only [Block.plain, Bool.and_eq_true, Bool.not_eq_true'] at hp
-    obtain ⟨⟨hn, rfl⟩, ⟨⟨⟨⟨hs, hkp⟩, -⟩, hb⟩, ht⟩, he⟩ := ht
+    obtain ⟨⟨hn, rfl⟩, ⟨⟨⟨⟨⟨hs, hkp⟩, -⟩, -⟩, hb⟩, ht⟩, he⟩ := ht
     simp only [Block.run, loopedElseOut]
     refine over_good (hT' k hk) h hs (fun x => (hq x).1.1.1) (fun _ _ _ K g =>
       (good_forIn_keep (P := fun K (s : Option res'.type × _) => ∀ v, s.1 = some v → Gives F q K res' v) _ (none, _) _ (fun _ hv => nomatch hv) fun L j s g' => (turnOut ihb hk (h.grows g) hp.1.1.2 hb (fun x => (hq x).1.1.2) _ _ _ L _ g').imp fun _ _ h => h.1).bind
@@ -1070,7 +1192,7 @@ theorem block_good (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn?
       subst hsrc
       simp only [Source.typed, Bool.and_eq_true] at hs
       refine (during_good (hT' k hk) (res := res') (t := .out)
-        (fun H e r h hE hq => ihb .out _ H e r hk ⟨h.refs, h.rows⟩ hE hp.1.1.2 hb fun x => (Block.quiet_ints body k _).trans (hq x))
+        (fun H e r h hE hq => ihb .out (Source.enter i k (.during c)) H e r hk ⟨h.refs, h.rows, h.flags⟩ hE hp.1.1.2 hb fun x => (Block.quiet_enter body k _ _).trans (hq x))
         hs.1 hs.2 (nodup hkp) (fun x => (hq x).1.1.1) (fun x => (hq x).1.1.2) h (by simp) (fun s => loadT xs s.2 e) (fun s e => (none, saveT e (more xs s.2) xs)) (fun _ e => (none, saveT e true xs)) (fun s => leave res' fun e => saveT e (more xs s.2) xs) (fun s => (none, s.2)) (fun K s => ∀ v, s.1 = some v → Gives F q K res' v)
         (fun s e' y hy => by
           rw [loadT_save xs hy (nodup hkp)]
@@ -1123,26 +1245,28 @@ theorem block_good (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn?
     intro F q γ P E t k H e r hk h hE hp ht hq
     simp only [Block.typed, Bool.and_eq_true] at ht
     simp only [Block.quiet, Bool.and_eq_true] at hq
-    exact (term_good (hT' k hk) e r w a H .int h ht.1.1.1.1 fun x => (hq x).1).bind fun K v g _ =>
-      ih t { k with ints := x :: k.ints } K _ r hk ⟨(h.grows g).refs, (h.grows g).rows⟩ hE hp ht.2
+    exact (term_good (hT' k hk) e r w a H .int h ht.1.1.1.1.1 fun x => (hq x).1).bind fun K v g _ =>
+      ih t { k with ints := x :: k.ints } K _ r hk ⟨(h.grows g).refs, (h.grows g).rows, (h.grows g).flags⟩ hE hp ht.2
         fun x => (Block.quiet_ints rest k _).trans (hq x).2
   | mark x a rest ih =>
     intro F q γ P E t k H e r hk h hE hp ht hq
     simp only [Block.typed, Bool.and_eq_true] at ht
     simp only [Block.quiet, Bool.and_eq_true] at hq
-    exact (term_good (hT' k hk) e r w a H .bool h ht.1.1.1.1 fun x => (hq x).1).bind fun K v g _ =>
-      ih t { k with flags := x :: k.flags } K _ r hk ⟨(h.grows g).refs, (h.grows g).rows⟩ hE hp ht.2
+    exact (term_good (hT' k hk) e r w a H .bool h ht.1.1.1.1.1 fun x => (hq x).1).bind fun K v g _ =>
+      ih t { k with flags := x :: k.flags } K _ r hk ⟨(h.grows g).refs, (h.grows g).rows, (h.grows g).flags⟩ hE hp ht.2
         fun x => (Block.quiet_flags rest k _).trans (hq x).2
   | bind x a rest ih =>
     intro F q γ P E t k H e r hk h hE hp ht hq
     simp only [Block.typed, Bool.and_eq_true] at ht
     simp only [Block.quiet, Bool.and_eq_true] at hq
-    refine (term_good (hT' k hk) e r w a H .ref h ht.1.1.1.1 fun x => (hq x).1).bind fun K v g hv =>
-      ih t { k with refs := x :: k.refs } K _ _ hk ⟨fun y hy => ?_, (h.grows g).rows⟩ hE hp ht.2
+    refine (term_good (hT' k hk) e r w a H .ref h ht.1.1.1.1.1 fun x => (hq x).1).bind fun K v g hv =>
+      ih t { k with refs := x :: k.refs } K _ _ hk ⟨fun y hy => ?_, (h.grows g).rows, fun y hy => ?_⟩ hE hp ht.2
         fun x => (Block.quiet_refs rest k _).trans (hq x).2
-    by_cases e : y = x
-    · simpa [Lists.REnv.set, e] using hv
-    · simpa [Lists.REnv.set, e] using (h.grows g).refs y ((List.mem_cons.mp hy).resolve_left e)
+    · by_cases e : y = x
+      · simpa [Lists.REnv.set, e] using hv
+      · simpa [Lists.REnv.set, e] using (h.grows g).refs y ((List.mem_cons.mp hy).resolve_left e)
+    · have e : y ≠ x := by rintro rfl; simp at ht hy; exact ht.1.2 hy
+      simpa [Lists.REnv.set, e] using (h.grows g).flags y hy
   | push xs a rest ih =>
     intro F q γ P E t k H e r hk h hE hp ht hq
     simp only [Block.typed, Bool.and_eq_true] at ht
@@ -1150,6 +1274,21 @@ theorem block_good (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn?
     refine (term_good (hT' k hk) e r w xs H .ref h ht.1.1 (by simp)).bind fun K c g hc =>
       (term_good (hT' k hk) e r w a K .int (h.grows g) ht.1.2 (by simp)).bind fun L v g' _ =>
       (good_push (hc.grows g') v).bind fun M _ g'' _ =>
+        ih t k M e r hk (((h.grows g).grows g').grows g'') hE hp ht.2 (by simp)
+  | flagPush x a rest ih =>
+    intro F q γ P E t k H e r hk h hE hp ht hq
+    simp only [Block.typed, Bool.and_eq_true] at ht
+    obtain rfl : q = false := by simpa [Block.quiet] using hq
+    exact (term_good (hT' k hk) e r w a H .bool h ht.1.2 (by simp)).bind fun K v g _ =>
+      (good_flagPush ((h.grows g).flags x (by simpa using ht.1.1)) v).bind fun L _ g' _ =>
+        ih t k L e r hk ((h.grows g).grows g') hE hp ht.2 (by simp)
+  | flagPut x i a rest ih =>
+    intro F q γ P E t k H e r hk h hE hp ht hq
+    simp only [Block.typed, Bool.and_eq_true] at ht
+    obtain rfl : q = false := by simpa [Block.quiet] using hq
+    exact (term_good (hT' k hk) e r w a H .bool h ht.1.1.2 (by simp)).bind fun K v g _ =>
+      (term_good (hT' k hk) e r w i K .int (h.grows g) ht.1.2 (by simp)).bind fun L j g' _ =>
+      (good_flagStore (((h.grows g).grows g').flags x (by simpa using ht.1.1.1)) j v).bind fun M _ g'' _ =>
         ih t k M e r hk (((h.grows g).grows g').grows g'') hE hp ht.2 (by simp)
   | remove xs a rest ih =>
     intro F q γ P E t k H e r hk h hE hp ht hq
@@ -1210,20 +1349,20 @@ theorem block_good (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn?
     intro F q γ P E t k H e r hk h hE hp ht hq
     simp only [Block.typed, Bool.and_eq_true] at ht
     simp only [Block.quiet, Bool.and_eq_true] at hq
-    obtain ⟨⟨⟨⟨hs, hkp⟩, -⟩, hb⟩, ht⟩ := ht
+    obtain ⟨⟨⟨⟨⟨hs, hkp⟩, -⟩, -⟩, hb⟩, ht⟩ := ht
     have other (nl : src.live = false) (nw : ∀ c, src = .during c → _) (hp : body.plain = true ∧ rest.plain = true) :
         Good F H P (looped T e r w i src xs (fun γ E e => body.run T w γ E e r) fun e => rest.run T w γ E e r) :=
       over_good (hT' k hk) h hs (fun x => (hq x).1.1) (fun _ _ _ K g =>
         (good_forIn _ _ _ fun L j s g' => turn ihb hk (h.grows g) hp.1 hb (fun x => (hq x).1.2) _ _ L _ g').bind fun L s g' _ =>
           ih t k L _ r hk ((h.grows g).grows g') hE hp.2 ht fun x => (hq x).2) (.inl nl) nw
     cases src with
-    | items a | numbered p l a => simp [Block.plain] at hp
-    | steps a b s | numberedKept p l a => exact other rfl (by simp) (by simpa [Block.plain] using hp)
+    | items a | numbered p l a | marks x => simp [Block.plain] at hp
+    | steps a b s | numberedKept p l a | marksKept x => exact other rfl (by simp) (by simpa [Block.plain] using hp)
     | during c =>
       simp only [Block.plain, Bool.and_eq_true] at hp
       simp only [Source.typed, Bool.and_eq_true] at hs
       exact (during_good (hT' k hk) (res := res) (t := .turn)
-        (fun H e r h hE hq => ihb .turn _ H e r hk ⟨h.refs, h.rows⟩ hE hp.1 hb fun x => (Block.quiet_ints body k _).trans (hq x))
+        (fun H e r h hE hq => ihb .turn (Source.enter i k (.during c)) H e r hk ⟨h.refs, h.rows, h.flags⟩ hE hp.1 hb fun x => (Block.quiet_enter body k _ _).trans (hq x))
         hs.1 hs.2 (nodup hkp) (fun x => (hq x).1.1) (fun x => (hq x).1.2) h (by simp) (fun s => load xs s e) (fun _ e => save e xs) (fun _ e => save e xs) (fun _ _ _ _ => misuse) id (fun _ _ => True)
         (fun s e' y hy => by
           rw [load_save xs hy (nodup hkp)]
@@ -1251,7 +1390,7 @@ theorem block_good (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn?
     intro F q γ P E t k H e r hk h hE hp ht hq
     simp only [Block.typed, Bool.and_eq_true] at ht
     simp only [Block.quiet, Bool.and_eq_true] at hq
-    obtain ⟨⟨⟨⟨⟨hs, hkp⟩, -⟩, hb⟩, ht⟩, he⟩ := ht
+    obtain ⟨⟨⟨⟨⟨⟨hs, hkp⟩, -⟩, -⟩, hb⟩, ht⟩, he⟩ := ht
     have other (nl : src.live = false) (nw : ∀ c, src = .during c → _)
         (hp : (body.plain = true ∧ rest.plain = true) ∧ broken.plain = true) :
         Good F H P (loopedElse T e r w i src xs (fun γ E e => body.run T w γ E e r) (fun e => rest.run T w γ E e r)
@@ -1262,13 +1401,13 @@ theorem block_good (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn?
           · exact ihe t k L _ r hk ((h.grows g).grows g') hE hp.2 he fun x => (hq x).2
           · exact ih t k L _ r hk ((h.grows g).grows g') hE hp.1.2 ht fun x => (hq x).1.2) (.inl nl) nw
     cases src with
-    | items a | numbered p l a => simp [Block.plain] at hp
-    | steps a b s | numberedKept p l a => exact other rfl (by simp) (by simpa [Block.plain] using hp)
+    | items a | numbered p l a | marks x => simp [Block.plain] at hp
+    | steps a b s | numberedKept p l a | marksKept x => exact other rfl (by simp) (by simpa [Block.plain] using hp)
     | during c =>
       simp only [Block.plain, Bool.and_eq_true] at hp
       simp only [Source.typed, Bool.and_eq_true] at hs
       refine (during_good (hT' k hk) (res := res) (t := .turn)
-        (fun H e r h hE hq => ihb .turn _ H e r hk ⟨h.refs, h.rows⟩ hE hp.1.1 hb fun x => (Block.quiet_ints body k _).trans (hq x))
+        (fun H e r h hE hq => ihb .turn (Source.enter i k (.during c)) H e r hk ⟨h.refs, h.rows, h.flags⟩ hE hp.1.1 hb fun x => (Block.quiet_enter body k _ _).trans (hq x))
         hs.1 hs.2 (nodup hkp) (fun x => (hq x).1.1.1) (fun x => (hq x).1.1.2) h (by simp) (fun s => loadT xs s e) (fun s e => saveT e (more xs s) xs) (fun _ e => saveT e true xs) (fun _ _ _ _ => misuse) id (fun _ _ => True)
         (fun s e' y hy => by
           rw [loadT_save xs hy (nodup hkp)]
@@ -1312,14 +1451,15 @@ theorem slot_fit {args : List Arg} {ts : List Ty} (h : List.Forall₂ (Fit F q H
     | succ x => simpa using ih (by simpa using hx)
 
 /-- One function, whatever does the work of those that it calls. -/
-theorem fn_good (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn? f = some g → (T f).Good g) (fn : Fn)
+theorem fn_good (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns []).fn? f = some g → (T f).Good g) (fn : Fn)
     (hp : fn.plain = true) (ht : fn.typed fns = true) : (fn.meaning T).Good fn := by
   intro F H args hargs
-  have start : Holds F false H ⟨Lists.slots .int fn.params, Lists.slots .bool fn.params, Lists.slots .ints fn.params, Lists.slots .rows fn.params, fns⟩
+  have start : Holds F false H ⟨Lists.slots .int fn.params, Lists.slots .bool fn.params, Lists.slots .ints fn.params, Lists.slots .rows fn.params, fns, Lists.slots .flags fn.params⟩
       (argRefs args) (argRows args) := by
     constructor <;> intro x hx <;> obtain ⟨a, ha, hf⟩ := slot_fit hargs hx <;> cases a <;> simp only [Fit] at hf
     · simpa [argRefs, ha] using hf
     · simpa [argRows, ha] using hf
+    · simpa [argRefs, ha, flagRef] using hf
   simp only [Fn.typed, hp, ↓reduceIte] at ht
   have go {γ : Type} {P : Heap V → γ → Prop} {E : Ends V γ} (hE : E.Good F false P fn.res .top) :=
     block_good fns hT fn.body .top _ H (argInts args) (argRefs args) rfl start hE hp ht (by simp)
@@ -1328,7 +1468,7 @@ theorem fn_good (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn? f 
     exact fun _ _ h => good_pure h
 
 theorem table_good : ∀ (fns : List Fn), typed fns = true →
-    ∀ f g, (Known.mk [] [] [] [] fns).fn? f = some g → (table (V := V) fns f).Good g
+    ∀ f g, (Known.mk [] [] [] [] fns []).fn? f = some g → (table (V := V) fns f).Good g
   | [], _, f, g, h => by simp [Known.fn?] at h
   | fn :: before, ht, f, g, h => by
     simp only [typed, Bool.and_eq_true] at ht
@@ -1359,6 +1499,7 @@ theorem Fit.thaw {a : Arg} {t : Ty} (h : Fit F false H a t) : Fit (fun _ => Fals
   cases a <;> cases t <;> simp only [Fit] at h ⊢
   · exact ⟨h.1, .inr id⟩
   · exact ⟨h.1, h.2.imp fun _ hr => ⟨hr.1, fun c hc => ⟨(hr.2 c hc).1, .inr id⟩⟩⟩
+  · exact ⟨h.1, h.2.1, .inr id⟩
 
 theorem guard_good {m : Meaning V} {fn : Fn} (h : m.Good fn) : (guard fn m).Good fn := by
   intro F H args ok
@@ -1372,7 +1513,7 @@ theorem guard_good {m : Meaning V} {fn : Fn} (h : m.Good fn) : (guard fn m).Good
 /-- No inner call is made with an argument that has not the type of its parameter: with every function of the file guarded,
 a function that is given what it declares never ends with a `misuse`. One with a loop that may not end makes no inner call. -/
 theorem inner_arguments {before : List Fn} {fn : Fn} (hp : fn.plain = true) (ht : typed (fn :: before) = true) :
-    (fn.meaning (V := V) fun f => match (Known.mk [] [] [] [] before).fn? f with
+    (fn.meaning (V := V) fun f => match (Known.mk [] [] [] [] before []).fn? f with
       | some g => guard g (table before f) | none => table before f).Good fn := by
   simp only [typed, Bool.and_eq_true] at ht
   refine fn_good before (fun f g hg => ?_) fn hp ht.1
@@ -1439,7 +1580,7 @@ end
 
 /-- A loop that asks at each turn for the item, and one over the items of the start: the same when no turn changes
 the list. `tup n` adds the number of the turn to the state, and `I` is what each turn keeps of it. -/
-theorem live_eq_kept_of {σ τ α : Type} {c : Ref (List Int)} {ys : List Int} (item : Nat → Int → α) {zs : List α}
+theorem live_eq_kept_of {σ τ α : Type} {ι : Type} [Storable V (List ι)] {c : Ref (List ι)} {ys : List ι} (item : Nat → ι → α) {zs : List α}
     (hz : ∀ n, zs[n]? = ys[n]?.map (item n)) {turn : α → σ → HeapM V (ForInStep σ)}
     {step : Unit → τ → HeapM V (ForInStep τ)} (tup : Nat → σ → τ) (live : τ → HeapM V β) (kept : σ → HeapM V β)
     (I : σ → Prop) (hstep : ∀ n s, I s → step () (tup n s) = readRef c >>= fun ys => match ys[n]?.map (item n) with
@@ -1494,7 +1635,7 @@ theorem live_eq_kept_of {σ τ α : Type} {c : Ref (List Int)} {ys : List Int} (
         rw [unroll (n + 1) s (hI s rfl), bind_assoc, runFrom_bind (read_cell (hc K hK))]
         exact ih (n + 1) K s (by omega) hK (hI s rfl) (by omega)
 
-theorem live_eq_kept {σ τ α : Type} {c : Ref (List Int)} {ys : List Int} (item : Nat → Int → α) {zs : List α}
+theorem live_eq_kept {σ τ α : Type} {ι : Type} [Storable V (List ι)] {c : Ref (List ι)} {ys : List ι} (item : Nat → ι → α) {zs : List α}
     (hz : ∀ n, zs[n]? = ys[n]?.map (item n)) {turn : α → σ → HeapM V (ForInStep σ)}
     {step : Unit → τ → HeapM V (ForInStep τ)} (tup : Nat → σ → τ) (live : τ → HeapM V β) (kept : σ → HeapM V β)
     (hstep : ∀ n s, step () (tup n s) = readRef c >>= fun ys => match ys[n]?.map (item n) with
@@ -1511,22 +1652,21 @@ theorem live_eq_kept {σ τ α : Type} {c : Ref (List Int)} {ys : List Int} (ite
     (fun H K j s t h _ e => ⟨same H K j s t h e, fun _ _ => trivial⟩) n H s hn h trivial
 
 /-- The body of a loop that may be read as one over the items of the start leaves every list as it is. -/
-theorem quiet_turn (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn? f = some g → (T f).Good g) {w : WEnv} {res : Res}
-    {i : List Nat} {body : Block} {σ : Type} {a b : Env → σ} {k : Known} {r : REnv} (hk : k.fns = fns) (hq : body.quiet k = true)
-    (hp : body.plain = true) (ht : body.typed res .turn { k with ints := i } = true) {c : Ref (List Int)}
-    {ys : List Int} (e : Env) (s : σ) (K : Heap V) (h : Holds (fun _ => False) false H k r w) (hc : Cell H c ys)
+theorem quiet_turn (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns []).fn? f = some g → (T f).Good g) {w : WEnv} {res : Res}
+    {i : Nat} {src : Source} {body : Block} {σ : Type} {a b : Env → σ} {k : Known} {r : REnv} (hk : k.fns = fns) (hq : body.quiet k = true)
+    (hp : body.plain = true) (ht : body.typed res .turn (src.enter i k) = true) {ι : Type} [Storable V (List ι)] {c : Ref (List ι)}
+    {ys : List ι} (e : Env) (s : σ) (K : Heap V) (h : Holds (fun _ => False) false H k r w) (hc : Cell H c ys)
     (run : runFrom (body.run T w σ { next := fun e => pure (a e), stop := fun e => pure (b e) } e r) H = (.ok s, K)) :
     Holds (fun _ => False) false K k r w ∧ Cell K c ys := by
   have ⟨v, hv, hx⟩ := hc
-  have good := block_good (F := (· = c.addr)) (q := true) (P := fun _ _ => True) fns hT body .turn { k with ints := i } H e r
-    hk ⟨fun x hx => ⟨(h.refs x hx).1, .inl rfl⟩, fun x hx => (h.rows x hx).imp id fun ⟨rs, hr, all⟩ =>
-      ⟨rs, hr, fun c hc => ⟨(all c hc).1, .inl rfl⟩⟩⟩ (turn_ends res a b) hp ht fun _ => (Block.quiet_ints body k _).trans hq
+  have good := block_good (F := (· = c.addr)) (q := true) (P := fun _ _ => True) fns hT body .turn (src.enter i k) H e r
+    (Source.enter_fns.trans hk) h.frozen.enter (turn_ends res a b) hp ht fun _ => (Block.quiet_enter body k _ _).trans hq
   have := good fun x hx => by
     rcases Nat.lt_or_ge x H.next with lt | ge
     · exact lt
     · rw [← hx, H.wf x ge] at hv; simp at hv
   rw [run] at this
-  exact ⟨h.grows ⟨this.1.ints, this.1.rows, this.1.next, by simp⟩, v, (this.1.same _ rfl).trans hv, hx⟩
+  exact ⟨h.grows ⟨this.1.ints, this.1.rows, this.1.next, by simp, this.1.flags⟩, v, (this.1.same _ rfl).trans hv, hx⟩
 
 /-- A term that is `quiet` leaves every list as it is. -/
 theorem quiet_term {k : Known} (hT : ∀ f g, k.fn? f = some g → (T f).Good g) {e : Env} {r : REnv} {w : WEnv} {a : Term} {K L : Heap V}
@@ -1535,17 +1675,16 @@ theorem quiet_term {k : Known} (hT : ∀ f g, k.fn? f = some g → (T f).Good g)
     Holds (fun _ => False) false L k r w ∧ Cell L c ys := by
   have ⟨v, hv, hx⟩ := hc
   have := term_good (F := (· = c.addr)) (q := true) hT e r w a K .int
-    ⟨fun x hx => ⟨(h.refs x hx).1, .inl rfl⟩, fun x hx => (h.rows x hx).imp id fun ⟨rs, hr, all⟩ =>
-      ⟨rs, hr, fun c hc => ⟨(all c hc).1, .inl rfl⟩⟩⟩ ht (fun _ => hq) fun x hx => by
+    h.frozen ht (fun _ => hq) fun x hx => by
     rcases Nat.lt_or_ge x K.next with lt | ge
     · exact lt
     · rw [← hx, K.wf x ge] at hv; simp at hv
   rw [run] at this
-  exact ⟨h.grows ⟨this.1.ints, this.1.rows, this.1.next, by simp⟩, v, (this.1.same _ rfl).trans hv, hx⟩
+  exact ⟨h.grows ⟨this.1.ints, this.1.rows, this.1.next, by simp, this.1.flags⟩, v, (this.1.same _ rfl).trans hv, hx⟩
 
 /-- The loop over the items of the start does what the loop does that asks for the item at each turn, as Python's: on every
 heap where the check holds, whatever aliases there are. -/
-theorem kept_is_live (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn? f = some g → (T f).Good g) {w : WEnv} {res : Res}
+theorem kept_is_live (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns []).fn? f = some g → (T f).Good g) {w : WEnv} {res : Res}
     {i : Nat} {a : Term} {xs : List Slot} {body rest : Block} {γ : Type} {E : Ends V γ} {t : Place} {k : Known} {e : Env} {r : REnv}
     (hk : k.fns = fns) (h : Holds (fun _ => False) false H k r w)
     (ht : (Block.loop i (.kept a) xs body rest).typed res t k = true) :
@@ -1554,7 +1693,7 @@ theorem kept_is_live (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).f
   have hT' : ∀ f g, k.fn? f = some g → (T f).Good g := by
     intro f g hg; refine hT f g ?_; simpa [Known.fn?, hk] using hg
   simp only [Block.typed, Source.typed, Bool.and_eq_true] at ht
-  obtain ⟨⟨⟨⟨⟨⟨ht, hq⟩, hp⟩, -⟩, -⟩, hb⟩, -⟩ := ht
+  obtain ⟨⟨⟨⟨⟨⟨⟨ht, hq⟩, hp⟩, -⟩, -⟩, -⟩, hb⟩, -⟩ := ht
   simp only [Block.run]
   have good := term_good hT' e r w a H .ref h ht (by simp) (by simp)
   rcases run : runFrom (a.runRef T e r w) H with ⟨x | c, K⟩ <;> rw [run] at good
@@ -1572,7 +1711,7 @@ theorem kept_is_live (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).f
     · rw [loadT_tup]
 
 /-- The same for a loop with an `else`. -/
-theorem kept_is_live_else (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn? f = some g → (T f).Good g) {w : WEnv} {res : Res}
+theorem kept_is_live_else (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns []).fn? f = some g → (T f).Good g) {w : WEnv} {res : Res}
     {i : Nat} {a : Term} {xs : List Slot} {body rest broken : Block} {γ : Type} {E : Ends V γ} {t : Place} {k : Known} {e : Env} {r : REnv}
     (hk : k.fns = fns) (h : Holds (fun _ => False) false H k r w)
     (ht : (Block.loopElse i (.kept a) xs body rest broken).typed res t k = true) :
@@ -1581,7 +1720,7 @@ theorem kept_is_live_else (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] f
   have hT' : ∀ f g, k.fn? f = some g → (T f).Good g := by
     intro f g hg; refine hT f g ?_; simpa [Known.fn?, hk] using hg
   simp only [Block.typed, Source.typed, Bool.and_eq_true] at ht
-  obtain ⟨⟨⟨⟨⟨⟨⟨ht, hq⟩, hp⟩, -⟩, -⟩, hb⟩, -⟩, -⟩ := ht
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨ht, hq⟩, hp⟩, -⟩, -⟩, -⟩, hb⟩, -⟩, -⟩ := ht
   simp only [Block.run]
   have good := term_good hT' e r w a H .ref h ht (by simp) (by simp)
   rcases run : runFrom (a.runRef T e r w) H with ⟨x | c, K⟩ <;> rw [run] at good
@@ -1599,7 +1738,7 @@ theorem kept_is_live_else (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] f
       | some j => simp only [run_bind, pure_bind, loadT_map, mapT_save]; rfl
     · simp only [loadT_map, more_map]
 /-- The pairs of the start are the pairs that `enumerate` gives at each turn, as `kept_is_live`. -/
-theorem numbered_is_live (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn? f = some g → (T f).Good g) {w : WEnv} {res : Res}
+theorem numbered_is_live (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns []).fn? f = some g → (T f).Good g) {w : WEnv} {res : Res}
     {i p : Nat} {a n : Term} {xs : List Slot} {body rest : Block} {γ : Type} {E : Ends V γ} {t : Place} {k : Known} {e : Env}
     {r : REnv} (hk : k.fns = fns) (h : Holds (fun _ => False) false H k r w)
     (ht : (Block.loop i (.numberedKept p a n) xs body rest).typed res t k = true) :
@@ -1608,7 +1747,7 @@ theorem numbered_is_live (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fn
   have hT' : ∀ f g, k.fn? f = some g → (T f).Good g := by
     intro f g hg; refine hT f g ?_; simpa [Known.fn?, hk] using hg
   simp only [Block.typed, Source.typed, Bool.and_eq_true] at ht
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨ht, hq⟩, hp⟩, hn⟩, hnq⟩, -⟩, -⟩, hb⟩, -⟩ := ht
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨ht, hq⟩, hp⟩, hn⟩, hnq⟩, -⟩, -⟩, -⟩, hb⟩, -⟩ := ht
   simp only [Block.run, looped, Source.over]
   have good := term_good hT' e r w a H .ref h ht (by simp) (by simp)
   rcases run : runFrom (a.runRef T e r w) H with ⟨x | c, K⟩ <;> rw [run] at good
@@ -1630,7 +1769,7 @@ theorem numbered_is_live (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fn
       · rw [loadT_tup]
 
 /-- The same for a loop with an `else`. -/
-theorem numbered_is_live_else (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn? f = some g → (T f).Good g) {w : WEnv} {res : Res}
+theorem numbered_is_live_else (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns []).fn? f = some g → (T f).Good g) {w : WEnv} {res : Res}
     {i p : Nat} {a n : Term} {xs : List Slot} {body rest broken : Block} {γ : Type} {E : Ends V γ} {t : Place} {k : Known} {e : Env}
     {r : REnv} (hk : k.fns = fns) (h : Holds (fun _ => False) false H k r w)
     (ht : (Block.loopElse i (.numberedKept p a n) xs body rest broken).typed res t k = true) :
@@ -1639,7 +1778,7 @@ theorem numbered_is_live_else (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] 
   have hT' : ∀ f g, k.fn? f = some g → (T f).Good g := by
     intro f g hg; refine hT f g ?_; simpa [Known.fn?, hk] using hg
   simp only [Block.typed, Source.typed, Bool.and_eq_true] at ht
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨ht, hq⟩, hp⟩, hn⟩, hnq⟩, -⟩, -⟩, hb⟩, -⟩, -⟩ := ht
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨ht, hq⟩, hp⟩, hn⟩, hnq⟩, -⟩, -⟩, -⟩, hb⟩, -⟩, -⟩ := ht
   simp only [Block.run, loopedElse, Source.over]
   have good := term_good hT' e r w a H .ref h ht (by simp) (by simp)
   rcases run : runFrom (a.runRef T e r w) H with ⟨x | c, K⟩ <;> rw [run] at good
@@ -1659,23 +1798,74 @@ theorem numbered_is_live_else (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] 
         | none => rfl
         | some j => simp only [run_bind, pure_bind, loadT_map, mapT_save]; rfl
       · simp only [loadT_map, more_map]
-/-- `kept` and `numberedKept` as the lists that they stand for, asked for the item at each turn. -/
-def Source.asked : Source → Source | .kept a => .items a | .numberedKept p a n => .numbered p a n | s => s
+/-- The same for a list of truth values. -/
+theorem marks_is_live (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns []).fn? f = some g → (T f).Good g) {w : WEnv} {res : Res}
+    {i x : Nat} {xs : List Slot} {body rest : Block} {γ : Type} {E : Ends V γ} {t : Place} {k : Known} {e : Env}
+    {r : REnv} (hk : k.fns = fns) (h : Holds (fun _ => False) false H k r w)
+    (ht : (Block.loop i (.marksKept x) xs body rest).typed res t k = true) :
+    runFrom ((Block.loop i (.marksKept x) xs body rest).run T w γ E e r) H =
+      runFrom ((Block.loop i (.marks x) xs body rest).run T w γ E e r) H := by
+  simp only [Block.typed, Source.typed, Bool.and_eq_true] at ht
+  obtain ⟨⟨⟨⟨⟨⟨⟨hx, hq⟩, hp⟩, -⟩, -⟩, -⟩, hb⟩, -⟩ := ht
+  obtain ⟨-, ⟨ys, hc⟩, -⟩ := h.flags x (by simpa using hx)
+  simp only [Block.run, looped, Source.over]
+  rw [runFrom_bind (read_cell hc), runFrom_bind (read_cell hc), ← tup_save]
+  refine (live_eq_kept (fun _ x => x) (fun n => by simp) (fun n s => tup n xs s) _ _ (fun n s => ?_) (fun n s => ?_)
+    (fun K => Holds (fun _ => False) false K k r w ∧ Cell K (flagRef (r x)) ys) (fun _ h => h.2)
+    (fun L M j s t ⟨hh, hc⟩ run => quiet_turn fns hT hk hq hp hb _ t M hh hc run) 0 H _ (Nat.zero_le _) ⟨h, hc⟩).symm
+  · refine bind_congr fun ys => ?_
+    rw [more_tup]
+    cases ys[n]? with
+    | none => rfl
+    | some j => simp only [run_bind, pure_bind, loadT_tup, tup_save]; rfl
+  · rw [loadT_tup]
+
+/-- The same for a loop with an `else`. -/
+theorem marks_is_live_else (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns []).fn? f = some g → (T f).Good g) {w : WEnv} {res : Res}
+    {i x : Nat} {xs : List Slot} {body rest broken : Block} {γ : Type} {E : Ends V γ} {t : Place} {k : Known} {e : Env}
+    {r : REnv} (hk : k.fns = fns) (h : Holds (fun _ => False) false H k r w)
+    (ht : (Block.loopElse i (.marksKept x) xs body rest broken).typed res t k = true) :
+    runFrom ((Block.loopElse i (.marksKept x) xs body rest broken).run T w γ E e r) H =
+      runFrom ((Block.loopElse i (.marks x) xs body rest broken).run T w γ E e r) H := by
+  simp only [Block.typed, Source.typed, Bool.and_eq_true] at ht
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨hx, hq⟩, hp⟩, -⟩, -⟩, -⟩, hb⟩, -⟩, -⟩ := ht
+  obtain ⟨-, ⟨ys, hc⟩, -⟩ := h.flags x (by simpa using hx)
+  simp only [Block.run, loopedElse, Source.over]
+  rw [runFrom_bind (read_cell hc), runFrom_bind (read_cell hc), ← mapT_save (fun b => (b, (0 : Nat)))]
+  refine (live_eq_kept (fun _ x => x) (fun n => by simp) (fun n s => mapT (fun b => (b, n)) xs s) _ _ (fun n s => ?_) (fun n s => ?_)
+    (fun K => Holds (fun _ => False) false K k r w ∧ Cell K (flagRef (r x)) ys) (fun _ h => h.2)
+    (fun L M j s t ⟨hh, hc⟩ run => quiet_turn fns hT hk hq hp hb _ t M hh hc run) 0 H _ (Nat.zero_le _) ⟨h, hc⟩).symm
+  · refine bind_congr fun ys => ?_
+    simp only [more_map]
+    cases ys[n]? with
+    | none => rfl
+    | some j => simp only [run_bind, pure_bind, loadT_map, mapT_save]; rfl
+  · simp only [loadT_map, more_map]
+
+/-- `kept`, `numberedKept` and `marksKept` as the lists that they stand for, asked for the item at each turn. -/
+def Source.asked : Source → Source | .kept a => .items a | .numberedKept p a n => .numbered p a n | .marksKept x => .marks x | s => s
 
 /-- To go over the items of the start is to ask for each at its turn, when that is so for the list as the source leaves it. -/
-theorem over_asked (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn? f = some g → (T f).Good g) {w : WEnv} {i : Nat}
+theorem over_asked (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns []).fn? f = some g → (T f).Good g) {w : WEnv} {i : Nat}
     {src : Source} {xs : List Slot} {body : Block} {δ : Type} {k : Known} {e : Env} {r : REnv} (hk : k.fns = fns)
     (h : Holds (fun _ => False) false H k r w) (hs : src.typed k xs body = true)
     {known : (α : Type) → List α → (α → Env → Env) → HeapM V δ}
-    {live : (α : Type) → Ref (List Int) → (Nat → Int → α) → (α → Env → Env) → HeapM V δ} {test : (Env → HeapM V Bool) → HeapM V δ}
-    (same : body.quiet k = true → body.plain = true → ∀ (α : Type) (c : Ref (List Int)) (ys : List Int) (zs : List α) item set K,
+    {live : (β α : Type) → [Storable V (List β)] → Ref (List β) → (Nat → β → α) → (α → Env → Env) → HeapM V δ} {test : (Env → HeapM V Bool) → HeapM V δ}
+    (same : body.quiet k = true → body.plain = true → ∀ (β α : Type) [Storable V (List β)] (c : Ref (List β)) (ys : List β) (zs : List α) (item : Nat → β → α) set K,
       (∀ n, zs[n]? = ys[n]?.map (item n)) → Holds (fun _ => False) false K k r w → Cell K c ys →
-      runFrom (known α zs set) K = runFrom (live α c item set) K) :
+      runFrom (known α zs set) K = runFrom (live β α c item set) K) :
     runFrom (src.over T e r w i known live test) H = runFrom (src.asked.over T e r w i known live test) H := by
   have hT' : ∀ f g, k.fn? f = some g → (T f).Good g := by
     intro f g hg; refine hT f g ?_; simpa [Known.fn?, hk] using hg
   cases src with
-  | range | items | steps | numbered | during => rfl
+  | range | items | steps | numbered | during | marks => rfl
+  | marksKept x =>
+    simp only [Source.typed, Bool.and_eq_true] at hs
+    obtain ⟨⟨hx, hq⟩, hp⟩ := hs
+    simp only [Source.asked, Source.over]
+    obtain ⟨-, ⟨ys, hc⟩, -⟩ := h.flags x (by simpa using hx)
+    rw [runFrom_bind (read_cell hc), runFrom_bind (read_cell hc)]
+    exact same hq hp _ _ _ ys ys _ _ H (fun _ => by simp) h hc
   | kept a =>
     simp only [Source.typed, Bool.and_eq_true] at hs
     obtain ⟨⟨ht, hq⟩, hp⟩ := hs
@@ -1685,7 +1875,7 @@ theorem over_asked (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn?
     · rw [runFrom_error run, runFrom_error run]
     · obtain ⟨g, ⟨ys, hc⟩, -⟩ := good
       rw [runFrom_bind run, runFrom_bind run, runFrom_bind (read_cell hc), runFrom_bind (read_cell hc)]
-      exact same hq hp _ c ys ys _ _ K (fun _ => by simp) (h.grows g) hc
+      exact same hq hp _ _ c ys ys _ _ K (fun _ => by simp) (h.grows g) hc
   | numberedKept p a n =>
     simp only [Source.typed, Bool.and_eq_true] at hs
     obtain ⟨⟨⟨⟨ht, hq⟩, hp⟩, hn⟩, hnq⟩ := hs
@@ -1699,37 +1889,36 @@ theorem over_asked (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn?
       · rw [runFrom_error runN, runFrom_error runN]
       · obtain ⟨hL, hcL⟩ := quiet_term hT' (h.grows g) hn hnq hc runN
         rw [runFrom_bind runN, runFrom_bind runN]
-        exact same hq hp _ c ys _ _ _ L (numbered_get ys v) hL hcL
+        exact same hq hp _ _ c ys _ _ _ L (numbered_get ys v) hL hcL
 
 /-- `quiet_turn` for a turn that may end the function. -/
-theorem quiet_turn_out (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn? f = some g → (T f).Good g) {w : WEnv} {res : Res}
-    {i : List Nat} {body : Block} {σ : Type} {a b d : Env → σ} {k : Known} {r : REnv} (hk : k.fns = fns) (hq : body.quiet k = true)
-    (hp : body.plain = true) (ht : body.typed res .out { k with ints := i } = true) {c : Ref (List Int)}
-    {ys : List Int} (e : Env) (s : ForInStep (Option res.type × σ)) (K : Heap V) (h : Holds (fun _ => False) false H k r w) (hc : Cell H c ys)
+theorem quiet_turn_out (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns []).fn? f = some g → (T f).Good g) {w : WEnv} {res : Res}
+    {i : Nat} {src : Source} {body : Block} {σ : Type} {a b d : Env → σ} {k : Known} {r : REnv} (hk : k.fns = fns) (hq : body.quiet k = true)
+    (hp : body.plain = true) (ht : body.typed res .out (src.enter i k) = true) {ι : Type} [Storable V (List ι)] {c : Ref (List ι)}
+    {ys : List ι} (e : Env) (s : ForInStep (Option res.type × σ)) (K : Heap V) (h : Holds (fun _ => False) false H k r w) (hc : Cell H c ys)
     (run : runFrom (body.run T w _
       { next := fun e => pure (.yield (none, a e)), stop := fun e => pure (.done (none, b e)), out := leave res d } e r) H = (.ok s, K)) :
     (Holds (fun _ => False) false K k r w ∧ Cell K c ys) ∧ ∀ u, s = .yield u → u.1 = none := by
   have ⟨v, hv, hx⟩ := hc
-  have := block_good (F := (· = c.addr)) (q := true) fns hT body .out { k with ints := i } H e r
-    hk ⟨fun x hx => ⟨(h.refs x hx).1, .inl rfl⟩, fun x hx => (h.rows x hx).imp id fun ⟨rs, hr, all⟩ =>
-      ⟨rs, hr, fun c hc => ⟨(all c hc).1, .inl rfl⟩⟩⟩ (out_ends res a b d) hp ht (fun _ => (Block.quiet_ints body k _).trans hq) fun x hx => by
+  have := block_good (F := (· = c.addr)) (q := true) fns hT body .out (src.enter i k) H e r
+    (Source.enter_fns.trans hk) h.frozen.enter (out_ends res a b d) hp ht (fun _ => (Block.quiet_enter body k _ _).trans hq) fun x hx => by
     rcases Nat.lt_or_ge x H.next with lt | ge
     · exact lt
     · rw [← hx, H.wf x ge] at hv; simp at hv
   rw [run] at this
-  exact ⟨⟨h.grows ⟨this.1.ints, this.1.rows, this.1.next, by simp⟩, v, (this.1.same _ rfl).trans hv, hx⟩, this.2.2⟩
+  exact ⟨⟨h.grows ⟨this.1.ints, this.1.rows, this.1.next, by simp, this.1.flags⟩, v, (this.1.same _ rfl).trans hv, hx⟩, this.2.2⟩
 
 /-- `kept_is_live` and `numbered_is_live` for a loop with a `return` in its turns. -/
-theorem asked_is_live_out (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn? f = some g → (T f).Good g) {w : WEnv} {res res' : Res}
+theorem asked_is_live_out (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns []).fn? f = some g → (T f).Good g) {w : WEnv} {res res' : Res}
     {i : Nat} {src : Source} {xs : List Slot} {body rest : Block} {γ : Type} {E : Ends V γ} {t : Place} {k : Known} {e : Env} {r : REnv}
     (hk : k.fns = fns) (h : Holds (fun _ => False) false H k r w)
     (ht : (Block.loopOut res' i src xs body rest).typed res t k = true) :
     runFrom ((Block.loopOut res' i src xs body rest).run T w γ E e r) H =
       runFrom ((Block.loopOut res' i src.asked xs body rest).run T w γ E e r) H := by
   simp only [Block.typed, Bool.and_eq_true, beq_iff_eq] at ht
-  obtain ⟨⟨-, rfl⟩, ⟨⟨⟨hs, -⟩, -⟩, hb⟩, -⟩ := ht
+  obtain ⟨⟨-, rfl⟩, ⟨⟨⟨⟨hs, -⟩, -⟩, -⟩, hb⟩, -⟩ := ht
   simp only [Block.run, loopedOut]
-  refine over_asked fns hT hk h hs fun hq hp α c ys zs item set K hz hh hc => ?_
+  refine over_asked fns hT hk h hs fun hq hp β α _ c ys zs item set K hz hh hc => ?_
   rw [show ((none : Option res'.type), saveT e (0 : Nat) xs) = (fun n (s : Option res'.type × Slots xs) => (s.1, tup n xs s.2)) 0 (none, save e xs) from
     congrArg (Prod.mk _) (tup_save 0 e xs).symm]
   refine (live_eq_kept_of item hz (fun n s => (s.1, tup n xs s.2)) _ _ (fun s => s.1 = none) (fun n s hs => ?_) (fun n s => ?_)
@@ -1749,16 +1938,16 @@ theorem asked_is_live_out (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] f
   · simp only [loadT_tup]
 
 /-- The same for a loop with an `else`. -/
-theorem asked_is_live_out_else (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns).fn? f = some g → (T f).Good g) {w : WEnv} {res res' : Res}
+theorem asked_is_live_out_else (fns : List Fn) (hT : ∀ f g, (Known.mk [] [] [] [] fns []).fn? f = some g → (T f).Good g) {w : WEnv} {res res' : Res}
     {i : Nat} {src : Source} {xs : List Slot} {body rest broken : Block} {γ : Type} {E : Ends V γ} {t : Place} {k : Known} {e : Env} {r : REnv}
     (hk : k.fns = fns) (h : Holds (fun _ => False) false H k r w)
     (ht : (Block.loopElseOut res' i src xs body rest broken).typed res t k = true) :
     runFrom ((Block.loopElseOut res' i src xs body rest broken).run T w γ E e r) H =
       runFrom ((Block.loopElseOut res' i src.asked xs body rest broken).run T w γ E e r) H := by
   simp only [Block.typed, Bool.and_eq_true, beq_iff_eq] at ht
-  obtain ⟨⟨-, rfl⟩, ⟨⟨⟨⟨hs, -⟩, -⟩, hb⟩, -⟩, -⟩ := ht
+  obtain ⟨⟨-, rfl⟩, ⟨⟨⟨⟨⟨hs, -⟩, -⟩, -⟩, hb⟩, -⟩, -⟩ := ht
   simp only [Block.run, loopedElseOut]
-  refine over_asked fns hT hk h hs fun hq hp α c ys zs item set K hz hh hc => ?_
+  refine over_asked fns hT hk h hs fun hq hp β α _ c ys zs item set K hz hh hc => ?_
   rw [show ((none : Option res'.type), saveT e (false, (0 : Nat)) xs) = (fun n (s : Option res'.type × Tup Bool xs) => (s.1, mapT (fun b => (b, n)) xs s.2)) 0 (none, saveT e false xs) from
     congrArg (Prod.mk _) (mapT_save (fun b => (b, (0 : Nat))) e false xs).symm]
   refine (live_eq_kept_of item hz (fun n s => (s.1, mapT (fun b => (b, n)) xs s.2)) _ _ (fun s => s.1 = none) (fun n s hs => ?_) (fun n s => ?_)

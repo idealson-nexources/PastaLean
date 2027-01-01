@@ -68,7 +68,7 @@ abbrev Reading := StateT State Read
 def readCallee (ir : Json) (name : String) : Read Callee := do
   let h ← readFunction (← findFunction ir name)
   let fn ← readProg h
-  let kinds ← fn.params.mapM fun | .int => pure Kind.int | .ints => pure Kind.ints | .rows | .bool => throw "type"
+  let kinds ← fn.params.mapM fun | .int => pure Kind.int | .ints => pure Kind.ints | .rows | .bool | .flags => throw "type"
   let c : Callee := ⟨name, (if fn.body.terms.any (·.lens) then ["len"] else []) ++
     (if fn.body.loops true then ["range"] else []), kinds, fn⟩
   unless c.pure || c.writer do

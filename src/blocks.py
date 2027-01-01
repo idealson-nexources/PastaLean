@@ -26,7 +26,7 @@ def simple(node):
 class Reading(calls.Reading):
     """One function, numbered as `Blocks.Fn`. `bound` has the names that every path to this point has bound."""
 
-    results, types = RESULTS, TYPES | {"bool": "bool"}
+    results, types = RESULTS, TYPES | {"bool": "bool", "list[bool]": "flags"}
 
     def steps(self, body):
         self.bound = set(self.names)
@@ -77,11 +77,17 @@ class Reading(calls.Reading):
                     return False
         return True
 
+    def flags(self, node):
+        """The text of a list of truth values, which only a name gives, or `None`."""
+        return self.slot(node, "flags") if isinstance(node, ast.Name) and self.kind(node) == "flags" else None
+
     def kind(self, node):
         match node:
             case ast.Name(x) if x in self.kinds and x not in self.bound:
                 raise Outside(f"unbound name {x}")
             case ast.Name(x) if self.kinds.get(x) == "bool":
+                return "bool"
+            case ast.Subscript(xs, _) | ast.Call(ast.Attribute(xs, "pop")) if self.flags(xs):
                 return "bool"
             case ast.Compare() | ast.BoolOp() | ast.UnaryOp(ast.Not()) | ast.Constant(value=bool()):
                 return "bool"
@@ -97,6 +103,9 @@ class Reading(calls.Reading):
 
     def integer(self, node):
         match node:
+            case ast.Call(ast.Name("len"), [x], []) if xs := self.flags(x):
+                self.seen.add("builtin-len")
+                return f"len({xs})"
             case ast.UnaryOp(ast.Invert(), x):
                 return f"((-{self.integer(x)}) - 1)"
             case ast.BinOp(x, op, y) if type(op) in WORDS or type(op) in POWERS:
@@ -123,6 +132,11 @@ class Reading(calls.Reading):
                 return f"(not {self.truth(a)})"
             case ast.BoolOp(op, parts):
                 return self.fold("and" if isinstance(op, ast.And) else "or", [self.truth(p) for p in parts])
+            case ast.Subscript(at, k) if (xs := self.flags(at)) and not isinstance(k, ast.Slice):
+                return f"{xs}[{self.integer(k)}]"
+            case ast.Call(ast.Attribute(at, "pop"), [] | [_] as k, []) if xs := self.flags(at):
+                self.writes.append(xs)
+                return f"{xs}.pop({self.integer(k[0]) if k else '(-1)'})"
             case ast.Call(ast.Name(f), _, []) if f in self.before and self.before[f].result == "bool":
                 return self.call(node)
         raise Outside(f"condition: {type(node).__name__}")
@@ -153,9 +167,12 @@ class Reading(calls.Reading):
     def block(self, body):
         return "".join(self.step(node, i == len(body) - 1) for i, node in enumerate(body))
 
-    def loop(self, head, names, inner, other):
+    def loop(self, head, names, inner, other, kind="int"):
         old = set(self.bound)
-        names = ", ".join(self.bind(x, "int") for x in names)
+        said = ", ".join(self.bind(x, kind) for x in names)
+        if kind == "bool" and any(x.id in old for x in names):
+            raise Outside("a loop variable that has a truth value before")
+        names = said
         said = f"{head.replace('{}', names, 1)}: [{self.block(inner)}]"
         self.bound = set(old)
         return said + (f" else: [{self.inside(other)[0]}]" if other else "") + "; "
@@ -185,6 +202,13 @@ class Reading(calls.Reading):
                 return "break; "
             case ast.Continue():
                 return "continue; "
+            case ast.Assign([ast.Subscript(at, k) as x], e) if xs := self.flags(at):
+                self.place(x)
+                if self.kind(e) != "bool":
+                    raise Outside("an item that is no truth value")
+                e, k = self.truth(e), self.integer(k)
+                self.writes.append(xs)
+                return f"{xs}[{k}] = {e}; "
             case ast.Assign([ast.Subscript(at, k) as x], e):
                 self.place(x)
                 if self.kind(e) != "int":
@@ -211,6 +235,12 @@ class Reading(calls.Reading):
             case ast.AugAssign(ast.Name() as x, op, e) if type(op) in SIGNS | WORDS | POWERS:
                 x = self.slot(x, "int")
                 return f"{x} = {self.operation(x, op, e)}; "
+            case ast.Expr(ast.Call(ast.Attribute(at, "append" | "remove" | "pop" as method), e)) if xs := self.flags(at):
+                if method != "append" or len(e) != 1 or node.value.keywords:
+                    raise Outside(f"{method} on a list of truth values")
+                self.seen.add("append-succeeds")
+                self.writes.append(xs)
+                return f"{xs}.append({self.truth(e[0])}); "
             case ast.Expr(ast.Call(ast.Attribute(_, "pop")) as call):
                 return f"{self.integer(call)}; "
             case ast.Expr(ast.Call(ast.Attribute(xs, "append" | "remove" as method), [e], [])) if not isinstance(xs, ast.List):
@@ -229,6 +259,7 @@ class Reading(calls.Reading):
             case ast.While(test, inner, other):
                 return self.loop(f"while {self.truth(test)}", [], inner, other)
             case ast.For(x, src, inner, other, None):
+                flags = None
                 if self.ranged(src):
                     if not 1 <= len(src.args) <= 3 or src.keywords:
                         raise Outside("arguments of range")
@@ -242,10 +273,11 @@ class Reading(calls.Reading):
                     xs, a = self.list(pair[0]), self.integer(pair[1])
                     src = f"enumerate({f'kept({xs})' if self.kept(node) else xs}, {a})"
                 else:
-                    src = self.list(src)
+                    flags = self.flags(src)
+                    src = flags or self.list(src)
                     src = f"kept({src})" if self.kept(node) else src
                 xs = x.elts if src.startswith("enumerate(") else [x]
-                return self.loop(f"for {{}} in {src}", xs, inner, other)
+                return self.loop(f"for {{}} in {src}", xs, inner, other, "bool" if flags else "int")
         raise Outside(type(node).__name__)
 
 

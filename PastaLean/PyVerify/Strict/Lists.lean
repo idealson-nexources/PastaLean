@@ -291,7 +291,7 @@ def Block.run {γ : Type} (ret : Int → HeapM V γ) : Block → Env → REnv �
     rest.run ret s.1 s.2 next
 
 def argInts (args : List Arg) : Env := fun x => match args[x]? with | some (.int n) => n | some (.flag b) => ofFlag b | _ => 0
-def argRefs (args : List Arg) : REnv := fun x => match args[x]? with | some (.ints r) => r | _ => ⟨0⟩
+def argRefs (args : List Arg) : REnv := fun x => match args[x]? with | some (.ints r) => r | some (.flags r) => ⟨r.addr⟩ | _ => ⟨0⟩
 
 def Prog.run (fn : Prog) (args : List Arg) : HeapM V Int :=
   fn.body.run pure (argInts args) (argRefs args) fun _ _ => throw noReturn

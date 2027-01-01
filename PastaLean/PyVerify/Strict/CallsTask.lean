@@ -43,6 +43,7 @@ abbrev R := StateT Reader Read
 
 def conclusion : Ty → String
   | .int => "exact-int" | .ints => "live-int-list" | .rows => "live-list-of-int-lists" | .bool => "exact-bool"
+  | .flags => "live-list-of-bools"
 
 /-- Line and column of a node, from 1 and from 0 as in Python's `ast`. -/
 def position (j : Json) : R (Nat × Nat) := do
@@ -138,7 +139,7 @@ partial def readArgs (j : Json) (g : Named) : R Term := do
     | .int => let v ← readInt a; return (Term.int v ·)
     | .ints => let v ← readRefTerm a; return (Term.ref v ·)
     | .rows => let x ← slotAs a .rows; return (Term.rows x ·)
-    | .bool => throw "a truth value as an argument"
+    | .bool | .flags => throw "a truth value as an argument"
   return terms.foldr (· ·) .nil
 end
 
@@ -172,7 +173,7 @@ partial def readSteps : List Json → R (List Step × Option Exit)
       match ← kindOf v with
       | .int => return ([], some (.int (← readInt v)))
       | .ints => return ([], some (.ref (← readRefTerm v)))
-      | .rows | .bool => throw "a list of lists is returned"
+      | .rows | .bool | .flags => throw "a list of lists is returned"
     | "Raise" =>
       unless rest.isEmpty do throw "code after raise"
       match readExit ⟨#[], #[]⟩ j with
@@ -191,7 +192,7 @@ partial def readSteps : List Json → R (List Step × Option Exit)
         unless isEmpty ty || isInts ty do throw "type of a local"
         let a ← readRefTerm v
         next (.bind (← bindName (field j "target") .ints) a)
-      | .rows | .bool => throw "a second name for a list of lists"
+      | .rows | .bool | .flags => throw "a second name for a list of lists"
     | "AugAssign" =>
       let x ← slotAs (field j "target") .int
       let o ← match text j "op" with
@@ -317,7 +318,8 @@ private def refOf (t : Lean.Expr) : Lean.Expr := mkApp (mkConst ``Ref) t
 private def listOf (t : Lean.Expr) : Lean.Expr := mkApp (mkConst ``List [.zero]) t
 private def leanTy : Ty → Lean.Expr
   | .bool => mkConst ``Bool | .int => mkConst ``Int | .ints => refOf (listOf (mkConst ``Int)) | .rows => refOf (listOf (refOf (listOf (mkConst ``Int))))
-private def argOf : Ty → Name | .int => ``Arg.int | .ints => ``Arg.ints | .rows => ``Arg.rows | .bool => ``Arg.flag
+  | .flags => refOf (listOf (mkConst ``Bool))
+private def argOf : Ty → Name | .int => ``Arg.int | .ints => ``Arg.ints | .rows => ``Arg.rows | .bool => ``Arg.flag | .flags => ``Arg.flags
 
 private def withArgs {α : Type} [Inhabited α] (fn : Fn) (k : Array Lean.Expr → Lean.Expr → MetaM α) : MetaM α :=
   withLocalDeclsD (fn.params.toArray.mapIdx fun i t => (Name.mkSimple s!"x{i}", fun _ => pure (leanTy t))) fun xs => do

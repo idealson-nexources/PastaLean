@@ -1,43 +1,40 @@
-# `list[bool]` in the rule `blocks`: what a second kind of cell changes
+# `list[bool]` in the rule `blocks`: a second kind of list
 
-**A plan, nothing here is written yet.** Today a signature with `list[bool]` is refused, and so are `tests/transfers/lamp_row.py` and `attendance.py`,
-which were chosen for it. The emitted text already has such lists, as `Ref (List Bool)`: what is missing is their meaning, and the proofs.
+A parameter may be a `list[bool]`. It is read, written, made longer and shorter, gone over by a loop and given to another function of the file:
+`tests/transfers/lamp_row.py` and `attendance.py`, which were chosen before the rule.
 
 ## The meaning
 
-- `Ty.flags`, and `Arg.flags (r : Ref (List Bool))`. Their definitions are shared with the rules `lists` and `calls`, where the last case (`_, _ => False`) already refuses them.
-- No new environment: `REnv` keeps an address, and `argRefs` gives `⟨r.addr⟩` for a list of truth values. Which kind of cell is there is known of the name, not of the reference.
-- `[Storable V (List Bool)]` beside the two instances of now, in each definition and each theorem that names `V`. `flagsAsInts` stands for it in a file
-  that has no such list, as `rowsAsInts` does for lists of lists.
-- `Term`: an item (`runBool`), `pop` (`runBool`), `len`. `Block`: `append` and `xs[k] = b`. `Source`: a list that the body does not change; and one asked at each
-  turn. `Res`: a function that gives such a list is refused at first, and so are `[True, n > 2]` written in the text, `remove`, `enumerate`, `xs[k] += …`.
-- A `list[bool]` is never a `list[int]`: an argument of the other kind is refused, though Python would run it.
+- `Ty.flags`, and `Arg.flags (r : Ref (List Bool))`. The rules `lists` and `calls` share these definitions, and refuse both.
+- The cells are those of the emitted text, `Ref (List Bool)`: `True` and `False`, never `1` and `0`.
+- No new environment: `REnv` keeps an address, and `argRefs` gives `⟨r.addr⟩` for a list of truth values. Which kind of cell is there is known of the name (`Known.flagRefs`).
+- `[Storable V (List Bool)]` stands beside the two instances for lists of integers and lists of lists. `flagsAsInts` is the instance for a file that has no such list,
+  for any `V` with lists of integers; it can be reduced, and no argument of type `flags` fits with it.
+- `Term`: `flagItem`, `flagPop`, `flagSize`, and `flags`, an argument. `Block`: `flagPush`, `flagPut` (the value, then the index, as in Python).
+  `Source`: `marks`, asked for its item at each turn, and `marksKept`, when the body changes no list.
 
 ## Types
 
-- `Known.flagRefs`, apart from `refs`: a name is of one kind, and `Known.keeps` and `Known.fresh` look at the new list too.
-- `FlagsThere F q H r`: the cell at this address holds a list of truth values, is not frozen unless `q`, **and no value of the universe is of two kinds** (`Apart`, now
-  for three kinds). Without the last part a write in a `list[int]` could spoil a `list[bool]`: today only lists of lists need it, and nothing writes in them.
-- `Holds.flags`, and `Grows.flags`: a cell of truth values stays one. `good_write`, `good_alloc`, `good_push`, `good_store` have to keep the three kinds; the same four are wanted for the new cells.
+- A `list[bool]` is never a `list[int]`, as an argument, by a second name or by an item: Python would run such a program, and it is refused.
+- The caller gives different lists to parameters of different kinds. One empty list for a `list[bool]` and a `list[int]` satisfies both facts in Python, which goes on; the
+  emitted text raises a `TypeError` of its heap. `FlagsApart` excludes this heap, and no check does. It is the same for a `list[int]` and a `list[list[int]]`.
+- `FlagsThere F q H r`: the cell at this address holds a list of truth values, is not frozen unless `q`, and `FlagsApart V`: **no value of the universe is a list of
+  truth values and a list of another kind**. Without the last part a write in a `list[int]` could spoil a `list[bool]`. `FlagsApart` is a premise of `table_good` and `inner_arguments`
+  for a function with such a parameter, as `Apart` is for lists of lists. It is proved for the cells of three emitted programs in `tests/test_strict_blocks.py` (`apart`), and refuted there for
+  cells that keep truth values as integers; it is not proved at each translation. The theorem of each translation (`f x₀ … = (table fns n).int […]`) does not need it.
+- `Holds.flags` and `Grows.flags`, last fields: a cell of truth values stays one through every write, of any kind. Only `FlagsApart` gives this, so a program without such a list
+  has nothing to show: its `Known.flagRefs` is empty.
 
-## The end
+## Refused, in the proposer and again in the backend when it reads the function
 
-`Term.finishes` does not change. The length of a `list[bool]` in the bound of a `while` is refused at first: `Long` speaks of lists of integers.
-
-## Quiet turns
-
-`Term.quiet`, `Block.quiet` and `plain` get a case for each new constructor: an item, a `len` and a `kept` list are quiet, `append`, `pop` and a write are not. The frozen cells
-(`Holds.frozen`) are of both kinds. `kept_is_live` is wanted a second time, for the new source.
-
-## The price
-
-Some 40 theorems of `BlocksSound.lean` get one more instance, most with no other change; the four on writes, `term_good`, `block_good`, `over_good`, `quiet_term` get new cases. The reader
-(`BlocksTask.lean`), the proposer and the forged certificates follow. Nothing that is taken today may change its certificate or its text.
+`[True, n > 2]` and `[]` for such a list, a function that returns one, a second name for one, `xs.pop()` as a statement, `remove`, `enumerate`, `xs[k] += …`, slices, an item where an
+integer is wanted, `xs[0] == True`, `if xs:`, and `len(xs)` in the bound of a `while`: what proves the end speaks of the lengths of lists of integers.
+A loop variable that has a truth value before (`for x in xs: for x in xs:`) is refused by the proposer, and by the backend when it types the certificate.
 
 ## Who uses these definitions
 
 - A statement that names `V` needs `[Storable V (List Bool)]`, or the instance `flagsAsInts`.
 - A `match` or a `cases` on `Arg`, `Ty`, `Term`, `Block` or `Source` needs the new cases. For a program without `list[bool]` they are never reached.
-- `Holds` and `Grows` get a field, so an anonymous constructor `⟨…⟩` of them needs one more place.
+- `Holds`, `Grows` and `Known` have one field more, the last one: `⟨…⟩` needs one more place, `[]` for `Known`.
 - To relate the heap of an interpreter to this one, a list of truth values has to be related item by item to its own `True` and `False`: not to `1` and `0`, which
   are equal and are other objects.

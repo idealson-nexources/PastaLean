@@ -28,13 +28,13 @@ structure Named where
   fn : Fn
   deriving Inhabited
 
-inductive Kind | int | ints | rows | bool
+inductive Kind | int | ints | rows | bool | flags
   deriving DecidableEq, Inhabited
 
 /-- Evaluated twice, it is as evaluated once: a chain with such middles is an `and`. -/
 def simple (j : Json) : Bool := kind j == "Name" || kind j == "Constant"
 
-def Kind.of : Ty → Kind | .int => .int | .ints => .ints | .rows => .rows | .bool => .bool
+def Kind.of : Ty → Kind | .int => .int | .ints => .ints | .rows => .rows | .bool => .bool | .flags => .flags
 
 structure Reader where
   function : String
@@ -89,10 +89,12 @@ def kindOf (j : Json) : R Kind := do
   | "Constant" => return match field j "value" with | .bool _ => .bool | _ => .int
   | "UnaryOp" => return if text j "op" == "not" then .bool else .int
   | "Subscript" =>
-    if kind (field j "value") == "Name" then if (← find (field j "value")).2 == .rows then return .ints
+    if kind (field j "value") == "Name" then match (← find (field j "value")).2 with
+      | .rows => return .ints | .flags => return .bool | _ => pure ()
     return .int
   | "Call" =>
     let f := field j "func"
+    if kind f == "Attribute" && kind (field f "value") == "Name" then if (← find (field f "value")).2 == .flags then return .bool
     if kind f == "Attribute" || text f "id" == "len" then return .int
     match (← callee j).2.fn.res with
     | .int => return .int | .ref => return .ints | .bool => return .bool | .none => throw "a call without result used as a value"
@@ -113,10 +115,24 @@ def Term.text : Term → String
   | .chain a rest => s!"({a.text}{rest.text})" | .link o b rest => s!" {o.sign} {b.text}{rest.text}"
   | .last o b => s!" {o.sign} {b.text}"
   | .not a => s!"(not {a.text})" | .both a b => s!"({a.text} and {b.text})" | .either a b => s!"({a.text} or {b.text})"
+  | .flagItem x k => s!"v{x}[{k.text}]" | .flagPop x k => s!"v{x}.pop({k.text})" | .flagSize x => s!"len(v{x})"
+  | .flags x rest => s!"v{x}, {rest.text}"
 
 def wrote (xs : Term) : R Unit := modify fun s => { s with writes := s.writes.push xs.text }
 
+/-- The list of truth values that `j` names, if it is one. -/
+def flagList? (j : Json) : R (Option Nat) := do
+  unless kind j == "Name" do return none
+  let (x, t) ← find j
+  return if t == .flags then some x else none
+
 mutual
+/-- The index that is given to `pop`. -/
+partial def readPop (j : Json) : R Term := do
+  unless isEmpty (field j "keywords") do throw "call"
+  match items j "args" with
+  | #[] => pure (.neg (.lit 1)) | #[a] => readInt a | _ => throw "number of arguments of pop"
+
 partial def readInt (j : Json) : R Term := do
   match kind j with
   | "Constant" => return .lit (← readNat j)
@@ -132,16 +148,15 @@ partial def readInt (j : Json) : R Term := do
   | "Call" =>
     let f := field j "func"
     if kind f == "Attribute" && text f "attr" == "pop" then
-      unless isEmpty (field j "keywords") do throw "call"
       let xs ← readRefTerm (field f "value")
       wrote xs
-      return .pop xs (← match items j "args" with
-        | #[] => pure (.neg (.lit 1)) | #[a] => readInt a | _ => throw "number of arguments of pop")
+      return .pop xs (← readPop j)
     if text f "id" == "len" then
       unless kind f == "Name" do throw "call"
       let a ← plainCall j
       if kind a == "Name" then
         if let (x, .rows) ← find a then return .rowCount x
+        if let some x ← flagList? a then return .flagSize x
       return .len (← readRefTerm a)
     readCall .int j
   | k => throw s!"expression {k}"
@@ -191,7 +206,16 @@ partial def readBool (j : Json) : R Term := do
     let o ← match text j "op" with | "and" => pure Term.both | "or" => pure Term.either | o => throw s!"operator {o}"
     let last :: init := (← (items j "values").toList.mapM readBool).reverse | throw "BoolOp"
     return init.foldl (fun rest a => o a rest) last
-  | "Call" => readCall .bool j
+  | "Subscript" =>
+    let some x ← flagList? (field j "value") | throw "a truth value is expected"
+    return .flagItem x (← readInt (field j "slice"))
+  | "Call" =>
+    let f := field j "func"
+    if kind f == "Attribute" && text f "attr" == "pop" then
+      let some x ← flagList? (field f "value") | throw "a truth value is expected"
+      wrote (.var x)
+      return .flagPop x (← readPop j)
+    readCall .bool j
   | k => throw s!"{k} where a truth value is expected"
 
 partial def readRel (j : Json) : R Rel := match text j "op" with
@@ -221,6 +245,7 @@ partial def readArgs (j : Json) (g : Named) : R Term := do
     | .ints => let v ← readRefTerm a; return (Term.ref v ·)
     | .rows => let x ← slotAs a .rows; return (Term.rows x ·)
     | .bool => let v ← readBool a; return (Term.holds v ·)
+    | .flags => let x ← slotAs a .flags; return (Term.flags x ·)
   return terms.foldr (· ·) .nil
 end
 
@@ -240,7 +265,7 @@ def say (t : String) : R Unit := modify fun s => { s with said := s.said ++ t }
 /-- Does a turn of the loop with this body leave it? -/
 def Block.breaks : Block → Bool
   | .stop => true
-  | .set _ _ k | .bind _ _ k | .mark _ _ k | .push _ _ k | .remove _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k
+  | .set _ _ k | .bind _ _ k | .mark _ _ k | .push _ _ k | .remove _ _ k | .flagPush _ _ k | .put _ _ _ k | .flagPut _ _ _ k | .change _ _ _ _ k | .call _ _ _ k
   | .drop _ k => k.breaks
   | .ite _ a b | .loopElse _ _ _ _ a b | .loopElseOut _ _ _ _ _ a b => a.breaks || b.breaks
   | .loop _ _ _ _ k | .loopOut _ _ _ _ _ k => k.breaks
@@ -249,7 +274,7 @@ def Block.breaks : Block → Bool
 /-- The kind of the results that a turn of the loop with this body gives, when it may end the function. -/
 def Block.leaves : Block → Option Res
   | .out r _ | .loopOut r .. | .loopElseOut r .. => some r
-  | .set _ _ k | .bind _ _ k | .mark _ _ k | .push _ _ k | .remove _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k
+  | .set _ _ k | .bind _ _ k | .mark _ _ k | .push _ _ k | .remove _ _ k | .flagPush _ _ k | .put _ _ _ k | .flagPut _ _ _ k | .change _ _ _ _ k | .call _ _ _ k
   | .drop _ k | .loop _ _ _ _ k => k.leaves
   | .ite _ a b | .loopElse _ _ _ _ a b => a.leaves <|> b.leaves
   | _ => none
@@ -261,7 +286,7 @@ def Source.text : Source → String
   | .range n => s!"range({n.text})" | .items xs => xs.text | .kept xs => s!"kept({xs.text})"
   | .steps a b s => s!"range({a.text}, {b.text}, {s.text})"
   | .numbered _ xs a => s!"enumerate({xs.text}, {a.text})" | .numberedKept _ xs a => s!"enumerate(kept({xs.text}), {a.text})"
-  | .during c => c.text
+  | .during c => c.text | .marks x => s!"v{x}" | .marksKept x => s!"kept(v{x})"
 
 /-- The functions read so far, as `Known` has them. -/
 def Reader.fns (s : Reader) : List Fn := (s.before.toList.map (·.fn)).reverse
@@ -296,6 +321,7 @@ partial def readPart (j : Json) (last : Bool) : R Part := do
       | .ints => do let a ← readRefTerm v; pure (a, Block.retRef a, Res.ref)
       | .bool => do let a ← readBool v; pure (a, Block.retBool a, Res.bool)
       | .rows => throw "a list of lists is returned"
+      | .flags => throw "a list of truth values is returned"
     say s!"return {a.text}; "
     return fun _ => if inTurn then .out r a else b
   | "Raise" =>
@@ -312,6 +338,12 @@ partial def readPart (j : Json) (last : Bool) : R Part := do
     let v := field j "value"
     let x := field j "target"
     if kind x == "Subscript" then
+      if let some y ← flagList? (field x "value") then
+        let a ← readBool v
+        let i ← readInt (field x "slice")
+        wrote (.var y)
+        say s!"v{y}[{i.text}] = {a.text}; "
+        return .flagPut y i a
       let a ← readInt v
       let xs ← readRefTerm (field x "value")
       let i ← readInt (field x "slice")
@@ -339,6 +371,7 @@ partial def readPart (j : Json) (last : Bool) : R Part := do
       say s!"v{x} = {a.text}; "
       return .mark x a
     | .rows => throw "a second name for a list of lists"
+    | .flags => throw "a second name for a list of truth values"
   | "AugAssign" =>
     let x := field j "target"
     if kind x == "Subscript" then
@@ -360,11 +393,18 @@ partial def readPart (j : Json) (last : Bool) : R Part := do
     unless kind call == "Call" do throw s!"statement {kind call}"
     if kind f == "Attribute" then
       if text f "attr" == "pop" then
+        if (← flagList? (field f "value")).isSome then throw "a truth value taken out and not used"
         let a ← readInt call
         say s!"{a.text}; "
         return .drop a
       unless ["append", "remove"].contains (text f "attr") do throw s!"method {text f "attr"}"
       let a ← plainCall call
+      if let some y ← flagList? (field f "value") then
+        unless text f "attr" == "append" do throw s!"{text f "attr"} on a list of truth values"
+        wrote (.var y)
+        let a ← readBool a
+        say s!"v{y}.append({a.text}); "
+        return .flagPush y a
       let xs ← readRefTerm (field f "value")
       wrote xs
       let a ← readInt a
@@ -415,19 +455,22 @@ partial def readPart (j : Json) (last : Bool) : R Part := do
         let xs ← readRefTerm xs
         let a ← match start with | some a => readInt a | none => pure (.lit 0)
         pure (.numbered 0 xs a, names)
+      else if let some x ← flagList? r then pure (Source.marks x, #[field j "target"])
       else pure (Source.items (← readRefTerm r), #[field j "target"])
+    let kindBound : Kind := if src matches .marks _ then .bool else .int
     let old := (← get).bound
     let said := (← get).said
     modify fun s => { s with said := "", turns := s.turns + 1 }
-    let ((is, body), _) ← inside do return (← names.mapM (bindName · .int), ← readParts (items j "body").toList)
+    let ((is, body), _) ← inside do return (← names.mapM (bindName · kindBound), ← readParts (items j "body").toList)
     let i := is.back?.getD 0
     if is.size == 2 && is[0]! == i then throw "one name for the number and the item"
     let body := body .next
     let fns := (← get).fns
-    let quiet := body.quiet ⟨[], [], [], [], fns⟩
+    let quiet := body.quiet ⟨[], [], [], [], fns, []⟩
     let src := match src with
       | .items xs => if quiet then .kept xs else src
-      | .numbered _ xs a => if quiet && a.quiet ⟨[], [], [], [], fns⟩ then .numberedKept is[0]! xs a else .numbered is[0]! xs a
+      | .marks x => if quiet then .marksKept x else src
+      | .numbered _ xs a => if quiet && a.quiet ⟨[], [], [], [], fns, []⟩ then .numberedKept is[0]! xs a else .numbered is[0]! xs a
       | _ => src
     let head := if is.isEmpty then "while" else s!"for {", ".intercalate (is.toList.map (s!"v{·}"))} in"
     modify fun s => { s with turns := s.turns - 1, said := said ++ s!"{head} {src.text}: [" ++ s.said ++ "]" }
@@ -436,7 +479,7 @@ partial def readPart (j : Json) (last : Bool) : R Part := do
       if old.contains x && (is.toList ++ body.sets).contains x then some (x, names[x]!.2 == .bool) else none
     if let .during c := src then
       let refs := (List.range names.size).filter fun x => names[x]!.2 == .ints
-      unless c.finishes ⟨[], [], refs, [], fns⟩ state body do throw "a while whose end is not proved"
+      unless c.finishes ⟨[], [], refs, [], fns, []⟩ state body do throw "a while whose end is not proved"
     let other := (items j "orelse").toList
     let loop := match body.leaves with | none => Block.loop i src state body | some r => .loopOut r i src state body
     let loopElse := match body.leaves with | none => Block.loopElse i src state body | some r => .loopElseOut r i src state body
@@ -456,7 +499,7 @@ structure File where
 
 /-- What a path can hold twice is held twice: too many branches one after the other are refused. -/
 def Block.size : Block → Nat
-  | .set _ _ k | .bind _ _ k | .mark _ _ k | .push _ _ k | .remove _ _ k | .put _ _ _ k | .change _ _ _ _ k | .call _ _ _ k
+  | .set _ _ k | .bind _ _ k | .mark _ _ k | .push _ _ k | .remove _ _ k | .flagPush _ _ k | .put _ _ _ k | .flagPut _ _ _ k | .change _ _ _ _ k | .call _ _ _ k
   | .drop _ k => k.size + 1
   | .ite _ a b => a.size + b.size + 1
   | .loop _ _ _ a k | .loopOut _ _ _ _ a k => a.size + k.size + 1
@@ -464,6 +507,9 @@ def Block.size : Block → Nat
   | _ => 1
 
 def isBool (j : Json) : Bool := kind j == "Name" && text j "id" == "bool"
+
+def isBools (j : Json) : Bool :=
+  kind j == "Subscript" && text (field j "value") "id" == "list" && isBool (field j "slice")
 
 def readRes (j : Json) : Read Res :=
   if isInt j then .ok .int else if isInts j then .ok .ref else if isBool j then .ok .bool
@@ -481,7 +527,7 @@ def readFile (ir : Json) (order : Array String) : Read File := do
     let some f := body.find? (text · "name" == name) | throw "order"
     let h ← readFunction f
     for n in h.names do if module.contains n then throw s!"name-capture: {n}"
-    let types ← h.annotations.mapM fun j => if isBool j then .ok .bool else readTy j
+    let types ← h.annotations.mapM fun j => if isBool j then .ok .bool else if isBools j then .ok .flags else readTy j
     let start : Reader := { function := name, names := h.names.zip (types.map .of), bound := List.range types.size, before := file.fns, module }
     let (part, s) ← (readParts h.body).run start
     let fn : Fn := ⟨types.toList, ← readRes h.returns, part .ret⟩
@@ -493,7 +539,7 @@ def readFile (ir : Json) (order : Array String) : Read File := do
 /-! ## The certificate -/
 
 def Term.any (p : Term → Bool) (a : Term) : Bool := p a || match a with
-  | .neg a | .pow a _ | .len a | .new a | .call _ a | .row _ a | .rows _ a | .not a | .last _ a => a.any p
+  | .neg a | .pow a _ | .len a | .new a | .call _ a | .row _ a | .rows _ a | .not a | .last _ a | .flagItem _ a | .flagPop _ a | .flags _ a => a.any p
   | .bin _ a b | .bits _ a b | .item a b | .int a b | .ref a b | .holds a b | .quo a b | .rem a b | .pop a b | .cmp _ a b | .both a b
   | .either a b | .chain a b | .link _ a b => a.any p || b.any p
   | _ => false
@@ -502,13 +548,14 @@ def Source.any (p : Term → Bool) : Source → Bool
   | .range a | .items a | .kept a | .during a => a.any p
   | .steps a b s => a.any p || b.any p || s.any p
   | .numbered _ xs a | .numberedKept _ xs a => xs.any p || a.any p
+  | .marks _ | .marksKept _ => false
 def Source.ranges : Source → Bool | .range _ | .steps .. => true | _ => false
 def Source.numbers : Source → Bool | .numbered .. | .numberedKept .. => true | _ => false
 
 /-- Does some step of the block satisfy `q`, or some term of it `p`? -/
 def Block.any (q : Block → Bool) (p : Term → Bool) (b : Block) : Bool := q b || match b with
-  | .set _ a k | .bind _ a k | .mark _ a k | .call _ _ a k | .drop a k => a.any p || k.any q p
-  | .push a b k | .remove a b k => a.any p || b.any p || k.any q p
+  | .set _ a k | .bind _ a k | .mark _ a k | .call _ _ a k | .drop a k | .flagPush _ a k => a.any p || k.any q p
+  | .push a b k | .remove a b k | .flagPut _ a b k => a.any p || b.any p || k.any q p
   | .put a b c k | .change _ a b c k => a.any p || b.any p || c.any p || k.any q p
   | .ite c a b => c.any p || a.any q p || b.any q p
   | .loop _ s _ a k | .loopOut _ _ s _ a k => s.any p || a.any q p || k.any q p
@@ -523,11 +570,11 @@ def File.facts (file : File) (entry : Named) : List Json :=
   let term (p : Term → Bool) := file.fns.any (·.fn.body.any (fun _ => false) p)
   let calls := term (· matches .call ..) || step (· matches .call ..)
   entry.fn.params.mapIdx (fun i t => .arr #[Calls.conclusion t, i])
-    ++ one "builtin-len" (term (· matches .len _ | .rowCount _))
+    ++ one "builtin-len" (term (· matches .len _ | .rowCount _ | .flagSize _))
     ++ one "builtin-range" (step fun | .loop _ s .. | .loopElse _ s .. | .loopOut _ _ s .. | .loopElseOut _ _ s .. => s.ranges | _ => false)
     ++ one "builtin-enumerate" (step fun | .loop _ s .. | .loopElse _ s .. | .loopOut _ _ s .. | .loopElseOut _ _ s .. => s.numbers | _ => false)
     ++ one "builtin-ValueError" (step (· matches .raise _))
-    ++ one "append-succeeds" (step (· matches .push ..))
+    ++ one "append-succeeds" (step (· matches .push .. | .flagPush ..))
     ++ one "allocation-unobserved" (term (· matches .new _))
     ++ one "functions-kept" calls ++ one "calls-succeed" calls
 
@@ -585,7 +632,8 @@ private def refOf (t : Lean.Expr) : Lean.Expr := mkApp (mkConst ``Ref) t
 private def listOf (t : Lean.Expr) : Lean.Expr := mkApp (mkConst ``List [.zero]) t
 private def leanTy : Ty → Lean.Expr
   | .bool => mkConst ``Bool | .int => mkConst ``Int | .ints => refOf (listOf (mkConst ``Int)) | .rows => refOf (listOf (refOf (listOf (mkConst ``Int))))
-private def argOf : Ty → Name | .int => ``Arg.int | .ints => ``Arg.ints | .rows => ``Arg.rows | .bool => ``Arg.flag
+  | .flags => refOf (listOf (mkConst ``Bool))
+private def argOf : Ty → Name | .int => ``Arg.int | .ints => ``Arg.ints | .rows => ``Arg.rows | .bool => ``Arg.flag | .flags => ``Arg.flags
 
 private def withArgs {α : Type} [Inhabited α] (fn : Fn) (k : Array Lean.Expr → Lean.Expr → MetaM α) : MetaM α :=
   withLocalDeclsD (fn.params.toArray.mapIdx fun i t => (Name.mkSimple s!"x{i}", fun _ => pure (leanTy t))) fun xs => do
@@ -611,7 +659,10 @@ def prove (file : File) (root : Name) : MetaM (Array (String × Name)) := do
   let rows ← match ← trySynthInstance (← mkAppM ``Storable #[mkConst val, leanTy .rows |>.appArg!]) with
     | .some i => pure i
     | _ => mkAppOptM ``rowsAsInts #[mkConst val, ints]
-  let tableOf (n : Nat) := mkAppN (mkConst ``table) #[mkConst val, ints, rows, toExpr (file.fold n)]
+  let flags ← match ← trySynthInstance (← mkAppM ``Storable #[mkConst val, leanTy .flags |>.appArg!]) with
+    | .some i => pure i
+    | _ => mkAppOptM ``flagsAsInts #[mkConst val, ints]
+  let tableOf (n : Nat) := mkAppN (mkConst ``table) #[mkConst val, ints, rows, flags, toExpr (file.fold n)]
   let whole := tableOf file.fns.size
   let apply (m : Lean.Expr) (res : Res) (args : Lean.Expr) := mkAppM (resField res) #[m, args]
   let mut done : Array (String × Name) := #[]
@@ -629,7 +680,7 @@ def prove (file : File) (root : Name) : MetaM (Array (String × Name)) := do
     let same ← withLocalDeclD `T tableTy fun T => do
       withLocalDeclsD ((Array.range n).map fun i => (Name.mkSimple s!"h{i}", fun _ => known T i)) fun hs => do
         withArgs g.fn fun xs args => do
-          let right ← apply (mkAppN (mkConst ``Fn.meaning) #[mkConst val, ints, rows, T, toExpr g.fn]) res args
+          let right ← apply (mkAppN (mkConst ``Fn.meaning) #[mkConst val, ints, rows, flags, T, toExpr g.fn]) res args
           let goalTy ← mkEq (← called f xs) right
           Meta.check goalTy
           let goal ← mkFreshExprMVar goalTy

@@ -178,14 +178,19 @@ def show_ (p : HeapM Val String) : IO Unit := match p.run ⟨fun _ => none, 0, f
 
 
 def in_lean(code, calls):
-    """The body of a `main` for the emitted program, and its definitions."""
+    """The body of a `main` for the emitted program, and its definitions. A list of truth values has a name with `on`, a list of
+    lists one with `r` when it is empty."""
     lines = []
     for name, made, args in calls:
         heap, flat, shown = ["do"], [], []
         for m in filter(None, made.split(";")):
             n, value = m.split("=")
             node = ast.parse(value, mode="eval").body
-            if any(isinstance(e, (ast.Name, ast.List)) for e in node.elts):
+            if n.startswith("on"):
+                items = ", ".join(str(e.value).lower() for e in node.elts)
+                heap.append(f"    let {n} : Ref (List Bool) ← alloc [{items}]")
+                shown.append((n, "flags"))
+            elif any(isinstance(e, (ast.Name, ast.List)) for e in node.elts):
                 inner = []
                 for e in node.elts:
                     if isinstance(e, ast.List):
@@ -207,6 +212,7 @@ def in_lean(code, calls):
         heap.append(f"    let mut out ← tryCatch (do Shown.shown (← {name} {args}) [{names}]) fun e => return s!\"{{e.kind}} {{e.msg}}\"")
         for n, kind in shown:
             heap.append(f"    out := out ++ \" \" ++ toString (← readRef {n})" if kind == "ints" else
+                        f"    out := out ++ \" \" ++ toString ((← readRef {n}).map fun b => if b then \"True\" else \"False\")" if kind == "flags" else
                         f"    out := out ++ \" \" ++ toString (← (← readRef {n}).mapM fun q => readRef q)")
         heap.append("    return out")
         lines.append("  show_ (" + "\n".join(heap) + " : HeapM Val String)")
@@ -285,12 +291,12 @@ class Maker:
         return self.rand.choice(flat)
 
     def call(self, env, result, depth):
-        able = [f for f in self.done if f[2] == result and all(t != "rows" or "rows" in env.values() for t in f[1])]
+        able = [f for f in self.done if f[2] == result and all(t not in ("rows", "flags") or t in env.values() for t in f[1])]
         if not able:
             return None
         name, params, _ = self.rand.choice(able)
-        rows = [n for n, t in env.items() if t == "rows"]
-        return f"{name}({', '.join(self.integer(env, depth + 1) if t == 'int' else self.ints(env, depth + 1) if t == 'ints' else self.truth(env, depth + 1) if t == 'bool' else self.rand.choice(rows) for t in params)})"
+        named = {k: [n for n, t in env.items() if t == k] for k in ("rows", "flags")}
+        return f"{name}({', '.join(self.integer(env, depth + 1) if t == 'int' else self.ints(env, depth + 1) if t == 'ints' else self.truth(env, depth + 1) if t == 'bool' else self.rand.choice(named[t]) for t in params)})"
 
     def function(self, name, result):
         kinds = [self.rand.choice(["int", "ints", "ints", "rows"]) for _ in range(self.rand.randrange(1, 4))]

@@ -12,7 +12,7 @@ from .strict import FIXED, SIGNS, TYPES, Outside, signature, span
 FACTS_SCHEMA = 1
 CONCLUSIONS = {"int": "exact-int", "ints": "live-int-list", "rows": "live-list-of-int-lists"}
 #: What is asked of an argument; no fact of a file gives a truth value.
-ASKED = {**CONCLUSIONS, "bool": "exact-bool"}
+ASKED = {**CONCLUSIONS, "bool": "exact-bool", "flags": "live-list-of-bools"}
 #: The facts of the entry besides the types of its parameters, in the order of `CallsTask.lean`.
 ORDER = ("builtin-len", "builtin-ValueError", "append-succeeds", "allocation-unobserved", "functions-kept", "calls-succeed")
 RESULTS = {"int": "int", "list[int]": "ints", "None": None}
@@ -251,7 +251,7 @@ class Reading:
             if self.kind(a) != k:
                 raise Unjustified(f"{o['id']}: {o['conclusion']}", o)
             said += (self.integer(a) if k == "int" else self.list(a) if k == "ints" else
-                     self.truth(a) if k == "bool" else self.slot(a, "rows")) + ", "
+                     self.truth(a) if k == "bool" else self.slot(a, k)) + ", "
         return f"f{list(self.before).index(node.func.id)}({said})"
 
     def bind(self, node, kind):

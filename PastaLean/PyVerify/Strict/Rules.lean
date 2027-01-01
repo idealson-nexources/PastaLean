@@ -16,7 +16,7 @@ set_option linter.unusedSectionVars false
 namespace PastaLean.Strict
 open PastaLean
 
-inductive Ty | int | ints | rows | bool
+inductive Ty | int | ints | rows | bool | flags
   deriving Repr, DecidableEq, Inhabited
 
 /-- A list of integers: a parameter, or the element `k` of a parameter that is a list of lists. -/
@@ -48,6 +48,7 @@ structure Fn where
 /-! ## Meaning on the heap -/
 
 inductive Arg | int (n : Int) | ints (r : Ref (List Int)) | rows (r : Ref (List (Ref (List Int)))) | flag (b : Bool)
+  | flags (r : Ref (List Bool))
   deriving Inhabited
 
 /-- A truth value among the integers of a program. -/
@@ -169,7 +170,7 @@ def reach (x : Nat) : List Place → Nat
 def typeFacts (places : List Place) : Nat → List Ty → List Fact
   | _, [] => []
   | x, .int :: rest => .exactInt x :: typeFacts places (x + 1) rest
-  | x, .bool :: rest => typeFacts places (x + 1) rest
+  | x, .bool :: rest | x, .flags :: rest => typeFacts places (x + 1) rest
   | x, .ints :: rest => .intList x :: typeFacts places (x + 1) rest
   | x, .rows :: rest =>
     (if reach x places = 0 then [.rowList x] else [.rowList x, .edges x (reach x places)])
@@ -500,6 +501,14 @@ instance and, with no parameter of type `rows`, never uses it. -/
   inject rs := Storable.inject (rs.map fun r => (r.addr : Int))
   project v := (Storable.project v : Option (List Int)).map (·.map fun n => ⟨n.toNat⟩)
   project_inject rs := by simp [Storable.project_inject, Function.comp_def]
+
+/-- The same for a program without lists of truth values: a list of `1` and `0`. -/
+@[reducible] def flagsAsInts {V : Type} [Storable V (List Int)] : Storable V (List Bool) where
+  inject bs := Storable.inject (bs.map fun b => if b then (1 : Int) else 0)
+  project v := (Storable.project v : Option (List Int)).map (·.map (· != 0))
+  project_inject bs := by
+    simp only [Storable.project_inject, Option.map_some, List.map_map, Option.some.injEq]
+    exact (List.map_congr_left fun b _ => by cases b <;> rfl).trans (List.map_id bs)
 
 theorem readRefM_eq {V α : Type} [Storable V α] (r : Ref α) : (readRefM r : HeapM V α) = readRef r := rfl
 theorem modifyRefM_eq {V α : Type} [Storable V α] (r : Ref α) (f : α → α) :

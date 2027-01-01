@@ -211,6 +211,8 @@ Rule `blocks`, tried when `calls` refuses the file. It has what `calls` has, and
   is equal to `e`), on a list that has a name or `r[k]`;
 - `&`, `|`, `^`, `~` on integers of any size (`Bits.lean` proves that the runtime computes `Int.land`, `Int.lor`, `Int.xor`, on two's
   complements without an end); `<<`, `>>` and `**` by a constant from 0 to 1024;
+- a parameter that is a `list[bool]`, with the fact `live-list-of-bools` in the entry: `xs[k]`, `xs[k] = b`, `xs.append(b)`, `xs.pop()`, `xs.pop(k)`,
+  `len(xs)`, `for b in xs:`, and the list as an argument. It is never a `list[int]`, nor the other way ([flag-lists.md](flag-lists.md));
 - names bound to a truth value, also one that a loop changes. A name has one kind: an integer or a truth value;
 - `for i in range(e):`, `range(a, b)` and `range(a, b, s)` (`ValueError` when `s` is 0), `for x in xs:`,
   `for i, x in enumerate(xs):`, `enumerate(xs, a)` and `enumerate(xs, start=a)`, with `break`, `continue`, `else`, `return`,
@@ -235,7 +237,7 @@ A loop over a list asks for the item at each turn, as in Python, when its body m
 a list that grows has more turns. When the body changes no list that was there before (`Block.quiet`), the certificate says
 `for v in kept(xs)`, a loop over the items of the start (`Source.kept`). `kept_is_live` and `kept_is_live_else` prove that this does what
 the first does. `enumerate` is the same loop with a number: `numbered_is_live`, `numbered_is_live_else`; with a `return` in
-the turns, `asked_is_live_out` and `asked_is_live_out_else`.
+the turns, `asked_is_live_out` and `asked_is_live_out_else`; for a list of truth values, `marks_is_live` and `marks_is_live_else`.
 
 A loop with a `return` in its turns has the result in its state, first, `none` until a turn gives one (`Block.loopOut`); what comes after the loop is
 done only when it is still `none`.
@@ -254,8 +256,8 @@ done only when it is still `none`.
 `sum_range` for `range(n)` (`IndexError` when `n` is beyond the list), `sum_swing` for what goes up and comes back, however
 large.
 
-Not read: recursion (CPython stops it with `RecursionError` at a depth that the emitted text does not have: `tests/test_recursion_depth.py`), a `while` whose end is not proved, `range` by name (`step=2`), `for a, b in xs`, slices, `:=`, a list put in another one, lists other than of integers (so no
-`list[bool]`).
+Not read: recursion (CPython stops it with `RecursionError` at a depth that the emitted text does not have: `tests/test_recursion_depth.py`), a `while` whose end is not proved, `range` by name (`step=2`), `for a, b in xs`, slices, `:=`, a list put in another one, lists other than of integers or of truth values, and a
+`list[bool]` that a function makes or returns.
 
 ## Above the functions
 
@@ -304,7 +306,7 @@ What is not proved here:
 - that `Flow.value` is what CPython does; `builtin-range` says that `range` is the built-in one;
 - that `Fn.run` is what CPython does: `readRef`, `modifyRef` and `listRefAt` are the runtime of `--heap`;
 - the facts. `exact-int`, `exact-bool` and `live-int-list` say the exact built-in types: `True` is no `exact-int`, `1` is no
-  `exact-bool`; a subclass of `list` with its own
+  `exact-bool`, and `live-list-of-bools` says that each item is `True` or `False`; a subclass of `list` with its own
   `__len__` satisfies the annotation and not the fact. `builtin-len`, `builtin-ValueError` and
   `append-succeeds` (no memory error) have no counterpart in the theorems.
 - `writes_sound` says of an element `rows[k]` that the cell is one that this place names in some heap, not

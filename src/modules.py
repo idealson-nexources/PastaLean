@@ -60,7 +60,7 @@ def functions_only(tree, module):
             raise Refused("module-does-more", f"{module}:{n.lineno}: a statement that is not a function")
         words = [a.annotation for a in ast.walk(n.args) if isinstance(a, ast.arg) and a.annotation] + [n.returns] * bool(n.returns)
         if n.decorator_list or n.args.defaults or any(n.args.kw_defaults) or n.type_params or any(
-                ast.unparse(w) not in {*TYPES, "bool", "None"} for w in words):
+                ast.unparse(w) not in {*TYPES, "bool", "list[bool]", "None"} for w in words):
             raise Refused("module-does-more", f"{module}:{n.lineno}: `{n.name}` runs something when it is made")
         if n.name in found:
             raise Refused("name-bound-twice", f"{module}: {n.name}")

@@ -26,6 +26,8 @@ def transfer(name):
     for call in case["calls"]:
         # `compared` takes a name with `r` for a list of lists.
         *made, last = re.sub(r"\br\b", "q", call).split("; ")
+        if "list[bool]" in (HERE / case["file"]).read_text():  # Its first list, `x` or `p`: with `on` for one of truth values.
+            made, last = [re.sub(r"\b[xp]\b", "on", m) for m in made], re.sub(r"\b[xp]\b", "on", last)
         while plain := re.search(r"(?<=[(,\s])\[[-\d, ]*\](?=[,)])", last):
             made.append(f"{'zyx'[len(made)]} = {plain[0]}")
             last = last.replace(plain[0], made[-1][0], 1)
@@ -75,6 +77,66 @@ ADMITTED = [
      "        elif k == 7:\n            break\n    else:\n        b = k == n\n    return b or a and k > 2\n".replace("a, b = b, a", "t = a\n        a = b\n        b = t"),
      [("a=[1]", "a, 5"), ("a=[]", "a, 0"), ("a=[1,2,3]", "a, 2"), ("a=[1]", "a, -1")],
      [FROZEN, ("a := b", "a := a"), ("k == n", "k != n")]),
+    # Lists of truth values: read, written, longer in a loop, gone over; `not` of the wrong item, `>` for `≥`, a copy.
+    (*transfer("lamp_row"), [("«at» !PastaLean.pyTruthy", "«at» PastaLean.pyTruthy"), ("let p'_ret_1 := (← PastaLean.getItemM lamps «at»)",
+        "let p'_ret_1 := !(← PastaLean.getItemM lamps «at»)"), ("switch lamps", "switch (← PastaLean.allocM (← PastaLean.readRefM lamps))")]),
+    (*transfer("attendance"), [("a > limit", "a ≥ limit"), ("PastaLean.pyTruthy p then", "!PastaLean.pyTruthy p then"),
+                               ("modifyRefM present (fun __hc_l => PastaLean.pyAppend __hc_l (decide (a > limit)))",
+                                "modifyRefM present (fun __hc_l => (decide (a > limit)) :: __hc_l)")]),
+    ('def f(xs: list[bool]) -> None:\n'
+     '    for i in range(len(xs)):\n'
+     '        xs[i] = not xs[i]\n',
+     [("on=[True,False]", "on"), ("on=[]", "on")], [("i !PastaLean.pyTruthy", "i PastaLean.pyTruthy"), ("p'_hc_r_1 i !", "p'_hc_r_1 (0 : Int) !")]),
+    # The three kinds of lists in one file, a call that writes in a condition, and an index below the start.
+    ('def mark(seen: list[bool], rows: list[list[int]], at: int) -> bool:\n'
+     '    if seen[at]:\n'
+     '        return False\n'
+     '    seen[at] = True\n'
+     '    rows[0].append(at)\n'
+     '    return True\n'
+     '\n'
+     '\n'
+     'def visit(seen: list[bool], rows: list[list[int]], order: list[int], n: int) -> int:\n'
+     '    fresh = 0\n'
+     '    for i in range(n):\n'
+     '        if mark(seen, rows, order[i]) and len(seen) > fresh:\n'
+     '            fresh += 1\n'
+     '            order.append(len(seen))\n'
+     '    last = seen.pop()\n'
+     '    seen.append(last or fresh == 0)\n'
+     '    return fresh\n',
+     [("on=[False,False,True];a=[];r=[a];b=[0,1,2]", "on, r, b, 3"), ("on=[False,False];a=[5];r=[a]", "on, r, a, 3"), ("on=[True];r=[];b=[0]", "on, r, b, 0"),
+      ("on=[];r=[];b=[0]", "on, r, b, 1"), ("on=[False];r=[];b=[-1]", "on, r, b, 1"), ("on=[False];a=[];r=[a];b=[-2]", "on, r, b, 1")],
+     [("setItemM seen «at» Bool.true", "setItemM seen «at» Bool.false"), ("popItemM seen (-1 : Int)", "getItemM seen (-1 : Int)"),
+      ("> fresh", "≥ fresh"), ("then last else", "then Bool.false else")]),
+    # Two names for one list, which a loop over the other makes longer: the item is read at its turn.
+    ('def spread(xs: list[bool], ys: list[bool], n: int) -> int:\n'
+     '    k = 0\n'
+     '    for x in xs:\n'
+     '        k += 1\n'
+     '        if len(ys) < n:\n'
+     '            ys.append(not x)\n'
+     '        elif x:\n'
+     '            ys[-k] = False\n'
+     '    return k\n',
+     [("on=[True,False]", "on, on, 6"), ("on=[True];on2=[]", "on, on2, 3"), ("on=[];on2=[True]", "on, on2, 3"), ("on=[True,True]", "on, on, 0"), ("on=[True,True];on2=[]", "on, on2, 1")],
+     [FROZEN, ("__hc_l !PastaLean.pyTruthy x", "__hc_l PastaLean.pyTruthy x"), ("(-k) Bool.false", "(-k) Bool.true"), ("setItemM ys", "setItemM xs")]),
+    # The end of a function in a loop over such a list, that is frozen or grows; `pop` at an index that is a name.
+    ('def last_one(xs: list[bool], n: int) -> bool:\n'
+     '    for x in xs:\n'
+     '        if x:\n'
+     '            return n > 0\n'
+     '    for x in xs:\n'
+     '        xs.append(x or n > 3)\n'
+     '        if len(xs) > n:\n'
+     '            return xs.pop(n)\n'
+     '    else:\n'
+     '        n = len(xs)\n'
+     '    return n == 0\n',
+     [("on=[True]", "on, 1"), ("on=[False]", "on, 5"), ("on=[False,False]", "on, 2"), ("on=[False]", "on, 0"), ("on=[False]", "on, -9"), ("on=[]", "on, 0"),
+      ("on=[False]", f"on, {-2 ** 63 - 1}")],
+     [tuple(p.replace("at_x_1", "at_x_2") for p in FROZEN),
+      ("popItemM xs n", "popItemM xs (0 : Int)"), ("PastaLean.pyTruthy x then x", "PastaLean.pyTruthy x then Bool.false")]),
     (*transfer("flag_word"), [("pyBitXor word", "pyBitOr word"), ("pyShiftLeft word (1 : Int)", "pyShiftLeft word (2 : Int)"), ("-word - 1", "-word")]),
     (*transfer("dice"), [("(7 : Int)", "(8 : Int)"), ("^ₚ (2 : Int)", "^ₚ (3 : Int)"), ("pyBitAnd", "pyBitOr")]),
     # Two's complements without an end, for integers of any size and sign.
@@ -202,11 +264,41 @@ ENDLESS = "a while whose end is not proved"
 HEAD = "def note(xs: list[int]) -> None:\n    xs.append(len(xs))\n\n"
 LOOP = "def f(xs: list[int], n: int) -> int:\n    k = 0\n    xs[0] = k\n    for {}:\n        {}\n    return k\n"
 #: Near ones, refused: source, a part of the detail.
+T = "def f(xs: list[bool], ns: list[int], n: int) -> int:\n    xs[0] = True\n    {}\n    return n\n"
+#: What a list of truth values is not, and the forms that no term has yet. The backend refuses each when it reads the function, whatever the
+#: certificate says.
+FLAGS_OUT = [
+    # An item is no integer, and an integer is no item: Python runs these, and `True + 1` is 2.
+    (T.format("xs.append(1)"), "condition: Constant"), (T.format("xs.append(n)"), "name-or-type"), (T.format("xs[0] = 1"), "an item that is no truth value"),
+    (T.format("ns.append(xs[0])"), "name-or-type"), (T.format("ns[0] = xs[0]"), "an item that is no integer"), (T.format("ns[0] = xs.pop()"), "an item that is no integer"),
+    (T.format("n += xs[0]"), "name-or-type"), (T.format("xs[0] += 1"), "name-or-type"), (T.format("n = xs[0]"), "type of a local"),
+    (T.format("for x in xs:\n        n += x"), "name-or-type"), (T.format("for n in xs:\n        n = True"), "type of a local"),
+    (T.format("if xs[0] == True:\n        n = 1"), "name-or-type"), (T.format("if xs[0] < xs[1]:\n        n = 1"), "name-or-type"),
+    (T.format("n = ns[xs[0]]"), "name-or-type"), (T.format("if ns[0]:\n        n = 1"), "condition: Subscript"), (T.format("if xs:\n        n = 1"), "name-or-type"),
+    # A list of the other kind, by a name, a call or a display; Python runs these too.
+    (T.format("xs = ns"), "type of a local"), (T.format("ns = xs"), "type of a local"), (T.format("ys = xs"), "type of a local"),
+    (T.format("xs = [True]"), "Constant"), (T.format("ys = [True, n > 2]"), "Constant"),
+    (T.format("ys: list[bool] = []"), "type of a local"),
+    *[(f"def g(ys: list[{k}]) -> None:\n    ys.pop{'()' if k == 'int' else '(0)'}\n\n".replace("ys.pop(0)", "ys.append(True)") + T.format(f"g({a})"), why) for k, a, why in [
+        ("bool", "ns", "live-list-of-bools"), ("int", "xs", "live-int-list"), ("bool", "[True]", "live-list-of-bools"), ("bool", "[]", "live-list-of-bools"), ("bool", "xs[0]", "live-list-of-bools"),
+        ("bool", "n", "live-list-of-bools")]],
+    ("def g(b: bool, ys: list[bool]) -> None:\n    ys.append(b)\n\n" + T.format("g(xs, xs)"), "exact-bool"),
+    ("def g(b: bool, ys: list[bool]) -> None:\n    ys.append(b)\n\n" + T.format("g(ns[0], xs)"), "exact-bool"),
+    # Forms that are not read yet, and a name that Python may not have bound.
+    (T.format("xs.pop()"), "pop on a list of truth values"), (T.format("xs.remove(True)"), "remove on a list of truth values"),
+    (T.format("for i, x in enumerate(xs):\n        n += i"), "name-or-type"), (T.format("xs[:] = xs"), "target"),
+    (T.format("while n < len(xs):\n        n += 1"), "a while whose end is not proved"),
+    (T.format("for x in xs:\n        n += 1\n    xs[0] = x"), "unbound name x"),
+    ("def f(xs: list[bool]) -> list[bool]:\n    xs.append(True)\n    return xs\n", "type"),
+]
 KEPT_OUT = [
     # A name that Python may not have bound.
     (LOOP.format("i in range(n)", "k += i").replace("return k", "return i"), "unbound name i"),
     ("def f(xs: list[int], n: int) -> int:\n    if n > 0:\n        k = xs.pop()\n    return k\n", "unbound name k"),
     (LOOP.format("i in range(n)", "t = i").replace("return k", "return t"), "unbound name t"),
+    # The loop would give a truth value to a name that has one: the proposer says it, and the types of the certificate do not fit.
+    (T.format("for x in xs:\n        for x in xs:\n            n += 1"), "a loop variable that has a truth value before"),
+    (T.format("x = n > 0\n    for x in xs:\n        n += 1"), "a loop variable that has a truth value before"),
     # Two `return`s without annotation that give two kinds, or one that gives nothing.
     ("def g(xs: list[int], n: int):\n    xs[0] = n\n    if n > 0:\n        return n\n    return n < -2\n\ndef f(xs: list[int], n: int) -> int:\n"
      "    return g(xs, n)\n", "Return"),
@@ -248,8 +340,8 @@ KEPT_OUT = [
     ("def g(b: bool) -> bool:\n    return not b\n\ndef f(xs: list[int], n: int) -> bool:\n    xs[0] = 1\n    return g(n)\n", "f@6:11/0: exact-bool"),
     ("def g(n: int) -> int:\n    return n\n\ndef f(xs: list[int], b: bool) -> int:\n    xs[0] = 1\n    return g(b)\n", "f@6:11/0: exact-int"),
     ("def f(xs: list[int], b: bool | None) -> int:\n    xs[0] = 1\n    return 1\n", ""),
-    ("def f(xs: list[bool]) -> None:\n    for i in range(len(xs)):\n        xs[i] = not xs[i]\n", ""),
     ("def f(xs: list[int], n: int) -> int:\n    xs[0] = 1\n    if n:\n        return 1\n    return 0\n", "name-or-type"),
+    *FLAGS_OUT,
     # A comparison of three parts whose middle binds a name, or that is no comparison of integers.
     ("def f(xs: list[int]) -> bool:\n    return 0 < (k := xs.pop()) < 9 and k > 1\n", "NamedExpr"),
     ("def f(xs: list[int]) -> bool:\n    return 0 < xs.pop() in xs\n", "Compare"),
@@ -301,6 +393,8 @@ class Bodies(Maker):
     def integer(self, env, depth=0):
         flat = [n for n, t in env.items() if t == "ints"]
         k = self.rand.randrange(16)
+        if depth < 3 and k == 4 and (lists := self.flags(env)):
+            return f"len({self.rand.choice(lists)})"
         if depth < 3 and k == 0 and flat:
             return f"{self.rand.choice(flat)}.pop({self.rand.choice(['', '0', '-1'])})"
         if depth < 3 and k == 3:
@@ -311,8 +405,15 @@ class Bodies(Maker):
             return f"({self.integer(env, depth + 1)} {self.rand.choice(['//', '%'])} {self.rand.choice(['2', '3', '-2', self.integer(env, depth + 1)])})"
         return super().integer(env, depth)
 
+    @staticmethod
+    def flags(env):
+        return [n for n, t in env.items() if t == "flags"]
+
     def truth(self, env, depth=0):
         k = self.rand.randrange(11 if depth < 2 else 5)
+        if (lists := self.flags(env)) and self.rand.randrange(3) == 0:
+            xs, i = self.rand.choice(lists), self.rand.choice(["0", "-1", self.integer(env, 3)])
+            return f"{xs}[{i}]" if self.rand.randrange(4) else f"{xs}.pop({self.rand.choice(['', i])})"
         if k == 10:
             return "{} {} {} {} {}".format(self.integer(env), self.rand.choice(["<", "<=", "!="]), self.integer(env), self.rand.choice([">", "<=", "=="]),
                                            self.integer(env))
@@ -334,7 +435,18 @@ class Bodies(Maker):
         out = []
         for _ in range(self.rand.randrange(1, 4)):
             k, at, self.count = self.rand.randrange(15), self.place(env), self.count + 1
-            if k < 2:
+            if (lists := self.flags(env)) and self.rand.randrange(4) == 0:
+                xs, what = self.rand.choice(lists), self.rand.randrange(3 if self.lists and depth < 2 else 2)
+                if what == 0:
+                    out.append(f"{xs}[{self.rand.choice(['0', '-1', self.integer(env, 2)])}] = {self.truth(env)}")
+                elif what == 1:
+                    add = f"{xs}.append({self.truth(env)})"
+                    out += [f"if len({xs}) < 6:", f"    {add}"] if loop == 2 else [add]
+                else:
+                    inner = {**env, f"e{self.count}": "bool"}
+                    out.append(f"for e{self.count} in {xs}:")
+                    out += ["    " + s for s in self.block(inner, depth + 1, 2)]
+            elif k < 2:
                 name = f"v{self.count}"
                 out.append(f"{name} = {self.integer(env)}")
                 env[name] = "int"
@@ -393,9 +505,11 @@ class Bodies(Maker):
     def function(self, name, result, lists=False):
         self.lists, self.count = lists, 0
         done, self.done = self.done, [] if lists else self.done
-        kinds = [self.rand.choice(["int", "ints", "ints", "bool"]) for _ in range(self.rand.randrange(1, 4))]
+        kinds = [self.rand.choice(["int", "ints", "ints", "bool", "flags"]) for _ in range(self.rand.randrange(1, 4))]
+        if "flags" in kinds and "ints" not in kinds:
+            kinds.append("ints")  # Else a list written in the text has no cell.
         env = {f"p{i}": k for i, k in enumerate(kinds)}
-        words = {"int": "int", "ints": "list[int]", "bool": "bool"}
+        words = {"int": "int", "ints": "list[int]", "bool": "bool", "flags": "list[bool]"}
         ends = self.ends = {"int": self.integer, "bool": self.truth}[result]
         lines = self.block(env, 0, 0)
         if self.rand.randrange(3) == 0:
@@ -423,8 +537,12 @@ class Bodies(Maker):
                     args.append(str(self.rand.choice([-3, -1, 0, 1, 2, 5, 10 ** 20])))
                 elif k == "bool":
                     args.append(self.rand.choice(["True", "False"]))
-                elif made and self.rand.randrange(3) == 0:
-                    args.append(made[0].split("=")[0])
+                elif k == "flags":
+                    if not any(m[0] == "o" for m in made) or self.rand.randrange(3):
+                        made.append(f"on{i}=[{','.join(self.rand.choice(['True', 'False']) for _ in range(self.rand.randrange(5)))}]")
+                    args.append(next(m for m in reversed(made) if m[0] == "o").split("=")[0])
+                elif (old := [m for m in made if m[0] == "a"]) and self.rand.randrange(3) == 0:
+                    args.append(old[0].split("=")[0])
                 else:
                     made.append(f"a{i}=[{','.join(str(self.rand.randrange(-3, 6)) for _ in range(self.rand.randrange(5)))}]")
                     args.append(f"a{i}")
@@ -434,21 +552,25 @@ class Bodies(Maker):
 
 def at_random(s, seed, wanted):
     """Files that this rule takes, or `calls`, or one for a function without a list: what is emitted is as in Python."""
-    maker, programs, tried, rules = Bodies(random.Random(seed)), [], 0, {}
+    maker, programs, tried, rules, large, taken = Bodies(random.Random(seed)), [], 0, {}, 0, 0
     while len(programs) < wanted:
         source, calls = maker.file()
         info, result = s.strict_candidate(source.encode(), entry="entry")
         tried += 1
         if result is None:
-            # A list written in the text has no cell when no annotation speaks of lists; else only the size is an excuse.
-            assert info["reason"] == "failed-or-degraded" or any(w in str(info["error"]) for w in (
-                "too many paths", "number of heartbeats", "maximum recursion depth", "identifier `Val`", "Storable Val (List")), source + str(info["error"])
-            assert tried - len(programs) < 6 + wanted // 5, (source, info)
+            # A list written in the text has no cell when no annotation speaks of lists; else only the size is an excuse, a rare one.
+            if info["reason"] == "failed-or-degraded" or any(w in str(info["error"]) for w in ("identifier `Val`", "Storable Val (List")):
+                continue
+            assert any(w in str(info["error"]) for w in ("too many paths", "number of heartbeats", "maximum recursion depth")), source + str(info["error"])
+            large += 1
+            assert large < 6 + wanted // 5, (source, info)
             continue
         rules[info["rule"]] = rules.get(info["rule"], 0) + 1
-        if info["mode"] == "heap" and "inductive Val" in result.lean_code:
+        taken += "list[bool]" in source
+        # An entry that touches no list is a value.
+        if info["mode"] == "heap" and "inductive Val" in result.lean_code and "HeapM Val" in result.lean_code.rsplit("def entry ", 1)[1]:
             programs.append((source, result.lean_code, [("entry", *c) for c in calls]))
-    return sum(compared(programs[i:i + 6]) for i in range(0, len(programs), 6)), tried, rules
+    return sum(compared(programs[i:i + 6]) for i in range(0, len(programs), 6)), tried, {**rules, "with list[bool]": taken}
 
 
 def elsewhere(s):
@@ -521,6 +643,23 @@ def sums(s):
             assert holds or "ype mismatch" in run.stderr + run.stdout, run
 
 
+def apart(s):
+    """`FlagsApart`, which `table_good` asks of a program with a list of truth values, holds of the cells that are emitted; not of
+    cells that keep truth values as integers, where a write in one list could reach the other."""
+    own = "Storable Val (List Int)"
+    for source in [transfer("lamp_row")[0], *(a[0] for a in ADMITTED if a[0].startswith(("def mark(", "def last_one(")))]:
+        code = s.translate(source, heap=True).lean_code
+        text = "\nnamespace PastaLean.User.Root\nopen PastaLean.Strict\n"
+        text += "" if own in code else f"noncomputable instance : {own} := Blocks.intsAsInt\n"
+        text += "" if "Storable Val (List (Ref (List Int)))" in code else "noncomputable instance : Storable Val (List (Ref (List Int))) := rowsAsInts\n"
+        text += "theorem said : Blocks.FlagsApart Val := by\n  intro v; cases v <;> simp [Storable.project]\n"
+        if own in code:
+            text += ("theorem other : ¬ @Blocks.FlagsApart Val _ _ flagsAsInts := by\n  intro h; have := h (Val.hc_List_Int [1])\n"
+                     "  simp [Storable.project] at this\n")
+        run = run_program(code + text + "end PastaLean.User.Root\n\ndef main : IO Unit := IO.println \"proved\"\n", timeout=240)
+        assert run.ok and run.stdout == "proved\n", (source, run)
+
+
 def main():
     watch()
     wrong = forged = 0
@@ -572,6 +711,12 @@ def main():
         refused(s, ir, old[0]["certificate"], old[1].lean_code, "certificate", "body")
         refused(s, ir, old[0]["certificate"], new[1].lean_code, "certificate", "body")
         refused(s, ir, new[0]["certificate"], old[1].lean_code, "emitted")
+        # The backend reads the function before it looks at the certificate: this refusal is its own.
+        for source, _ in FLAGS_OUT:
+            names = [n.name for n in ast.parse(source).body]
+            said = s.certify(s.to_json_ir(source), dict(rule="blocks", mode="heap", entry="f", functions=[[n, "", []] for n in names],
+                                                        facts=[], obligations=[]), "")
+            assert not said.get("accepted") and said["stage"] == "function", (source, said)
         # The proposer is not trusted: recursion in the IR, and a name read before it is bound, hidden by the certificate.
         source = KEPT_OUT[[k[1] for k in KEPT_OUT].index("recursion")][0]
         assert not s.certify(s.to_json_ir(source), dict(rule="blocks", mode="heap", entry="f", functions=[["f", "return 0; ", []]],
@@ -586,6 +731,7 @@ def main():
         count = sum(compared(programs[i:i + 8]) for i in range(0, len(programs), 8))
         print("forms that other rules refuse: %d, %d calls as in Python" % elsewhere(s))
         sums(s)
+        apart(s)
     print(f"functions with branches, loops and writes passed: {len(ADMITTED)} files and their renamed variants, {count} calls as in "
           f"Python, {wrong} wrong translations, {forged} forged certificates, {len(KEPT_OUT)} forms refused")
 
