@@ -2228,6 +2228,8 @@ def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=
     _rewrite_next_iter(ast_tree)
     for _alias in resolve_call_only_aliases(ast_tree):
         logger.debug("call-only alias: %r replaced by its callee", _alias)
+    # An `iter(xs)` is a copy of the list after this, and nothing tells that the list changes.
+    _iterated = kept_then_changed(ast_tree, _HEAP_MODE) if not infer_only and "iter(" in source_code else None
     for _cursor in rewrite_stateful_iterators(ast_tree):
         logger.debug("stateful iterator: %r rewritten as a cursor", _cursor)
     if any(isinstance(node, ast.Try) for node in ast.walk(ast_tree)):
@@ -2238,7 +2240,7 @@ def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=
                 raise WouldDiffer(text)
             logger.warning(text)
     global _LAST_READ_AFTER
-    _LAST_READ_AFTER = None if infer_only else read_after(ast_tree) or kept_then_changed(ast_tree, _HEAP_MODE)
+    _LAST_READ_AFTER = None if infer_only else read_after(ast_tree) or (_iterated if _iterated and _iterated[2].startswith("gone through") else None) or kept_then_changed(ast_tree, _HEAP_MODE)
     if not infer_only and not _LAST_READ_AFTER and (line := called_with_nothing(ast_tree)):
         _LAST_READ_AFTER = line, "()", "given to a function that has no name"
     if not _BEST_EFFORT and not infer_only and (line := lone_tuple(ast_tree)):
