@@ -574,6 +574,9 @@ partial def callSyntaxTerm (json : Json) : PygenM (TSyntax `term) := do
           if (json.getObjValAs? Bool "_is_mutator").toOption.getD false && !heap then
             throwError s!"Mutating method '{attr}' cannot be used as an expression under value \
               semantics; call it as a statement on its own line."
+          if (json.getObjValAs? Bool "_is_value_mutator").toOption.getD false && !heap then
+            throwError s!"Method '{attr}' changes its object and gives a value: under value semantics, \
+              call it on a variable, in a statement of a function."
           let valCode ← codeOf valueJson
           let attrId := mkIdent attr.toName
           -- Non-heap: dispatch via Lean DOT-NOTATION `recv.attr args` (not `Cls.attr recv args`), which

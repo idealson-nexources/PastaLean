@@ -91,19 +91,21 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   theorem compares with the room that is left; or say that the room is supposed.
 - **A variable that is a boolean and a number**, `x = 3` then `x = n > 1`, is `1` and not `True` in Lean. The default translation refuses it where the variable is read elsewhere than in a test, an operation on
   numbers or a comparison, when the inference says of one of its values that it is a boolean (`two_types` in `src/transpile/one_name.py`). It refuses every `x: bool` that is given a number.
-  - Not seen, and wrong when shown: `str(n if n > 9 else n > 1)`, a list of both, a default `x: int = True`, a boolean given to a parameter `int`, a field, a function with no return type that gives both,
-    `(n > 1) ^ (n > 9)`, `next(iter([n > 1]))`, a `nonlocal`; and what else the inference has no type for; with `x |= n > 9` after one of these too.
-    `x = -x` for an `x: bool` too (`-1` in Python, `True` in Lean).
+    So are a conditional expression, `n and n > 1`, a display that is made a text, an argument or a default for a parameter `int`, a field, a function that returns both, and a boolean with a sign.
+  - Not seen, and wrong when shown: a list of numbers to which a boolean is added (`append`, `xs[i] = …`); an argument of a function that is not in the module, or has its name twice;
+    `x |= n > 9` after one of these; and what else the inference has no type for. An `int` given to a parameter `float` is `5` and not `5.0`.
   - Refused, and right: `g(x)` where `g` gives its parameter `int` back and the result is only counted with, the key of a dict that is only read, an index of a list whose type the inference
     has not, `sum([x], 1)`, `round(x)`. An `x: bool` that is given a number is refused too: its
     annotation is wrong, and what Lean makes of it depends on the heap and on what is called.
-- **`self.k |= n > 1`, then `return str(self.k)`, in a method**: by value, the text shows the object too: `('True', { k := true })`.
-- **`str((lambda: n)())`** is `<function>` in Lean.
-- **An import in a branch, under a name that is already imported in the same scope, or that the module imports, or that the function defines**: `from math import gcd as w`, then
-  `if c: from math import lcm as w`: Lean keeps the first (2 for 12 with `w(4, 6)`). `read_after` refuses it for the other names (`src/transpile/one_name.py`).
+- **A method that changes its object and gives a value**, `self.k += n` then `return self.k`: by value it gives the object too. Called elsewhere than on a variable, in a statement of a function, it is refused:
+  `print(A(2).g(5))`.
+- **`(lambda: n)()`, `fs[0]()`**: a call with no argument of what has no name is the function itself in Lean, and is refused (`called_with_nothing`, `src/transpile/one_name.py`).
+- **An import in a branch, under a name that has another meaning**, is refused where the name is read after the branch (`read_after`, there): Lean forgets it.
 - **A loop variable read after its loop** is refused in the default translation (`read_after`, there), unless the variable was assigned before the loop: Lean has forgotten it, and reads the name that is around, or
   a default. It has to be one variable, and an error where Python has not bound it.
-- **A function that keeps the variable of a loop**: `for w in xs: fs.append(lambda k: w + k)` keeps in Lean the value of each turn, and in Python the variable: `fs[0](0)` is 1 and not 2. The same in a comprehension.
+- **A function or an iterator that keeps a variable, which then changes**: Lean keeps the value, and Python the variable. `kept_then_changed` (there) refuses `for w in xs: fs.append(lambda k: w + k)`, and
+  lets pass what is used before the change. Not seen: a variable of a function further out than the one around, an object that changes under another name.
+  Refused, and right: a function that is kept and not used after the change.
 - **More ends of `while`**: a length that goes down with `pop`, a binary search, a step that is a name known to be positive.
 
 - **Three `tests/test_refute.py` cases are known to fail**, in `tests/refute_known.txt`, which the test compares with what the report says:

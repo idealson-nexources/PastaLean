@@ -21,7 +21,7 @@ from .toplevel_state import (
 )
 from .contract_passta import CONTRACT_FUNCS as PASSTA_STAR_MEMBERS
 from .float_decides import float_decides
-from .one_name import read_after, two_types
+from .one_name import called_with_nothing, kept_then_changed, read_after, two_types
 from .self_holding import self_holding
 from .try_state import lost_changes, move_else
 from .tuple_shapes import lone_tuple, merged
@@ -2238,7 +2238,9 @@ def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=
                 raise WouldDiffer(text)
             logger.warning(text)
     global _LAST_READ_AFTER
-    _LAST_READ_AFTER = None if infer_only else read_after(ast_tree)
+    _LAST_READ_AFTER = None if infer_only else read_after(ast_tree) or kept_then_changed(ast_tree, _HEAP_MODE)
+    if not infer_only and not _LAST_READ_AFTER and (line := called_with_nothing(ast_tree)):
+        _LAST_READ_AFTER = line, "()", "given to a function that has no name"
     if not _BEST_EFFORT and not infer_only and (line := lone_tuple(ast_tree)):
         raise WouldDiffer(f"line {line}: a tuple of one, or an empty one that is shown, is no tuple in Lean")
     strip_contract_decorators(ast_tree)

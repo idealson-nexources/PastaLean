@@ -1,5 +1,5 @@
 """One name for two things (`src/transpile/one_name.py`): a variable read after the loop or the branch that binds it, where a name around the function has it,
-is refused or right; one that is a boolean and a number is refused where it is seen. What is beside does as in Python."""
+is refused or right; one that a function keeps while it changes, and one that is a boolean and a number where it is seen, are refused. What is beside does as in Python."""
 import collections
 import contextlib
 import io
@@ -110,6 +110,97 @@ RIGHT = [
 ]
 
 
+A = "class A:\n    def __init__(self, k: int):\n        self.k = k\n\n"
+M = "from math import gcd as w\n\n"
+IF = "    if c:\n        from math import lcm as w\n"
+#: What Lean would do otherwise than Python, each with the words of its refusal.
+REFUSED = {
+    "imported": [
+        M + "def f(c: bool) -> int:\n" + IF + "    return w(4, 6)\n#f(True)",
+        "def f(c: bool) -> int:\n    from math import gcd as w\n" + IF + "    return w(4, 6)\n#f(True)",
+        "def f(c: bool) -> int:\n    def w(a: int, b: int) -> int:\n        return 7\n" + IF + "    return w(4, 6)\n#f(True)",
+        M + "def f(c: bool) -> int:\n    t = 0\n    for i in range(3):\n        t += w(4, 6)\n        if c:\n            from math import lcm as w\n            continue\n    return t\n#f(False)",
+        M + "def f(c: bool) -> int:\n    while True:\n        if c:\n            from math import lcm as w\n            break\n    return w(4, 6)\n#f(True)",
+        M + "def g() -> int:\n    return w(4, 6)\n\nfrom math import lcm as w\n\ndef f(c: bool) -> int:\n    return g() + w(4, 6)\n#f(True)",
+    ],
+    "keeps": [
+        "def f(xs: list[int]) -> int:\n    fs = [lambda k: w + k for w in xs]\n    return fs[0](0)\n#f([1, 2])",
+        "def f(xs: list[int]) -> list[int]:\n    return [g(0) for g in list(lambda k: w + k for w in xs)]\n#f([1, 2])",
+    ],
+    "changed before it is used": [
+        "def f(xs: list[int]) -> int:\n    fs = []\n    for w in xs:\n        fs.append(lambda k: w + k)\n    return fs[0](0)\n#f([1, 2])",
+        "def f(xs: list[int]) -> int:\n    fs = []\n    for w in xs:\n        t = w * 2\n        fs.append(lambda k: t + k)\n    return fs[0](0)\n#f([1, 2])",
+        "def f(xs: list[int]) -> int:\n    fs = []\n    for w in xs:\n        def g(k: int) -> int:\n            return w + k\n        fs.append(g)\n    return fs[0](0)\n#f([1, 2])",
+        "def f(xs: list[int]) -> int:\n    g = lambda k: k\n    for w in xs:\n        h = g\n        g = lambda k: w + k\n    return h(0)\n#f([1, 2])",
+        "def f(n: int) -> int:\n    x = 1\n    g = lambda k: x + k\n    x = n\n    return g(0)\n#f(5)",
+        "def f(n: int) -> int:\n    x = 1\n    g = lambda k: x + k\n    while x < n:\n        x += g(1)\n    return x\n#f(5)",
+        "def f(n: int) -> int:\n    x = 1\n    def h() -> None:\n        nonlocal x\n        x = n\n    g = lambda k: x + k\n    h()\n    return g(1)\n#f(5)",
+        "def f(xs: list[int], n: int) -> list[int]:\n    m = map(lambda k: k + n, xs)\n    n = 9\n    return list(m)\n#f([1, 2], 3)",
+        "def f(xs: list[int], n: int) -> list[int]:\n    m = (k + n for k in xs)\n    n = 9\n    return list(m)\n#f([1, 2], 3)",
+        "def f(xs: list[int], n: int) -> int:\n    t = 0\n    for y in (k + n for k in xs):\n        n = 9\n        t += y\n    return t\n#f([1, 2], 3)",
+        "from collections import defaultdict\n\ndef f(n: int) -> int:\n    d = defaultdict(lambda: n)\n    n = 7\n    return d[1]\n#f(3)",
+        "fs = []\n\ndef keep(g, k: int) -> int:\n    fs.append(g)\n    return g(k)\n\ndef f(xs: list[int]) -> int:\n    t = 0\n    for w in xs:\n        t += keep(lambda k: w + k, 1)\n    return t\n#f([1, 2])",
+    ],
+    "a function that has no name": [
+        "def f(n: int) -> str:\n    return str((lambda: n)())\n#f(5)",
+        "def f(n: int) -> str:\n    return str((lambda k=3: k + n)())\n#f(5)",
+        "def f(n: int) -> list[int]:\n    return [(lambda: k)() for k in range(n)]\n#f(3)",
+        "def f(n: int) -> str:\n    fs = [lambda: n, lambda: 4]\n    return str(fs[0]())\n#f(3)",
+        "def f(n: int) -> str:\n    return str(((lambda: n) if n > 1 else (lambda: 4))())\n#f(3)",
+    ],
+    "a boolean and a number": [
+        "def f(n: int) -> str:\n    return str(n if n > 9 else n > 1)\n#f(5)",
+        "def f(n: int) -> str:\n    return str(n and n > 1)\n#f(0)",
+        "def g(n: int) -> bool:\n    return n and n > 1\n\ndef h(n: int) -> bool:\n    return g(n)\n\ndef f(n: int) -> str:\n    return str(h(n))\n#f(0)",
+        "def f(n: int) -> str:\n    return str([n, n > 1])\n#f(5)",
+        "def f(n: int) -> str:\n    xs = [n, n > 1]\n    return f'{xs}'\n#f(5)",
+        "def f(n: int) -> str:\n    return str({1: n, 2: n > 1})\n#f(5)",
+        "def f(n: int, x: int = True) -> str:\n    return str(x)\n#f(5)",
+        "def g(x: int) -> str:\n    y = x\n    return str(y)\n\ndef f(n: int) -> str:\n    return g(n > 1)\n#f(5)",
+        "def g(n: int, x: int = 0) -> str:\n    return str(x)\n\ndef f(n: int) -> str:\n    return g(n, x=n > 1)\n#f(5)",
+        A + "def f(n: int) -> str:\n    return str(A(n > 1).k)\n#f(5)",
+        A + "def f(n: int) -> str:\n    a = A(3)\n    a.k = n > 1\n    b = a\n    return str(b.k)\n#f(5)",
+        "def g(n: int):\n    if n > 9:\n        return n\n    return n > 1\n\ndef f(n: int) -> str:\n    return str(g(n))\n#f(5)",
+        "def f(n: int) -> str:\n    x = 3\n    x = (n > 1) ^ (n > 9)\n    return str(x)\n#f(5)",
+        "def f(n: int) -> str:\n    y = (n > 1) & (n > 9)\n    return str(y)\n#f(5)",
+        "def f(n: int) -> str:\n    x = 3\n    x = next(iter([n > 1]))\n    return str(x)\n#f(5)",
+        "def f(n: int) -> str:\n    x = 3\n    def g() -> None:\n        nonlocal x\n        x = n > 1\n    g()\n    return str(x)\n#f(5)",
+        "def f(x: bool) -> str:\n    x = -x\n    return str(x)\n#f(True)",
+        "def f(n: int) -> int:\n    return 3 + -(n > 1)\n#f(5)",
+    ],
+}
+#: By value, a method that changes its object gives the object too, and its value has to be taken out in a statement.
+CHANGES = ["self.k |= n\n        return str(self.k)", "self.k += n\n        return str(self.k)", "self.k = n\n        return str(self.k)"]
+#: Beside them, and as in Python.
+BESIDE = [
+    "from math import gcd\n\ndef f(c: bool) -> int:\n    if c:\n        from math import gcd\n    return gcd(4, 6)\n#f(True)",
+    M + "def f(c: bool) -> int:\n" + IF + "        return w(4, 6)\n    return 1\n#f(True) f(False)",
+    "def f(c: bool) -> int:\n    from math import gcd as w\n    t = w(4, 6)\n" + IF + "        t += w(4, 6)\n    return t\n#f(True) f(False)",
+    "def f(c: bool) -> int:\n    from math import gcd as w\n    t = w(4, 6)\n    from math import lcm as w\n    return t + w(4, 6)\n#f(True)",
+    "def f(xs: list[int]) -> int:\n    t = 0\n    for w in xs:\n        g = lambda k: w + k\n        t += g(1)\n    return t\n#f([1, 2])",
+    "def f(xs: list[int]) -> int:\n    fs = []\n    for w in xs:\n        fs.append(lambda k, w=w: w + k)\n    return len(fs)\n#f([1, 2])",
+    "def f(xs: list[int]) -> list[int]:\n    return [max([1, 2], key=lambda y: y * w) for w in xs]\n#f([1, -2])",
+    "def f(xs: list[int]) -> list[int]:\n    n = 1\n    ys = sorted(xs, key=lambda k: k * n)\n    n = -1\n    return ys + sorted(xs, key=lambda k: k * n)\n#f([1, 2])",
+    "def f(n: int) -> int:\n    x = 1\n    def g(k: int) -> int:\n        return x + k\n    x = n\n    return g(1)\n#f(5)",
+    "def f(n: int) -> int:\n    x = 1\n    g = lambda k: x + k\n    t = g(1)\n    x = n\n    return t + x\n#f(5)",
+    "from typing import Callable\n\ndef app(g: Callable[[int], int], k: int) -> int:\n    return g(k)\n\ndef f(xs: list[int]) -> int:\n    t = 0\n    for w in xs:\n        t += app(lambda k: w + k, 1)\n    return t\n#f([1, 2])",
+    "def f(xs: list[int]) -> list[int]:\n    r = []\n    for g in (lambda k: w + k for w in xs):\n        r.append(g(1))\n    return r\n#f([1, 2])",
+    "def f(xs: list[int], n: int) -> int:\n    t = 0\n    for w in xs:\n        t += sum(k * w for k in xs)\n        w = n\n    return t\n#f([1, 2], 3)",
+    "def f(n: int) -> str:\n    g = lambda: n\n    return str(g())\n#f(5)",
+    "def f(n: int) -> str:\n    return str((lambda k: k + n)(2))\n#f(5)",
+    "def f(n: int) -> int:\n    return n > 1\n#f(5)",
+    "def g(n: int) -> bool:\n    return n and n > 1\n\ndef f(n: int) -> str:\n    return 'a' if g(n) and not (n or n > 1) else 'b'\n#f(0) f(4)",
+    "def g(x: int) -> str:\n    return str(x + 1)\n\ndef f(n: int) -> str:\n    return g(n > 1)\n#f(5)",
+    "def g(x: int = True) -> str:\n    return str(x)\n\ndef f(n: int) -> str:\n    return g(4)\n#f(5)",
+    "def g(n: int):\n    if n > 9:\n        return n\n    return n > 1\n\ndef f(n: int) -> int:\n    return g(n) + 1\n#f(5)",
+    "def f(n: int) -> int:\n    y = n if n > 9 else n > 1\n    return y + 1\n#f(5)",
+    "def f(n: int) -> int:\n    xs = [n, n > 1]\n    return sum(xs)\n#f(5)",
+    "def f(n: int) -> str:\n    y = (n > 1) + (n > 2)\n    return str(y) + str(-n) + str((n > 1) | (n > 9))\n#f(5)",
+    A + "def f(n: int) -> int:\n    return A(n > 1).k + 1\n#f(5)",
+    A + "    def g(self, n: int) -> int:\n        self.k += n\n        return self.k\n\ndef f(n: int) -> int:\n    a = A(n)\n    t = a.g(5)\n    return t + a.k\n#f(2)",
+]
+
+
 def calm(value, use):
     return f"{BEFORE}def f(n: int) -> str:\n    x = 3\n    if n > 0:\n        x = {value}\n    {use}\n#f(6) f(1) f(0)"
 
@@ -143,6 +234,15 @@ def main():
             for text in ("    ok = 0\n    for i in range(3):\n        ok = i > 1\n    print(ok)\n", "    x = 3\n    x = 4 > 1\n    print(f'{x}')\n"):
                 result = s.translate(f"if __name__ == '__main__':\n{text}")
                 assert not result.ok and "a boolean and a number" in result.error, (text, result)
+            for words, programs in REFUSED.items():
+                for program in programs:
+                    assert words in str(ran(s, program, True)), (words, program)
+            for body in CHANGES:
+                found = ran(s, f"{A}    def g(self, n: int) -> str:\n        {body}\n#A(2).g(5)", True)
+                assert found is None if heap else "changes its object and gives a value" in found, (body, found)
+            for program in BESIDE:
+                found = ran(s, program, heap)
+                assert found in (None, "Lean") or "could not translate" in found, (program, found)
             seen = [calm(v, SEEN[0]) for v in BOOLEANS] + [calm(BOOLEANS[0], u) for u in SEEN] + TYPES
             for program in seen:
                 assert "a boolean and a number" in str(ran(s, program, True)), program
@@ -151,7 +251,7 @@ def main():
                 without = heap and any(x in program for x in NO_CELLS)
                 assert ran(s, program, without) in (None, "Lean"), program
     print(f"{len(loops)} variables read out of their loop or branch: {dict(ends)}, none wrong; {len(seen)} booleans that become numbers refused; "
-          f"{len(RIGHT) + len(CALM)} programs beside do as in Python")
+          f"{sum(map(len, REFUSED.values())) + len(CHANGES)} others; {len(RIGHT) + len(CALM) + len(BESIDE)} programs beside do as in Python")
 
 
 if __name__ == "__main__":
